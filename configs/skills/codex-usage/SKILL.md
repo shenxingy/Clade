@@ -14,6 +14,9 @@ the TUI footer without replacing existing status-line fields.
 
 ## Usage
 
+Use `/statusline` in the Codex TUI to choose and reorder individual fields.
+Use `setup minimal` or `setup full` to apply a preset.
+
 ```text
 $codex-usage
 $codex-usage setup minimal

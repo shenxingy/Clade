@@ -170,3 +170,22 @@ def test_explicit_minimal_layout_replaces_only_status_line(tmp_path: Path) -> No
     assert 'model = "gpt-5.6"' in updated
     assert f"status_line = {json.dumps(codex_usage.MINIMAL_STATUS_LINE)}" in updated
     assert config.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("layout", "fields"),
+    [("minimal", codex_usage.MINIMAL_STATUS_LINE), ("full", codex_usage.FULL_STATUS_LINE)],
+)
+def test_preset_preserves_custom_footer(tmp_path: Path, layout: str, fields: list[str]) -> None:
+    config = tmp_path / "config.toml"
+    command = 'status_line_command = ["python3", "/path/to/footer.py"]'
+    config.write_text(
+        f'[tui]\nstatus_line = ["custom", "model"]\n{command}\n',
+        encoding="utf-8",
+    )
+
+    assert codex_usage.setup_status_line(config, layout=layout) is True
+    assert config.read_text(encoding="utf-8") == (
+        f'[tui]\nstatus_line = {json.dumps(["custom", *fields])}\n{command}\n'
+    )
+    assert codex_usage.setup_status_line(config, layout=layout) is False

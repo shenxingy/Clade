@@ -311,15 +311,15 @@ native `five-hour-limit` and `weekly-limit` footer fields into
 and the weekly limit; `setup full` also shows model, context, and both limit
 windows. The project name is used instead of the full working-directory path
 because the Codex footer truncates from the right, and a long path would push the
-weekly-limit usage figure off-screen. Only the explicit layout commands replace
-the existing `status_line` array.
+weekly-limit usage figure off-screen. Explicit layouts replace the native
+fields and retain a selected `custom` item for clients that support it.
 
 Codex also provides `/usage` for its built-in account view, `/status` for the
-current session, and `/statusline` for interactive footer configuration. Start
-a new Codex session after changing the footer. Codex's native footer accepts a
-fixed list of fields rather than an arbitrary formatter command, so the exact
-Clade compact string is produced by `$clade:codex-usage`; the persistent footer uses
-the closest native field combination.
+current session, and `/statusline` to edit the footer in the current session.
+Use Space to toggle fields, Left and Right to reorder them, and Enter to save.
+Start a new Codex session after applying a Clade preset from the helper.
+The stock Codex footer uses built-in fields. Run `$clade:codex-usage` for
+Clade's compact usage and pace display.
 
 ## MCP 0.2.0 Runtime Selection
 

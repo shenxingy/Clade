@@ -3,6 +3,9 @@ the native Codex status line.
 
 ## Execute
 
+For interactive footer editing, use Codex's built-in `/statusline` picker.
+Use the helper for quota reporting and for applying a named layout.
+
 1. Resolve this installed skill's directory — the directory containing this
    `SKILL.md`.
 2. Run its bundled helper with Python 3:
@@ -34,8 +37,8 @@ the native Codex status line.
 - Do not call private HTTP endpoints directly. The helper uses the authenticated
   Codex app-server protocol.
 - Plain `setup` preserves existing status-line items and only adds the native
-  `five-hour-limit` and `weekly-limit` fields. `setup minimal` or `setup full`
-  may replace only the `status_line` array because the user explicitly selected
-  a layout; all other Codex configuration must remain unchanged.
+  `five-hour-limit` and `weekly-limit` fields when a footer is configured.
+  `setup minimal` and `setup full` replace the native fields and retain an
+  existing `custom` item.
 - Do not consume a rate-limit reset credit. This workflow is read-only except
   for the explicit `setup`, `style`, or `theme` commands.
