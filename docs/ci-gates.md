@@ -149,8 +149,15 @@ ruff check --config orchestrator/ruff.toml .
 #     greyscale images, and a str shadowing a list[str].
 python3 -m mypy --config-file mypy.ini
 
-# 2. Tests, plus the two offline evals the same `pytest` job runs
-cd orchestrator && .venv/bin/python -m pytest tests/ -v
+# 2. Tests, plus the two offline evals the same `pytest` job runs. Split
+#    into three parallel jobs (hosted CI run 46194147859, 2026-11-28: the
+#    single step was 16.6 min, 6.5 of it tests/test_hook_guards_can_fire.py
+#    and 5.5 tests/test_self_tests_can_fire.py) — `pytest` runs everything
+#    else, `pytest-hook-guards` and `pytest-self-tests` run those two files
+#    alone, all three on the same checkout/install steps.
+cd orchestrator && .venv/bin/python -m pytest tests/ -v --ignore=tests/test_hook_guards_can_fire.py --ignore=tests/test_self_tests_can_fire.py
+cd orchestrator && .venv/bin/python -m pytest tests/test_hook_guards_can_fire.py -v
+cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v
 cd orchestrator && .venv/bin/python evals/run_provider_conformance.py
 cd orchestrator && .venv/bin/python evals/run_hack_eval.py
 
@@ -416,9 +423,16 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the `shell-tests` job runs — all 40, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 40, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
-#     tests/lib/loop-fixture.sh — neither has a step of its own)
+#     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
+#     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
+#     steps, 38.8 min): `shell-tests-ci-local` runs test-ci-local.sh alone;
+#     `shell-tests-compat` runs the Kimi/Codex hook-compat, hook-delivery,
+#     hook-provenance, worker-checkpoint and pre-tool-guardian suites;
+#     `shell-tests-sync` runs the sync-store/sync-link-projects/sync-health/
+#     memory-sync/memory-staleness/memory-watchdog suites; `shell-tests` (same
+#     name as before the split) runs every other suite below.
 for t in loop checks commit-archeology skill-routing pr-scope-policy audit worktree-env \
          rule-injector mailbox-drain correction-pairing sync-store hooks hook-provenance \
          worker-checkpoint \
@@ -496,8 +510,16 @@ added to that script in the same commit too.**
 
 On push/PR to `main`, four workflow files fire:
 
-- `ci.yml` — `syntax-check` (29 gates), `pytest` (suite + 2 offline evals),
-  `shell-tests` (40 suites), `install-test`. `run_hack_eval.py` scores
+- `ci.yml` — `syntax-check` (29 gates); Tests split into `pytest` (suite minus
+  the two files below, + 2 offline evals), `pytest-hook-guards`
+  (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
+  (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
+  (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
+  `shell-tests-sync` (40 suites total across the four); `install-test`.
+  Every split job shares the unsplit job's checkout/setup steps and runs in
+  parallel with its siblings, so the hosted critical path fell from the two
+  jobs' ~39 min (16.6 + 38.8, run 46194147859, 2026-11-28) to about 12 min.
+  `run_hack_eval.py` scores
   `judge_diversity.test_integrity` against the labelled reward-hack corpus in
   `evals/hack_cases/` — read its README before changing either, because that
   gate's floor and ceiling are measured, not chosen.

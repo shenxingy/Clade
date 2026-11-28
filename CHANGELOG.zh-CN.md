@@ -135,6 +135,8 @@ semantic versioning。
   契约要求的平台词和中文触发词必须留在 frontend-design 的 description
   里，不能只放在 `when_to_use`。
 
+- `ci.yml` 的 Tests 和 Shell Tests 两个 job 拆成七个并行 job（`pytest`、`pytest-hook-guards`、`pytest-self-tests`、`shell-tests`、`shell-tests-ci-local`、`shell-tests-compat`、`shell-tests-sync`），一个检查都没少、也没有重复——hosted 运行的关键路径从约 39 分钟降到约 12 分钟（run 46194147859，2026-11-28 测得）。`check-ci-checklist.py` 的 suite 计数现在会把所有以 `shell-tests` 开头的 job 加总。
+
 ### 修复
 
 - `run-tasks-parallel.sh` 不再因为同一批的兄弟任务而丢任务。各任务同时创建自己的 worktree，git 在这一步有两个竞态。`git worktree add` 会读取所有其他 worktree 的记录，读到兄弟任务的 add 还没写完的记录时就会失败（`fatal: failed to read .git/worktrees/task-2/commondir: Success`）。每个任务开始时跑的 `git worktree prune`，则会删掉 add 已经建好、但还没加锁的记录。丢掉的任务报 "Could not create worktree"，白白用掉它的目标项被搁置前仅有的三次尝试之一。2026-11-27 实测，8 到 16 份 `tests/test-loop-goal.sh` 钉在一到两个核上：

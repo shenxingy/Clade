@@ -160,6 +160,8 @@ versioning for the `clade-mcp` Python package and tagged public releases.
   `test_frontend_design_pipeline.py` contract requires must stay in
   frontend-design's description, not just its `when_to_use`.
 
+- `ci.yml`'s Tests and Shell Tests jobs are split into seven parallel jobs (`pytest`, `pytest-hook-guards`, `pytest-self-tests`, `shell-tests`, `shell-tests-ci-local`, `shell-tests-compat`, `shell-tests-sync`), dropping no gate and duplicating none — the hosted critical path fell from about 39 min to about 12 min (measured on run 46194147859, 2026-11-28). `check-ci-checklist.py`'s suite count now sums every job whose id starts with `shell-tests`.
+
 ### Fixed
 
 - `run-tasks-parallel.sh` no longer loses a task to its own siblings. Tasks set up their worktrees at the same time, and git has two races there. A `git worktree add` reads every other worktree's entry, and it fails on an entry a sibling's add is still writing (`fatal: failed to read .git/worktrees/task-2/commondir: Success`). A `git worktree prune`, which each task ran on its way in, deletes an entry an add has made but not locked yet. The lost task failed as "Could not create worktree" and used up one of the three attempts its goal item gets before it is parked. Measured on 2026-11-27, with 8 to 16 copies of `tests/test-loop-goal.sh` pinned to one or two cores:

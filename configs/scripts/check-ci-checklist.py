@@ -230,7 +230,15 @@ def prose_counts() -> list[str]:
         for n in re.findall(r"^      - name: (.+)$", _job("syntax-check"), re.M)
         if n.strip() != "Set up Python"
     ]
-    suites = re.findall(r"^      - name: Run ", _job("shell-tests"), re.M)
+    # Shell Tests is split across every job whose id starts with
+    # `shell-tests` (shell-tests, shell-tests-ci-local, shell-tests-compat,
+    # shell-tests-sync, ...), so the suite count docs/ci-gates.md states must
+    # be summed across all of them, not read off the one job that kept the
+    # plain name.
+    suites: list[str] = []
+    for job_name, body in _job_blocks(text).items():
+        if job_name == "shell-tests" or job_name.startswith("shell-tests-"):
+            suites.extend(re.findall(r"^      - name: Run ", body, re.M))
 
     for count, pattern, what in (
         (len(gates), r"`syntax-check` \((\d+) gates\)", "syntax-check gates"),
