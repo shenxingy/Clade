@@ -160,7 +160,7 @@ versioning for the `clade-mcp` Python package and tagged public releases.
   `test_frontend_design_pipeline.py` contract requires must stay in
   frontend-design's description, not just its `when_to_use`.
 
-- `ci.yml`'s Tests and Shell Tests jobs are split into seven parallel jobs (`pytest`, `pytest-hook-guards`, `pytest-self-tests`, `shell-tests`, `shell-tests-ci-local`, `shell-tests-compat`, `shell-tests-sync`), dropping no gate and duplicating none. The hosted critical path was 38.9 min on run 46194147859 (2026-11-28), set by Shell Tests; by that run's step times the longest job after the split, `shell-tests-ci-local`, takes about 12 min. That is an estimate until a hosted run of the split measures it. `check-ci-checklist.py`'s suite count now sums every job whose id starts with `shell-tests`.
+- `ci.yml`'s Tests and Shell Tests jobs are split into seven parallel jobs (`pytest`, `pytest-hook-guards`, `pytest-self-tests`, `shell-tests`, `shell-tests-ci-local`, `shell-tests-compat`, `shell-tests-sync`), dropping no gate and duplicating none. The hosted critical path was 38.9 min on run 46194147859 (2026-11-28), set by Shell Tests; by that run's step times the longest job after the split, `shell-tests-ci-local`, takes about 12 min. That is an estimate until a hosted run of the split measures it. `check-ci-checklist.py`'s suite count now sums every job whose id starts with `shell-tests`, and reads the split's new wording: the rewording had moved both suite counts out of the patterns the script reads, and it skipped a count it could not find, so it passed on any number. Its success line now says how many counts it checked, and `test_doc_pinned_gates.py` pins three on the live tree.
 
 ### Fixed
 

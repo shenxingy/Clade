@@ -135,7 +135,7 @@ semantic versioning。
   契约要求的平台词和中文触发词必须留在 frontend-design 的 description
   里，不能只放在 `when_to_use`。
 
-- `ci.yml` 的 Tests 和 Shell Tests 两个 job 拆成七个并行 job（`pytest`、`pytest-hook-guards`、`pytest-self-tests`、`shell-tests`、`shell-tests-ci-local`、`shell-tests-compat`、`shell-tests-sync`），一个检查都没少、也没有重复。run 46194147859（2026-11-28）的 hosted 关键路径是 38.9 分钟，由 Shell Tests 决定；按那次运行各步的耗时推算，拆分后最长的 job `shell-tests-ci-local` 约 12 分钟。这是估算，要等拆分后的 hosted 运行实测。`check-ci-checklist.py` 的 suite 计数现在会把所有以 `shell-tests` 开头的 job 加总。
+- `ci.yml` 的 Tests 和 Shell Tests 两个 job 拆成七个并行 job（`pytest`、`pytest-hook-guards`、`pytest-self-tests`、`shell-tests`、`shell-tests-ci-local`、`shell-tests-compat`、`shell-tests-sync`），一个检查都没少、也没有重复。run 46194147859（2026-11-28）的 hosted 关键路径是 38.9 分钟，由 Shell Tests 决定；按那次运行各步的耗时推算，拆分后最长的 job `shell-tests-ci-local` 约 12 分钟。这是估算，要等拆分后的 hosted 运行实测。`check-ci-checklist.py` 的 suite 计数现在会把所有以 `shell-tests` 开头的 job 加总，并能读拆分后的新措辞：改写让两处 suite 计数都落到了脚本读取的正则之外，而脚本找不到计数时直接跳过，所以写什么数字都能通过。它的成功提示现在会说核对了几个计数，`test_doc_pinned_gates.py` 在真实仓库上钉住了三个。
 
 ### 修复
 

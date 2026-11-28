@@ -124,6 +124,10 @@ def test_ci_checklist_passes_on_the_live_tree_and_names_its_doc():
     result = _run(CI_CHECKLIST)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "docs/ci-gates.md covers all" in result.stdout
+    # A count docs/ci-gates.md rewords out of the script's pattern is skipped,
+    # not checked: the Shell Tests split did that to both suite counts and the
+    # script passed on any number. All three must still be read.
+    assert "the 3 counts it states about ci.yml match it" in result.stdout, result.stdout
 
 
 def test_ci_checklist_passes_when_the_doc_names_every_gate(tmp_path):
@@ -207,6 +211,57 @@ def test_ci_checklist_finds_evals_under_orchestrator(tmp_path):
     result = _run(script, cwd=wrong)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "evals/run_x.py" in result.stderr
+
+
+# The suite count is summed over every shell-tests* job: the split moved most
+# suites out of the job that kept the plain name.
+_SPLIT_WORKFLOW = """\
+name: CI
+on: [push]
+jobs:
+  shell-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run foo suite
+        run: bash tests/test-foo.sh
+  shell-tests-more:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run bar suite
+        run: bash tests/test-bar.sh
+"""
+
+
+def _split_doc(loop_count: int, bullet_count: int) -> str:
+    return ("# CI gates\n\n## CI (GitHub Actions)\n\n"
+            f"# 12. Every suite the shell-test jobs run — all {loop_count}, not a subset\n"
+            'for t in foo bar; do bash "tests/test-$t.sh"; done\n\n'
+            f"- `shell-tests` and `shell-tests-more` ({bullet_count} suites total across the four)\n")
+
+
+def test_ci_checklist_checks_the_suite_counts_summed_over_the_split_jobs(tmp_path):
+    files = ("tests/test-foo.sh", "tests/test-bar.sh")
+    script = _ci_tree(tmp_path / "right", _split_doc(2, 2), workflow=_SPLIT_WORKFLOW, files=files)
+    result = _run(script, cwd=tmp_path / "right")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "the 2 counts it states about ci.yml match it" in result.stdout
+    for name, doc in (("loop", _split_doc(1, 2)), ("bullet", _split_doc(2, 1))):
+        script = _ci_tree(tmp_path / name, doc, workflow=_SPLIT_WORKFLOW, files=files)
+        result = _run(script, cwd=tmp_path / name)
+        assert result.returncode == 1, f"a wrong {name} count passed: {result.stdout}"
+        assert "says 1 shell-tests suites; ci.yml has 2" in result.stderr
+
+
+def test_ci_checklist_suite_sum_guard_can_fire(tmp_path):
+    old = '        if job_name == "shell-tests" or job_name.startswith("shell-tests-"):\n'
+    source = CI_CHECKLIST.read_text(encoding="utf-8")
+    assert source.count(old) == 1, "mutation anchor moved: the sum over shell-tests* jobs"
+    mutant = source.replace(old, '        if job_name == "shell-tests":\n')
+    script = _ci_tree(tmp_path, _split_doc(2, 2), workflow=_SPLIT_WORKFLOW,
+                      files=("tests/test-foo.sh", "tests/test-bar.sh"), source=mutant)
+    result = _run(script, cwd=tmp_path)
+    assert result.returncode == 1, "counting only the plain shell-tests job went unnoticed"
+    assert "says 2 shell-tests suites; ci.yml has 1" in result.stderr
 
 
 # Each guard of the file check, removed from a copy of the script: the fixture

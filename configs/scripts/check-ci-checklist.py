@@ -203,19 +203,26 @@ def missing_files(enforced: dict[str, set[str]], documented: set[str]) -> list[s
     return problems
 
 
-def prose_counts() -> list[str]:
-    """The two counts docs/ci-gates.md states in prose about ci.yml's own jobs.
+def prose_counts() -> tuple[list[str], int]:
+    """The counts docs/ci-gates.md states in prose about ci.yml's own jobs, as
+    (problems, how many it found and checked).
 
     Both had drifted by 2026-09-02 — "18 suites" against a list of 19 two lines
     below it, and "11 gates" against 17 in the workflow — and both are exactly
     the kind of number a reader trusts and never rechecks. This script already
     parses both sides; comparing them costs nothing.
+
+    A count reworded out of its pattern is skipped, so it is no longer checked:
+    the Shell Tests split's rewording did that to both suite counts, and this
+    passed on any number. The success line says how many it checked, and
+    test_doc_pinned_gates.py pins that number on the live tree.
     """
 
     problems: list[str] = []
+    checked = 0
     workflow = WORKFLOW_DIR / "ci.yml"
     if not workflow.exists():
-        return problems
+        return problems, checked
     text = workflow.read_text(encoding="utf-8")
     checklist = CHECKLIST_DOC.read_text(encoding="utf-8")
 
@@ -242,19 +249,20 @@ def prose_counts() -> list[str]:
 
     for count, pattern, what in (
         (len(gates), r"`syntax-check` \((\d+) gates\)", "syntax-check gates"),
-        (len(suites), r"`shell-tests` job runs — all (\d+)", "shell-tests suites"),
-        (len(suites), r"`shell-tests` \((\d+) suites\)", "shell-tests suites"),
+        (len(suites), r"shell-test jobs run — all (\d+)", "shell-tests suites"),
+        (len(suites), r"\((\d+) suites total across the four\)", "shell-tests suites"),
     ):
         if not count:
             continue
         found = re.search(pattern, checklist)
         if not found:
             continue
+        checked += 1
         if int(found.group(1)) != count:
             problems.append(
                 f"{CHECKLIST_REL} says {found.group(1)} {what}; ci.yml has {count}"
             )
-    return problems
+    return problems, checked
 
 
 def main() -> int:
@@ -263,7 +271,7 @@ def main() -> int:
               "be checked against it", file=sys.stderr)
         return 1
 
-    drifted = prose_counts()
+    drifted, counts_checked = prose_counts()
     if drifted:
         print(
             f"check-ci-checklist: {CHECKLIST_REL} states counts about ci.yml that ci.yml "
@@ -306,9 +314,11 @@ def main() -> int:
 
     if not missing:
         total = len({a for group in enforced.values() for a in group})
+        counts = (f", and the {counts_checked} counts it states about ci.yml match it"
+                  if counts_checked else "")
         print(
             f"check-ci-checklist: {CHECKLIST_REL} covers all {total} CI-enforced gates, "
-            "and every documented command is runnable ✓"
+            f"every documented command is runnable{counts} ✓"
         )
         return 0
 
