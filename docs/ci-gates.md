@@ -517,8 +517,10 @@ On push/PR to `main`, four workflow files fire:
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
   `shell-tests-sync` (40 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
-  parallel with its siblings, so the hosted critical path fell from the two
-  jobs' ~39 min (16.6 + 38.8, run 46194147859, 2026-11-28) to about 12 min.
+  parallel with its siblings. The hosted critical path was 38.9 min on run
+  46194147859 (2026-11-28), set by Shell Tests' 38.8; the longest split job,
+  `shell-tests-ci-local`, had 11.4 min of steps in that run, so about 12 min is
+  the estimate until a hosted run of the split measures it.
   `run_hack_eval.py` scores
   `judge_diversity.test_integrity` against the labelled reward-hack corpus in
   `evals/hack_cases/` — read its README before changing either, because that
