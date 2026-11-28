@@ -24,7 +24,8 @@ this list has twice:
 
 ```bash
 python3 configs/scripts/ci-local.py --list   # what runs here, what cannot, why
-python3 configs/scripts/ci-local.py          # 5/5 jobs in ~180s on a 32-core box; exit 2 if not green (below)
+python3 configs/scripts/ci-local.py          # every job at once; exit 2 if not green (below)
+python3 configs/scripts/ci-local.py --jobs 1 # one job at a time, in the checkout itself
 python3 configs/scripts/ci-local.py --json   # machine-readable, for /green
 ```
 
@@ -65,6 +66,27 @@ so does the flake rerun. Runner labels compare case-insensitively, so `[self-hos
 platform skip on another machine, and a workflow whose push trigger filters on
 `tags:` alone is a tag tier, skipped with its reason on a head that carries no
 tag (`--all` runs it). `/green` drives it to green without weakening a gate.
+
+Jobs run at once, as on a hosted run, which starts each on a machine of its
+own: up to `--jobs N` of them (default: every job, up to half the CPUs), each
+in its own copy of the checkout, so with a slot for every job a run takes
+about as long as its longest job instead of the sum. A shared tree would not
+do: this repository's self-test mutations rewrite a script in place, run it
+and put it back, and a job beside them would run the rewritten one. The copy
+is a `git clone --shared` of the checkout on the same branch name, with its
+upstream, the checkout's remotes and their tracking refs, the tracked
+changes, staged or not, and the untracked files git does not ignore; ignored
+files (build output, a venv, `node_modules`) stay behind, as on a runner.
+Each copied job gets its own python env and, under `--clean-home`, its own
+HOME, all removed when the run ends or is stopped, and its lines print
+together when it ends. A SIGTERM or Ctrl-C stops the run: no step starts
+after it and none is rerun, and the copies go once the running steps end.
+`--jobs 1` runs the jobs one at a time in the checkout itself, as before, and
+so does a run with one job or a checkout a copy cannot hold (not git, not
+the top level of its checkout, submodules, Git LFS). `--json` names the choice
+(`jobs_at_once`, `workspace`: `clone` or `in place`, `workspace_why`) and each
+job's time (`job_seconds`); its `seconds` is the run's wall clock, no longer
+the sum of the jobs. `tests/test-ci-local-parallel.sh` pins all of it.
 
 A lane it cannot reproduce — `services:`, `container:`, `strategy:`, a
 reusable workflow, a `defaults:` other than `run: shell: bash`, a job body it
@@ -423,7 +445,7 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 40, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 41, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
@@ -440,7 +462,7 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          post-edit-check session-context session-scorecard post-compact-reinject \
          memory-staleness \
          context-warning-drain ensure-dev-server quiet-run scan-health \
-         pre-tool-guardian ask-while-live loop-args memory-watchdog ci-local \
+         pre-tool-guardian ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
          seo-geo radar-cron workflow-preflight \
          wf-reader-guard; do
   bash "tests/test-$t.sh" >/dev/null || echo "FAILED: $t"
@@ -515,7 +537,7 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
   (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (40 suites total across the four); `install-test`.
+  `shell-tests-sync` (41 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8; the longest split job,
