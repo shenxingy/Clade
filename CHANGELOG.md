@@ -9,6 +9,7 @@ versioning for the `clade-mcp` Python package and tagged public releases.
 
 ### Changed
 
+- `check-roadmap-authority.py` holds `docs/NOW.md` to the rules of the other state documents: it states its role and carries no unchecked `- [ ]`, so it cannot become a second list of open work. The NOW template gains a "Needs a decision" table, and this repository keeps its own `docs/NOW.md`.
 - Session start now separates current work from stale state.
   - **Current work.** A repository can keep a pointer file of what is in flight, `docs/NOW.md` (or `NOW.md` at its root; template `configs/templates/NOW.md`). `session-context.sh` injects it ahead of the backlog line, dated by its last commit; past 14 days unchanged, a note asks the session to confirm it. `pre-compact.sh` carries it in the compact snapshot in place of the first ten open TODO items. In a long TODO.md those were the ten oldest, and under `pipefail` the list often ended with a false "(none found)" (3 of 5 runs on this repository's TODO.md).
   - **Backlog label.** The backlog line now reads `Next TODO (backlog, not the current task):`.

@@ -1,0 +1,36 @@
+# Now
+
+**Role:** what is in flight in this repository, as pointers. Open work and its
+priority live in [`TODO.md`](../TODO.md), the single source of open work, so
+this file carries no checkboxes (`check-roadmap-authority.py`). Clade's session
+hooks inject about its first 2,000 bytes at session start and carry them
+through a compaction.
+
+Update a line when its workstream starts, lands or stops, in the same PR when
+you can. Remove a hold when it expires and a decision once it is made.
+
+| Workstream | Where it lives | Owner | State |
+|---|---|---|---|
+| (none in flight) | | | |
+
+## Needs a decision
+
+| Decision | Who decides | Where it is discussed |
+|---|---|---|
+| The decisions and approvals only the owner can give | the owner | [`TODO.md`](../TODO.md), "Needs the owner" |
+
+## Holds
+
+| Hold | Until | Who lifts it |
+|---|---|---|
+| (none) | | |
+
+## Not current
+
+- Backlog: [`TODO.md`](../TODO.md). An item there is not the current task until
+  a line here or the user says so.
+- Why the system exists: [`VISION.md`](../VISION.md). Undecided ideas:
+  [`BRAINSTORM.md`](../BRAINSTORM.md).
+- History: `git log`, merged PRs, [`PROGRESS.md`](../PROGRESS.md),
+  [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) (a completed plan) and
+  [`docs/archive/`](archive/).

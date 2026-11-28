@@ -6,11 +6,18 @@ inject about the first 2,000 bytes at session start and carry them through a
 compaction, so keep it short.
 
 Update a line when its workstream starts, lands or stops, in the same PR when
-you can. Remove a hold when it expires; do not leave it standing.
+you can. Remove a hold when it expires and a decision once it is made; do not
+leave either standing.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
 | <what is being done> | <PR, branch, plan path or issue> | <who> | <in review / blocked on X / waiting for Y until DATE> |
+
+## Needs a decision
+
+| Decision | Who decides | Where it is discussed |
+|---|---|---|
+| <what the work is waiting on> | <who> | <issue, PR, ADR or thread> |
 
 ## Holds
 

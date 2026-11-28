@@ -4,7 +4,8 @@
 > is the only thing that means "not done yet". `VISION.md` says why the system
 > exists, `IMPLEMENTATION_PLAN.md` is a completed dated plan, and `PROGRESS.md`
 > is a dated journal — none of them carries open items, and none of them
-> overrides this file. Decided 2026-08-29.
+> overrides this file. Decided 2026-08-29. `docs/NOW.md` points at what is in
+> flight and carries no items either (2026-11-28).
 
 > Vision and architecture: see [VISION.md](VISION.md)
 
@@ -4700,7 +4701,7 @@ carries open work. These items are what that split does not cover, measured on
 Codex"; Anthropic, "Effective harnesses for long-running agents" and the Claude
 Code best-practices page.
 
-- [ ] 🟡 **Nothing records the work in flight.** This file is 4,689 lines in 41
+- [x] 🟡 **Nothing records the work in flight.** This file is 4,689 lines in 41
   sections, with 160 open and 244 done items, grouped by the session that filed
   each item, not by status. `PROGRESS.md`'s newest entry is 2026-11-07, while
   #284-#309 merged by 2026-11-27. The pre-compact snapshot of 2026-11-28 recorded
@@ -4711,7 +4712,13 @@ Code best-practices page.
   Proposed: a short `## Now` block at the top of this file (the current goal,
   the open PRs and branches, the next three items), rewritten at each merge and
   handoff. It would be the only TODO text the session hooks inject.
-- [ ] 🟡 **The two session hooks inject different "next" items, and one of them
+  **Done 2026-11-28** (#311, and this repository's own `docs/NOW.md`).
+  A repository keeps `docs/NOW.md` (or `NOW.md`): pointers to the work in
+  flight, the decisions it waits on and the holds in force, injected at session
+  start and carried through a compaction. A separate file won over a `## Now`
+  block here because the hooks inject it whole, within 2,000 bytes, and it
+  carries no checkboxes, so this file stays the one list of open items.
+- [x] 🟡 **The two session hooks inject different "next" items, and one of them
   picks the oldest.** `configs/hooks/pre-compact.sh:61` takes the first ten
   `- [ ]` lines in file order. On 2026-11-28 those were:
   - two GUI-trial items;
@@ -4725,6 +4732,14 @@ Code best-practices page.
   prints it as "Next TODO:" with no backlog label. Proposed: both hooks read the
   Now block. Failing that, both should use the one priority picker and skip
   sections in a dormant layer.
+  **Done 2026-11-28** (#311). `pre-compact.sh` carries `docs/NOW.md` and
+  names this file once, as backlog. `session-context.sh` labels its pick
+  `Next TODO (backlog, not the current task):`.
+- [ ] 🔵 **The next-TODO pick can still land in a dormant layer.** Left over from
+  the item above: `session-context.sh` picks by priority marker across the
+  whole file, so the backlog line can name an item in a layer
+  `docs/layers.json` marks dormant. It is labelled as backlog now. Skipping
+  dormant sections would make the pick useful as well.
 - [ ] 🔵 **Done items and stale section titles are back in this file.** The
   2026-09-02 move to `docs/archive/TODO-completed-phases.md` was a one-off.
   Nothing repeats it, and 244 `[x]` items are inline again. TODO.md:139 still
@@ -4754,3 +4769,18 @@ Code best-practices page.
   - a `docs/README.md` that marks each doc current, reference or history;
   - rule 2 of `check-roadmap-authority.py` (each document states its role)
     extended to `docs/plans/` and `docs/goals/`.
+- [ ] 🟡 **Auto-audit appends a rule whose lesson already left `rules.md` another
+  way.** Its REDUNDANT check looks for the first 60 characters of a queued rule,
+  lowercased with whitespace collapsed, in the target `CLAUDE.md` and nowhere
+  else. A rule whose fix was written into `CLAUDE.md` as prose, or that `/audit`
+  rewrote into a path rule and archived verbatim in `promoted-archive.md`, is
+  appended to `CLAUDE.md` word for word once it qualifies (14 days old, a root
+  cause that earns promotion). Measured 2026-11-28 in a team repository's
+  worktree: one session start appended a 666-byte rule whose own "Home:" names
+  the `CLAUDE.md` section that already holds it. The cheap half: count a rule
+  that the scope's `promoted-archive.md` holds verbatim as redundant. The design
+  half is the owner's: in a shared team repository, auto-audit and the
+  correction flow both write tracked files (`CLAUDE.md`,
+  `.claude/corrections/rules.md`) in whatever checkout the session runs in, and
+  one shared checkout on the author's machine held eight uncommitted rule lines
+  that day.
