@@ -50,7 +50,8 @@ git log --oneline -15
 git status -sb
 git diff --stat HEAD~5..HEAD 2>/dev/null
 ```
-Also read TODO.md current state.
+Also read TODO.md current state, and `docs/NOW.md` (or `NOW.md`) when the
+repository keeps one.
 
 ### Step 2: Detect Iteration Number
 ```bash
@@ -81,6 +82,10 @@ and use the task helper's holder-guarded `handoff` with that recipient's fresh
 session ID and resume context. Without a recipient, retain ownership and name
 the pending handoff; writing Markdown alone neither releases nor transfers it.
 Submitted tasks require review or `request-changes`, not a silent reassignment.
+
+If the repository keeps `docs/NOW.md` (or `NOW.md`), update this workstream's
+line there too: its PR, branch and state. The handoff is this session's
+snapshot. The NOW file is what the next session reads as current, on any branch.
 
 Save to: `.clade/handoff-{YYYY-MM-DD-HH-MM}.md`
 

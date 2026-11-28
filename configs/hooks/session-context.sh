@@ -33,6 +33,9 @@ _timeout() {
 # this since, and rules.md grows on every /audit run.
 CTX_RULES_BUDGET="${CLADE_RULES_BUDGET_BYTES:-4000}"
 CTX_FILE_BUDGET="${CLADE_CTX_FILE_BUDGET_BYTES:-3000}"
+# docs/NOW.md is pointers only (one line per workstream), so it gets less room
+# than a handoff; past this it is cut on the byte with a marker, like a handoff.
+CTX_NOW_BUDGET="${CLADE_NOW_BUDGET_BYTES:-2000}"
 # The ceiling sits under Claude Code's 10,000-character cap on a hook's
 # additionalContext (past it Claude sees a 2,000-character preview; the cap is
 # documented at rule-injector.sh CTX_BUDGET). It was 12,000, so a payload of
@@ -139,11 +142,23 @@ if [[ -n "$TRACKING" ]]; then
   DIRTY=$(git status --short 2>/dev/null)
 
   if [[ "${BEHIND:-0}" -gt 0 ]]; then
-    if [[ -z "$DIRTY" ]]; then
-      PULL_OUT=$(git pull --ff-only 2>&1)
+    PULL_OUT=""
+    if [[ -z "$DIRTY" ]] && PULL_OUT=$(git pull --ff-only 2>&1); then
       CONTEXT="${CONTEXT}Auto-pulled ${BEHIND} new commit(s) from ${TRACKING}:\n${PULL_OUT}\n\n"
     else
-      CONTEXT="${CONTEXT}WARNING: Remote has ${BEHIND} new commit(s) but working tree is dirty — skipped auto-pull. Consider pulling manually after stashing or committing.\n\n"
+      # Say what a skipped pull means for this session, not only that it was
+      # skipped. Measured 2026-11-28 in another repository: a checkout 577
+      # commits (four days) behind its upstream printed only "Remote has 577 new
+      # commit(s) but working tree is dirty — skipped auto-pull", a chore rather
+      # than a warning that every file read there was four days old. The two
+      # dirty paths were this kit's own state files. A pull that fails (a
+      # diverged branch) used to be announced as "Auto-pulled" too.
+      if [[ -n "$DIRTY" ]]; then
+        _PULL_WHY="local changes are present ($(printf '%s\n' "$DIRTY" | awk 'NR<=3{printf "%s%s", (NR>1?", ":""), substr($0,4)} END{if (NR>3) printf ", and %d more", NR-3}'))"
+      else
+        _PULL_WHY="the fast-forward failed ($(printf '%s\n' "$PULL_OUT" | tail -1))"
+      fi
+      CONTEXT="${CONTEXT}⚠ STALE CHECKOUT: HEAD ($(git log -1 --format=%cs HEAD 2>/dev/null)) is ${BEHIND} commit(s) behind ${TRACKING}. CLAUDE.md, docs and code read here are that old. The auto-pull was skipped: ${_PULL_WHY}. Tell the user before relying on files here, then pull once the tree allows it (git pull --ff-only) or work in a fresh worktree of ${TRACKING}.\n\n"
     fi
   fi
 fi
@@ -156,6 +171,37 @@ fi
 GIT_LOG=$(git log --oneline -5 2>/dev/null)
 if [[ -n "$GIT_LOG" ]]; then
   CONTEXT="${CONTEXT}Recent commits:\n${GIT_LOG}\n\n"
+fi
+
+# ─── Current work (docs/NOW.md) ───────────────────────────────────────
+# A repository says what is in flight in one short pointer file: docs/NOW.md,
+# or NOW.md at its root (template: configs/templates/NOW.md). It is injected
+# ahead of the backlog line so a session can tell current work from roadmap and
+# history. Measured 2026-11-28 on two repositories: neither had one place that
+# said what was in flight. In one, the compact snapshot handed a session the ten
+# oldest open items of a 4,689-line TODO.md, four of them in a layer marked
+# dormant; in the other, current state was split over about eight stores.
+_REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+NOW_FILE=""
+for _rel in docs/NOW.md NOW.md; do
+  if [[ -f "$_REPO_ROOT/$_rel" ]]; then NOW_FILE="$_rel"; break; fi
+done
+if [[ -n "$NOW_FILE" ]]; then
+  # Age from the last commit that touched it; an uncommitted file has none, so
+  # its mtime stands in.
+  _NOW_TS=$(git -C "$_REPO_ROOT" log -1 --format=%ct -- "$NOW_FILE" 2>/dev/null)
+  if [[ -n "$_NOW_TS" ]]; then
+    _NOW_WHEN="last changed $(git -C "$_REPO_ROOT" log -1 --format=%cs -- "$NOW_FILE" 2>/dev/null)"
+  else
+    _NOW_TS=$(stat -c %Y "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || stat -f %m "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || echo 0)
+    _NOW_WHEN="not committed yet"
+  fi
+  _NOW_DAYS=$(( ($(date +%s) - ${_NOW_TS:-0}) / 86400 ))
+  CONTEXT="${CONTEXT}## Current work — ${NOW_FILE} (${_NOW_WHEN})\nWhat is in flight now. Everything else this session reads is reference, roadmap or history. Update its line when a workstream starts, lands or stops.\n$(_capped_read "$_REPO_ROOT/$NOW_FILE" "$CTX_NOW_BUDGET")\n"
+  if [[ $_NOW_DAYS -ge ${CLADE_NOW_STALE_DAYS:-14} ]]; then
+    CONTEXT="${CONTEXT}(${NOW_FILE} has not changed for ${_NOW_DAYS} days: confirm it with the user before relying on it.)\n"
+  fi
+  CONTEXT="${CONTEXT}\n"
 fi
 
 # Loop state (if active)
@@ -285,8 +331,11 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
     if (out != "") print out
   }
 ' TODO.md 2>/dev/null)
+# Labelled as backlog in the line itself: a bare "Next TODO:" read as the next
+# thing to do, while the compact snapshot called the same items "backlog, not
+# the current task". The two hooks now say the same thing.
 if [[ -n "$NEXT_TODO" ]]; then
-  CONTEXT="${CONTEXT}\nNext TODO: ${NEXT_TODO}\n"
+  CONTEXT="${CONTEXT}\nNext TODO (backlog, not the current task): ${NEXT_TODO}\n"
 fi
 
 # Uncommitted changes
@@ -436,7 +485,19 @@ if [[ -d "$HANDOFF_DIR" ]]; then
     AGE_HOURS=$(( (NOW - FILE_MTIME) / 3600 ))
     if [[ $AGE_HOURS -lt 24 ]]; then
       HANDOFF_CONTENT=$(_capped_read "$LATEST_HANDOFF" "$CTX_FILE_BUDGET")
-      CONTEXT="${CONTEXT}\n## Handoff from previous session (${AGE_HOURS}h ago)\n${HANDOFF_CONTENT}\n⚠️ IMPORTANT: Before doing anything else, run \`/pickup\` to restore the exact session state. Do NOT start new work until pickup completes.\n"
+      # A handoff is one session's state when it stopped, not the current
+      # state, and the request that opens this session may be about something
+      # else. It used to end "IMPORTANT: Before doing anything else, run
+      # /pickup ... Do NOT start new work until pickup completes". Measured
+      # 2026-11-28: a session opened for an unrelated question was handed an
+      # 11-hour-old handoff that called a PR open, written 97 minutes after that
+      # PR had merged, and was told to resume that work first. So the header
+      # says how much has landed since, and the closing line makes /pickup
+      # conditional and asks for every PR and branch it names to be checked
+      # before its "Now" is used.
+      _HANDOFF_REF="${TRACKING:-HEAD}"
+      _HANDOFF_SINCE=$(git rev-list --count --since="@${FILE_MTIME}" "$_HANDOFF_REF" 2>/dev/null || echo "?")
+      CONTEXT="${CONTEXT}\n## Handoff from a previous session (written ${AGE_HOURS}h ago; ${_HANDOFF_SINCE} commit(s) on ${_HANDOFF_REF} since) — a snapshot, not the current state\n${HANDOFF_CONTENT}\nIf the user's request continues this work, run \`/pickup\` first; if it does not, leave the handoff alone. Either way, check every PR and branch it names (\`gh pr view <n>\`) before acting on its \"Now\": they may have merged or moved since.\n"
     fi
   fi
 fi

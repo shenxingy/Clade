@@ -56,11 +56,34 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   echo "## Uncommitted Changes"
   git -C "$PROJECT_DIR" status -sb 2>/dev/null || echo "(git unavailable)"
   echo ""
-  echo "## Open TODO Items (backlog, not the current task)"
-  if [ -f "$PROJECT_DIR/TODO.md" ]; then
-    grep '^\- \[ \]' "$PROJECT_DIR/TODO.md" 2>/dev/null | head -10 || echo "(none found)"
+  # docs/NOW.md (or NOW.md at the root) is the repository's pointer file for
+  # what is in flight. session-context.sh injects it at session start, and the
+  # snapshot carries the same file through a compaction. It replaced the first
+  # ten open TODO.md items in file order. Measured 2026-11-28: those were the ten
+  # OLDEST items of a 4,689-line file, four of them in a layer marked dormant,
+  # and a session's post-compaction context opened on exactly that list. Under
+  # pipefail, `grep | head -10 || echo "(none found)"` also ended it with a false
+  # "(none found)" whenever head closed the pipe first (3 of 5 runs).
+  echo "## Current Work"
+  _root=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_DIR")
+  _now=""
+  for _rel in docs/NOW.md NOW.md; do
+    if [ -f "$_root/$_rel" ]; then _now="$_rel"; break; fi
+  done
+  if [ -n "$_now" ]; then
+    # The same byte budget, and the same knob, as session-context.sh.
+    _budget="${CLADE_NOW_BUDGET_BYTES:-2000}"
+    case "$_budget" in ''|*[!0-9]*) _budget=2000 ;; esac
+    echo "From $_now — what is in flight; everything else is reference, roadmap or history:"
+    head -c "$_budget" "$_root/$_now"
+    _size=$(wc -c < "$_root/$_now" | tr -d ' ')
+    [ "${_size:-0}" -le "$_budget" ] || printf '\n… [truncated: %s of %s bytes shown]\n' "$_budget" "$_size"
   else
-    echo "(no TODO.md)"
+    echo "(no docs/NOW.md — the conversation says what you are doing)"
+  fi
+  if [ -f "$PROJECT_DIR/TODO.md" ]; then
+    echo ""
+    echo "Backlog: TODO.md. Its open items are backlog, not the current task."
   fi
 } > "$STATE_FILE"
 

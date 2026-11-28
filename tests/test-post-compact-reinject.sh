@@ -189,12 +189,30 @@ section "a snapshot with no recorded task is orientation, not an instruction"
 PRODUCER="$REPO_ROOT/configs/hooks/pre-compact.sh"
 rm -f "$STATE"
 printf '# TODO\n- [ ] Rewrite the billing module\n' > "$PROJ/TODO.md"
+mkdir -p "$PROJ/docs"
+printf '# Now\n| NOW-SENTINEL ship the billing fix | alex |\n' > "$PROJ/docs/NOW.md"
 CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" </dev/null >/dev/null 2>&1
 CTX7=$(compact_in "$SID" "compact" | CLAUDE_PROJECT_DIR="$PROJ" bash "$HOOK" | ctx_of)
 assert_contains "$CTX7" "No task was recorded" "the producer's snapshot is framed as carrying no task"
-assert_contains "$CTX7" "Rewrite the billing module" "the repository snapshot is still delivered"
-assert_contains "$CTX7" "backlog, not the current task" "its TODO items are labelled backlog"
+assert_contains "$CTX7" "NOW-SENTINEL ship the billing fix" "the snapshot carries the repository's current-work file"
+# The old producer listed the first ten open TODO.md items in file order: in a
+# long TODO.md, the ten oldest. Red against it.
+assert_not_contains "$CTX7" "Rewrite the billing module" "it lists no TODO.md item"
+assert_contains "$CTX7" "backlog, not the current task" "TODO.md is named as backlog"
 assert_not_contains "$CTX7" "resume from it" "it is never framed as a task to resume"
+rm -rf "$PROJ/docs"
+CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" </dev/null >/dev/null 2>&1
+assert_contains "$(cat "$STATE")" "(no docs/NOW.md" "without a current-work file the snapshot says so"
+assert_not_contains "$(cat "$STATE")" "Rewrite the billing module" "and still lists no TODO.md item"
+mkdir -p "$PROJ/docs"
+printf 'NOW-BUDGET-SENTINEL\n%0300d\nNOW-BUDGET-TAIL\n' 0 > "$PROJ/docs/NOW.md"
+CLADE_NOW_BUDGET_BYTES=100 CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" </dev/null >/dev/null 2>&1
+assert_contains "$(cat "$STATE")" "truncated: 100 of" "a current-work file past its budget is cut with a marker"
+assert_not_contains "$(cat "$STATE")" "NOW-BUDGET-TAIL" "and its tail is not carried"
+CLADE_NOW_BUDGET_BYTES=lots CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" </dev/null >/dev/null 2>&1
+assert_contains "$(cat "$STATE")" "Backlog: TODO.md" "a non-numeric budget does not abort the snapshot"
+assert_contains "$(cat "$STATE")" "NOW-BUDGET-SENTINEL" "and the default budget applies"
+rm -rf "$PROJ/docs"
 
 # An install that has not picked up the new producer still writes the old
 # marker; it gets the same framing.

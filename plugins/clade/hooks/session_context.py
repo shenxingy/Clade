@@ -16,6 +16,48 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+# The same pointer file, budget and order as configs/hooks/session-context.sh:
+# docs/NOW.md first, then NOW.md at the repository root.
+NOW_FILES = ("docs/NOW.md", "NOW.md")
+NOW_BUDGET_BYTES = 2000
+
+
+def _current_work(root: Path) -> str:
+    for rel in NOW_FILES:
+        path = root / rel
+        if path.is_file():
+            data = path.read_bytes()
+            text = data[:NOW_BUDGET_BYTES].decode("utf-8", errors="replace")
+            if len(data) > NOW_BUDGET_BYTES:
+                text += f"\n… [truncated: {NOW_BUDGET_BYTES} of {len(data)} bytes shown]"
+            return (
+                f"Current work ({rel}): what is in flight now. Everything else is "
+                "reference, roadmap or history. Update its line when a workstream "
+                f"starts, lands or stops.\n{text.rstrip()}"
+            )
+    return ""
+
+
+def _stale_checkout(cwd: Path) -> str:
+    """Name a checkout that is behind its upstream, as of the last fetch.
+
+    Read-only: this hook never fetches or pulls. A checkout far behind hands the
+    session old instructions and docs as if they were current.
+    """
+    upstream = _git(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if not upstream:
+        return ""
+    behind = _git(cwd, "rev-list", "--count", "HEAD..@{u}")
+    if not behind.isdigit() or int(behind) == 0:
+        return ""
+    head_date = _git(cwd, "log", "-1", "--format=%cs", "HEAD")
+    return (
+        f"STALE CHECKOUT: HEAD ({head_date}) is {behind} commit(s) behind {upstream} "
+        "as of the last fetch. AGENTS.md, docs and code read here are that old: tell "
+        "the user before relying on them."
+    )
+
+
 def main() -> int:
     try:
         event = json.load(sys.stdin)
@@ -44,6 +86,12 @@ def main() -> int:
             "destination, or external state is BLOCKED or NEEDS_CONTEXT, not a DONE caveat."
         ),
     ]
+    stale = _stale_checkout(cwd)
+    if stale:
+        parts.append(stale)
+    current = _current_work(Path(_git(cwd, "rev-parse", "--show-toplevel") or cwd))
+    if current:
+        parts.append(current)
     branch = _git(cwd, "branch", "--show-current")
     if branch:
         parts.append(f"Branch: {branch}")
