@@ -122,6 +122,12 @@ inertia, Breunig, 2026-10-14). So test the ground under them before the first ed
    records takes the Contradicted branch, even when its drop condition is not met.
 3. **Stop conditions**: if "Done when" is already met, report that and stop — there
    is nothing to resume. Drop any proposed step that falls under "Out of scope".
+4. **PRs and branches it names**: `gh pr view <n> --json state,mergedAt` for each
+   PR, and `git ls-remote --heads origin <branch>` for each branch a Next Step
+   pushes to. A PR that merged or closed, or a branch that is gone, makes every
+   Next Step that pushes to it, reviews it or waits on it stale: drop those steps
+   and say which. Without `gh`, say "PRs not re-checked". A handoff once called
+   a PR open that had merged 97 minutes before the handoff was written.
 
 Print one line — `Re-check: {H} holds | contradicted | not re-checked — {evidence}`,
 or `Re-check: no hypothesis (mechanical work) — {evidence}` — and act on it.

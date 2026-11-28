@@ -60,6 +60,11 @@ assert_not_contains() {
   else pass "$msg"; fi
 }
 
+# The backlog line's label, once. Every presence check below and the two
+# absence checks share it, so a relabel cannot leave an absence check passing
+# on a string the hook no longer prints.
+NEXT_LABEL='Next TODO (backlog, not the current task):'
+
 if ! command -v jq >/dev/null 2>&1; then
   echo "jq not found — skipping (CI installs jq)"; exit 0
 fi
@@ -300,7 +305,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Orange item outranks it
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟠 Orange item outranks it" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟠 Orange item outranks it" \
   "an orange item after an unmarked item wins"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -308,7 +313,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Red item wins from later in the file
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🔴 Red item wins from later in the file" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item wins from later in the file" \
   "red beats orange regardless of file order"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -316,7 +321,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟡 Yellow item outranks it
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟡 Yellow item outranks it" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟡 Yellow item outranks it" \
   "yellow beats blue regardless of file order"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -324,7 +329,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔵 Blue item outranks it
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🔵 Blue item outranks it" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🔵 Blue item outranks it" \
   "a blue item after an unmarked item wins"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -332,7 +337,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Second red item does not replace it
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🔴 First red item stays selected" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🔴 First red item stays selected" \
   "file order breaks ties within a priority tier"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -344,7 +349,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟡 Agent yellow item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟡 Agent yellow item is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟡 Agent yellow item is eligible" \
   "a level-two owner section skips even red items until its section ends"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -357,7 +362,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔵 Agent blue item after the owner section is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🔵 Agent blue item after the owner section is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🔵 Agent blue item after the owner section is eligible" \
   "a level-three owner section ends at the next same-level heading"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -368,7 +373,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item after the higher-level heading is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟠 Agent orange item after the higher-level heading is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item after the higher-level heading is eligible" \
   "an owner section also ends at a higher-level heading"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -376,7 +381,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an inline needs-the-owner item is skipped case-insensitively"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -384,7 +389,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an inline owner-decision item is skipped case-insensitively"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -392,7 +397,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an inline Owner-colon item is skipped"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -403,28 +408,28 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] Second unmarked agent item
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] First unmarked agent item's unmatched quote stays safe" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] First unmarked agent item's unmatched quote stays safe" \
   "without markers the first open item outside owner sections wins"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [x] Completed item
 EOF
 OUT=$(todo_ctx)
-assert_not_contains "$OUT" "Next TODO:" "no open items produce no Next TODO line"
+assert_not_contains "$OUT" "$NEXT_LABEL" "no open items produce no Next TODO line"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
 ## Needs the owner
 - [ ] 🔴 Owner red item is the only open item
 EOF
 OUT=$(todo_ctx)
-assert_not_contains "$OUT" "Next TODO:" "only owner-only open items produce no Next TODO line"
+assert_not_contains "$OUT" "$NEXT_LABEL" "only owner-only open items produce no Next TODO line"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
   - [ ] 🔴 Indented item retains the old top-level-only exclusion
 - [ ] Unmarked top-level item
 EOF
 OUT=$(todo_ctx)
-assert_contains "$OUT" "Next TODO: - [ ] Unmarked top-level item" \
+assert_contains "$OUT" "$NEXT_LABEL - [ ] Unmarked top-level item" \
   "indented checkboxes remain outside the top-level-only matcher"
 
 for spec in \
@@ -437,7 +442,7 @@ do
   title=${spec#*|}
   printf -- '- [ ] %s **%s** marked-bold-body\n' "$marker" "$title" > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: $marker $title" \
+  assert_line "$OUT" "$NEXT_LABEL $marker $title" \
     "a $marker marked bold item prints its title"
   assert_not_contains "$OUT" "marked-bold-body" \
     "a $marker marked bold item omits the body after its title"
@@ -447,7 +452,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 **Don't break on a quote** quote-body
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: 🔴 Don't break on a quote" \
+assert_line "$OUT" "$NEXT_LABEL 🔴 Don't break on a quote" \
   "a marked bold title preserves an unmatched quote"
 assert_not_contains "$OUT" "quote-body" "a quoted marked bold item omits its body"
 
@@ -456,7 +461,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: this unmarked old-style shape prints the same line on HEAD too.
-assert_line "$OUT" "Next TODO: Old style title" \
+assert_line "$OUT" "$NEXT_LABEL Old style title" \
   "control: an unmarked bold title keeps its old rendering"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -464,7 +469,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on origin/main too, where a sed trimmed; it pins the awk trim of both ends.
-assert_line "$OUT" "Next TODO: Spaced bold title" \
+assert_line "$OUT" "$NEXT_LABEL Spaced bold title" \
   "control: the printed title is trimmed at both ends"
 
 # ─── Next TODO: fenced blocks are code, not structure (#204 residue) ──
@@ -489,7 +494,7 @@ do
       '## Agent work' '- [ ] 🟠 Agent orange item is eligible'
   } > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
     "a column-0 # inside a fence (open '$f_open', inner '$f_inner') keeps the owner section open"
 done
 
@@ -501,7 +506,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Agent red item after the fence is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Agent red item after the fence is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Agent red item after the fence is eligible" \
   "a fenced owner heading does not open an owner section"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -511,7 +516,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔵 Real blue item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔵 Real blue item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔵 Real blue item is eligible" \
   "a checkbox inside a fence is not an open item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -520,7 +525,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins that fence tracking cannot swallow the file.
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after the inline code is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after the inline code is eligible" \
   "control: a backtick run with a backtick after it is inline code, not a fence"
 
 # ─── Next TODO: the owner check reads the whole item (#204 residue) ───
@@ -533,7 +538,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an owner phrase on an item's continuation line skips the item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -542,7 +547,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an owner phrase wrapped across the line break skips the item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -552,7 +557,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an owner phrase after a blank line inside the item skips the item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -564,7 +569,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an owner phrase after the item's own closed fence skips the item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -578,7 +583,7 @@ EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too (it read one line); it pins that an item's own fence is
 # code, and that a blank line inside it neither closes the fence nor ends the item.
-assert_line "$OUT" "Next TODO: 🔴 Add an owner field to the manifest" \
+assert_line "$OUT" "$NEXT_LABEL 🔴 Add an owner field to the manifest" \
   "an owner phrase inside the item's own fence is code, not an owner marker"
 
 # Control: passes on HEAD too; it pins that inside a list item (here a nested one)
@@ -589,7 +594,7 @@ for fence in '```' '~~~'; do
   printf '%s\n' '- [ ] 🔴 **Add an owner field to each step**' '  - [ ] Write the manifest' \
     "    ${fence}yaml" '    owner: alice' "    $fence" '- [ ] 🟠 Orange item' > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: 🔴 Add an owner field to each step" \
+  assert_line "$OUT" "$NEXT_LABEL 🔴 Add an owner field to each step" \
     "a nested item's $fence fence indented four columns is code, not an owner marker"
 done
 
@@ -605,7 +610,7 @@ done
 owner_span_case() {   # owner_span_case <label> <item line>...: the item is skipped, 🟠 is picked
   local label="$1"; shift
   printf '%s\n' "$@" '- [ ] 🟠 Orange item' > "$TODO_PROJ/TODO.md"
-  assert_line "$(todo_ctx)" "Next TODO: - [ ] 🟠 Orange item" \
+  assert_line "$(todo_ctx)" "$NEXT_LABEL - [ ] 🟠 Orange item" \
     "an owner phrase $label still skips the item"
 }
 owner_span_case 'inside an inline code span' \
@@ -633,7 +638,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Red item later in the file
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item later in the file" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item later in the file" \
   "an unclosed fence inside an item ends with the item"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -644,14 +649,14 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an unclosed fence inside a skipped owner item ends with it, so the next heading is read"
 
 for opener in '- [x] Done item' '1. Numbered step' '* Plain bullet' '+ Plus bullet' '1) Paren step'; do
   printf '%s\n' "$opener with an unclosed sample" '   ```bash' '- [ ] 🔴 Red item after it' \
     > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after it" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after it" \
     "an unclosed fence inside a '$opener' list item ends with that item"
 done
 
@@ -664,7 +669,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # The column-0 run ends the item, so it opens a top-level fence, not closes this one.
-assert_line "$OUT" "Next TODO: - [ ] 🟡 Yellow item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟡 Yellow item" \
   "a column-0 fence run after an item's fence ends the item and opens a new fence"
 
 # Once the item has ended, a run indented four columns (four spaces or a tab) is
@@ -676,7 +681,7 @@ for indent in '    ' $'\t'; do
     '# a column-0 comment ends the item and its fence' "$indent$fence_run" \
     '- [ ] 🔴 Red item after an indented code line' > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after an indented code line" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after an indented code line" \
     "a fence run indented by $label in no list item opens no fence"
 done
 
@@ -690,7 +695,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "an indented fence outside a list item is top-level: a column-0 line does not end it"
 
 # ─── Next TODO: a fence left of an item's content is not the item's ──
@@ -716,7 +721,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "a fence two columns in under a '1.' step is top-level, so its column-0 # keeps the owner section"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -729,7 +734,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item is eligible
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item is eligible" \
   "a fence one column in under a '- [ ]' item is top-level, so its own closer closes it"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -740,7 +745,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Red item after a numbered step
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after a numbered step" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after a numbered step" \
   "a fence left of a numbered step's content closes at its own closer"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -753,19 +758,19 @@ EOF
 OUT=$(todo_ctx)
 # Inside the item's own fence too: the run left of the content ends the item and
 # its fence, then opens a top-level fence (markdown-it parses it the same way).
-assert_line "$OUT" "Next TODO: - [ ] 🟡 Yellow item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟡 Yellow item" \
   "a fence run left of the content inside the item's fence ends the item and opens a new fence"
 
 printf '%s\n' $'-\tStep with a tab after its marker' '  ```bash' '# comment' '  ```' \
   '- [ ] 🔴 Red item after it' > "$TODO_PROJ/TODO.md"
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after it" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after it" \
   "a tab after the marker puts the content at column 4, so a fence two columns in is top-level"
 
 printf '%s\n' '- [ ] 🟡 Yellow item' $'\t```' '- [ ] 🔴 Red item after it' > "$TODO_PROJ/TODO.md"
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins that a leading tab reaches column 4, past the content.
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after it" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after it" \
   "a tab-indented fence inside an item is the item's and ends with it"
 
 printf '%s\n' '100. Step with a three-digit number' '    ```bash' '- [ ] 🔴 Red item after it' \
@@ -773,7 +778,7 @@ printf '%s\n' '100. Step with a three-digit number' '    ```bash' '- [ ] 🔴 Re
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins that a run left of the content and four
 # columns in ends the item and, in no item, opens nothing.
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after it" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after it" \
   "a run four columns in, left of a '100.' step's content, opens no fence"
 
 # ─── Next TODO: a list marker 1-3 columns in starts an item too ──────
@@ -786,7 +791,7 @@ for bullet in '-' '*' '+'; do
   printf '%s\n' '## Setup' " $bullet Run the installer:" '   ```bash' '   ./install.sh' \
     '- [ ] 🔴 Red item after the setup note' > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after the setup note" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after the setup note" \
     "an unclosed fence under a '$bullet' bullet one column in ends with that item"
 done
 
@@ -796,7 +801,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Red item later in the file
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item later in the file" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item later in the file" \
   "an unclosed fence under an item one column in, at the top of the file, ends with it"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -809,7 +814,7 @@ Notes for the next session:
 - [ ] 🟠 Agent orange item
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item" \
   "a bullet one column in after a paragraph starts an item, so the next heading ends its fence"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -823,7 +828,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🟠 Agent orange item
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item" \
   "a bullet one column in, left of an item's content, starts a new item, so a fence two columns in is top-level"
 
 # Controls: pass on 5914775 too, which tracks no indented marker. Each pins a part of
@@ -833,7 +838,7 @@ for sibling in ' 1. Then a numbered sibling' ' 1) Then a numbered sibling' '  - 
   printf '%s\n' '## Needs the owner' ' - Steps:' "$sibling" '   ```bash' '# column-0 comment' '   ```' \
     '- [ ] 🔴 Owner red item' '## Agent work' '- [ ] 🟠 Agent orange item' > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item" \
     "a new item '${sibling#"${sibling%%[! ]*}"}' after a bullet one column in moves the content column past a fence three columns in"
 done
 
@@ -842,7 +847,7 @@ for gap in '  ' $'\t'; do
   printf '%s\n' '## Needs the owner' " -${gap}Wide gap after the marker" '   ```bash' '# column-0 comment' \
     '   ```' '- [ ] 🔴 Owner red item' '## Agent work' '- [ ] 🟠 Agent orange item' > "$TODO_PROJ/TODO.md"
   OUT=$(todo_ctx)
-  assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item" \
     "$label after a bullet one column in puts its content at column 4, so a fence three columns in is top-level"
 done
 
@@ -854,7 +859,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 - [ ] 🔴 Red item after it
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after it" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after it" \
   "a marker at the open item's content column is nested, so the item keeps its column for the fence"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -869,7 +874,7 @@ Run it with
 - [ ] 🟠 Agent orange item
 EOF
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Agent orange item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Agent orange item" \
   "a dash one column in with no space after it starts no item"
 
 # The bounds: a marker four columns in starts no item, and one three columns in
@@ -879,14 +884,14 @@ printf '%s\n' 'Example output:' '    - Four columns in, which is paragraph text'
   ' - Run the installer:' '   ```bash' '   ./install.sh' '- [ ] 🔴 Red item after the setup note' \
   > "$TODO_PROJ/TODO.md"
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after the setup note" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after the setup note" \
   "a marker four columns in starts no item, so a fence six columns in under it opens nothing"
 
 printf '%s\n' 'Notes:' $'-\tTab after the marker' '   - Three columns in' '    ```' \
   ' - Run the installer:' '   ```bash' '   ./install.sh' '- [ ] 🔴 Red item after the setup note' \
   > "$TODO_PROJ/TODO.md"
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item after the setup note" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item after the setup note" \
   "a marker three columns in, left of a tab item's content, starts an item, so a fence four columns in is not the tab item's"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -895,7 +900,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins the item boundary the fix introduces.
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Agent red item is eligible" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Agent red item is eligible" \
   "control: an item ends at the next column-0 line"
 
 # Only the owner check reads the whole item. The tier, the pick and the fallback
@@ -910,7 +915,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too (it read one line); it pins that the whole item stays out of the tier.
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Orange item" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Orange item" \
   "an item's tier comes from its first line, not a marker in its body"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -919,7 +924,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins that the pick prints the first line only.
-assert_line "$OUT" "Next TODO: - [ ] 🟠 Orange item whose body" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Orange item whose body" \
   "a picked item that wraps prints its first line only"
 
 cat > "$TODO_PROJ/TODO.md" <<'EOF'
@@ -928,7 +933,7 @@ cat > "$TODO_PROJ/TODO.md" <<'EOF'
 EOF
 OUT=$(todo_ctx)
 # Control: passes on HEAD too; it pins that the fallback prints the first line only.
-assert_line "$OUT" "Next TODO: - [ ] Unmarked item whose body" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] Unmarked item whose body" \
   "an unmarked fallback that wraps prints its first line only"
 
 # ─── Next TODO: one marker list (#204 residue) ────────────────────────
@@ -948,7 +953,7 @@ else
     > "$TODO_PROJ/TODO.md"
   OUT=$(echo '{}' | env HOME="$TODO_HOME" CLAUDE_PROJECT_DIR="$TODO_PROJ" \
     bash "$DRIFT_HOOKS/session-context.sh" | jq -r '.hookSpecificOutput.additionalContext // empty')
-  assert_line "$OUT" "Next TODO: 🟣 Purple title" \
+  assert_line "$OUT" "$NEXT_LABEL 🟣 Purple title" \
     "a marker added to the one definition sets both its tier and its title trim"
 fi
 for marker in 🔴 🟠 🟡 🔵; do
@@ -961,7 +966,7 @@ done
 # by the shipped list (the control below), so the match reads the definition.
 printf '%s\n' '- [ ] 🔴 Red item waiting on legal' '- [ ] 🟠 Orange item' > "$TODO_PROJ/TODO.md"
 OUT=$(todo_ctx)
-assert_line "$OUT" "Next TODO: - [ ] 🔴 Red item waiting on legal" \
+assert_line "$OUT" "$NEXT_LABEL - [ ] 🔴 Red item waiting on legal" \
   "control: the shipped owner phrases do not match 'waiting on legal'"
 sed "s/^TODO_OWNER_PHRASES='/TODO_OWNER_PHRASES='waiting on legal|/" \
   "$SESSION_CONTEXT" > "$DRIFT_HOOKS/session-context.sh"
@@ -971,7 +976,7 @@ if cmp -s "$SESSION_CONTEXT" "$DRIFT_HOOKS/session-context.sh"; then
 else
   OUT=$(echo '{}' | env HOME="$TODO_HOME" CLAUDE_PROJECT_DIR="$TODO_PROJ" \
     bash "$DRIFT_HOOKS/session-context.sh" | jq -r '.hookSpecificOutput.additionalContext // empty')
-  assert_line "$OUT" "Next TODO: - [ ] 🟠 Orange item" \
+  assert_line "$OUT" "$NEXT_LABEL - [ ] 🟠 Orange item" \
     "an owner phrase added to the one definition skips the item that carries it"
 fi
 for phrase in 'needs the owner' 'owner decision' 'owner:'; do
@@ -1021,6 +1026,154 @@ else
     fail "a section header occupies its own line" "no line equal to 'Recent commits:'"
   fi
 fi
+
+
+# ─── Current work: docs/NOW.md, ahead of the backlog ─────────────────
+# The repository's pointer file for what is in flight. Red against the hook
+# before it, which read no such file and printed the backlog head as a bare
+# "Next TODO:".
+section "session-context.sh — current work (docs/NOW.md)"
+
+NOW_HOME="$TMP_ROOT/now-home"
+NOW_PROJ="$TMP_ROOT/now-proj"
+mkdir -p "$NOW_HOME/.claude" "$NOW_PROJ/.claude" "$NOW_PROJ/docs" "$NOW_PROJ/sub/.claude"
+touch "$NOW_PROJ/.claude/conversation-mode" "$NOW_PROJ/sub/.claude/conversation-mode"
+git -C "$NOW_PROJ" init -q -b main . >/dev/null 2>&1
+nowgit() { git -C "$NOW_PROJ" -c user.email=t@t -c user.name=t "$@" >/dev/null 2>&1; }
+now_ctx() {  # [dir] [KEY=VAL ...]
+  local dir="${1:-$NOW_PROJ}"; shift || true
+  echo '{}' | env "$@" HOME="$NOW_HOME" CLAUDE_PROJECT_DIR="$dir" \
+    bash "$SESSION_CONTEXT" | jq -r '.hookSpecificOutput.additionalContext // empty'
+}
+nowgit commit -q --allow-empty -m init
+printf -- '- [ ] 🟠 Backlog item the session did not ask for\n' > "$NOW_PROJ/TODO.md"
+
+OUT=$(now_ctx)
+assert_not_contains "$OUT" "## Current work" "no current-work file, no current-work section"
+
+printf '# Now\n\n| Workstream | Owner |\n|---|---|\n| NOW-SENTINEL ship the fix | alex |\n' > "$NOW_PROJ/docs/NOW.md"
+OUT=$(now_ctx)
+assert_line "$OUT" "## Current work — docs/NOW.md (not committed yet)" \
+  "an uncommitted docs/NOW.md is injected under a header saying so"
+assert_contains "$OUT" "| NOW-SENTINEL ship the fix | alex |" "its content is delivered"
+assert_contains "$OUT" "Everything else this session reads is reference, roadmap or history." \
+  "the header says what the rest of the context is"
+
+nowgit add docs/NOW.md TODO.md
+nowgit commit -q -m "current work"
+OUT=$(now_ctx)
+assert_line "$OUT" "## Current work — docs/NOW.md (last changed $(git -C "$NOW_PROJ" log -1 --format=%cs))" \
+  "a committed docs/NOW.md is dated by its last commit"
+assert_not_contains "$OUT" "has not changed for" "a fresh file carries no staleness note"
+NOW_AT=$(grep -n '^## Current work' <<< "$OUT" | head -1 | cut -d: -f1)
+NEXT_AT=$(grep -nF "$NEXT_LABEL" <<< "$OUT" | head -1 | cut -d: -f1)
+if [[ -n "$NOW_AT" && -n "$NEXT_AT" && "$NOW_AT" -lt "$NEXT_AT" ]]; then
+  pass "current work comes before the backlog line"
+else
+  fail "current work comes before the backlog line" "current work at line '${NOW_AT}', backlog at '${NEXT_AT}'"
+fi
+
+OUT=$(now_ctx "$NOW_PROJ/sub")
+assert_contains "$OUT" "NOW-SENTINEL ship the fix" "a session started in a subdirectory finds it at the repository root"
+
+printf '# Now\n\n| NOW-STALE-SENTINEL | alex |\n' > "$NOW_PROJ/docs/NOW.md"
+nowgit add docs/NOW.md
+GIT_COMMITTER_DATE="@$(( $(date +%s) - 30 * 86400 )) +0000" nowgit commit -q -m "a month-old update"
+OUT=$(now_ctx)
+assert_contains "$OUT" "(docs/NOW.md has not changed for 30 days: confirm it with the user before relying on it.)" \
+  "a file unchanged for 30 days carries a staleness note"
+OUT=$(now_ctx "$NOW_PROJ" CLADE_NOW_STALE_DAYS=45)
+assert_not_contains "$OUT" "has not changed for" "CLADE_NOW_STALE_DAYS moves the threshold"
+
+{ printf '# Now\n'; for i in $(seq 1 40); do printf '| workstream %02d | owner |\n' "$i"; done
+  printf 'NOW-TAIL-SENTINEL\n'; } > "$NOW_PROJ/docs/NOW.md"
+OUT=$(now_ctx "$NOW_PROJ" CLADE_NOW_BUDGET_BYTES=200)
+assert_contains "$OUT" "truncated: 200 of" "a file past its budget is cut with a marker"
+assert_not_contains "$OUT" "NOW-TAIL-SENTINEL" "and its tail is not delivered"
+
+mv "$NOW_PROJ/docs/NOW.md" "$NOW_PROJ/docs/NOW.md.off"
+printf '# Now\n\n| ROOT-NOW-SENTINEL | alex |\n' > "$NOW_PROJ/NOW.md"
+OUT=$(now_ctx)
+assert_contains "$OUT" "## Current work — NOW.md (" "NOW.md at the root is the fallback"
+assert_contains "$OUT" "ROOT-NOW-SENTINEL" "and its content is delivered"
+mv "$NOW_PROJ/docs/NOW.md.off" "$NOW_PROJ/docs/NOW.md"
+OUT=$(now_ctx)
+assert_contains "$OUT" "## Current work — docs/NOW.md (" "docs/NOW.md wins when both exist"
+assert_not_contains "$OUT" "ROOT-NOW-SENTINEL" "and the root file is not delivered beside it"
+
+# ─── A pull the hook cannot make names a stale checkout ──────────────
+# The old notice said only "skipped auto-pull", and announced "Auto-pulled"
+# when a fast-forward failed. Both cases are red against it.
+section "session-context.sh — a skipped or failed pull names a stale checkout"
+
+ST_ROOT="$TMP_ROOT/stale"
+ST_HOME="$ST_ROOT/home"
+mkdir -p "$ST_HOME/.claude"
+sgit() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
+sgit init -q --bare "$ST_ROOT/remote.git"
+sgit init -q "$ST_ROOT/upstream"
+printf 'base\n' > "$ST_ROOT/upstream/tracked.txt"
+sgit -C "$ST_ROOT/upstream" add tracked.txt
+sgit -C "$ST_ROOT/upstream" commit -q -m "base commit"
+sgit -C "$ST_ROOT/upstream" push -q "$ST_ROOT/remote.git" HEAD:refs/heads/main
+sgit clone -q -b main "$ST_ROOT/remote.git" "$ST_ROOT/dirty"
+sgit clone -q -b main "$ST_ROOT/remote.git" "$ST_ROOT/diverged"
+sgit -C "$ST_ROOT/upstream" commit -q --allow-empty -m "UPSTREAM-ONLY-SENTINEL"
+sgit -C "$ST_ROOT/upstream" push -q "$ST_ROOT/remote.git" HEAD:refs/heads/main
+# Four local changes, so the list of paths is cut at three.
+printf 'local edit\n' >> "$ST_ROOT/dirty/tracked.txt"
+for f in a b c; do printf 'x\n' > "$ST_ROOT/dirty/untracked-$f.txt"; done
+# A clean tree with a commit its upstream does not have.
+sgit -C "$ST_ROOT/diverged" commit -q --allow-empty -m "local-only commit"
+st_ctx() {
+  printf 'Tailscale IP: 100.64.0.99\n' > "$ST_HOME/.claude/.env-fingerprint"   # fresh cache, no host probes
+  echo '{}' | env HOME="$ST_HOME" CLAUDE_PROJECT_DIR="$1" \
+    bash "$SESSION_CONTEXT" | jq -r '.hookSpecificOutput.additionalContext // empty'
+}
+
+if [[ "$(git -C "$ST_ROOT/dirty" rev-parse --abbrev-ref '@{u}' 2>/dev/null)" != "origin/main" ]]; then
+  fail "fixture: clones tracking a remote one commit ahead" "no upstream — setup failed, cases below skipped"
+else
+  OUT=$(st_ctx "$ST_ROOT/dirty")
+  assert_contains "$OUT" "⚠ STALE CHECKOUT: HEAD ($(git -C "$ST_ROOT/dirty" log -1 --format=%cs)) is 1 commit(s) behind origin/main." \
+    "a dirty checkout behind its upstream is named stale, with its HEAD date"
+  assert_contains "$OUT" "The auto-pull was skipped: local changes are present (tracked.txt, untracked-a.txt, untracked-b.txt, and 1 more)." \
+    "it names the first three local changes and counts the rest"
+  assert_contains "$OUT" "Tell the user before relying on files here" "it says what to do about it"
+  assert_not_contains "$OUT" "Auto-pulled" "nothing claims a pull"
+  assert_eq "$(git -C "$ST_ROOT/dirty" log -1 --format=%s)" "base commit" "the dirty checkout is not pulled"
+
+  OUT=$(st_ctx "$ST_ROOT/diverged")
+  assert_contains "$OUT" "⚠ STALE CHECKOUT: HEAD (" "a diverged checkout is named stale"
+  assert_contains "$OUT" "The auto-pull was skipped: the fast-forward failed (" "with the failed fast-forward as the reason"
+  assert_not_contains "$OUT" "Auto-pulled" "a failed fast-forward is not announced as a pull"
+fi
+
+# ─── A handoff is one session's snapshot ─────────────────────────────
+# It used to end "IMPORTANT: Before doing anything else, run /pickup ... Do NOT
+# start new work until pickup completes", whatever the new request was.
+section "session-context.sh — a handoff is a snapshot, not an order"
+
+HO_PROJ="$TMP_ROOT/handoff-proj"
+mkdir -p "$HO_PROJ/.claude"
+touch "$HO_PROJ/.claude/conversation-mode"
+git -C "$HO_PROJ" init -q -b main . >/dev/null 2>&1
+hogit() { git -C "$HO_PROJ" -c user.email=t@t -c user.name=t "$@" >/dev/null 2>&1; }
+HO_T=$(date +%s)
+GIT_COMMITTER_DATE="@$(( HO_T - 3600 )) +0000" hogit commit -q --allow-empty -m "before the handoff"
+printf '# Handoff\n## Now\nPR #9 is open (HANDOFF-SENTINEL)\n' > "$HO_PROJ/.claude/handoff-2026-01-01-0000.md"
+# Two commits dated after the file was written: the work that landed since.
+GIT_COMMITTER_DATE="@$(( HO_T + 60 )) +0000" hogit commit -q --allow-empty -m "after the handoff 1"
+GIT_COMMITTER_DATE="@$(( HO_T + 120 )) +0000" hogit commit -q --allow-empty -m "after the handoff 2"
+OUT=$(echo '{}' | env HOME="$NOW_HOME" CLAUDE_PROJECT_DIR="$HO_PROJ" \
+  bash "$SESSION_CONTEXT" | jq -r '.hookSpecificOutput.additionalContext // empty')
+assert_contains "$OUT" "HANDOFF-SENTINEL" "a fresh handoff is still delivered"
+assert_contains "$OUT" "; 2 commit(s) on HEAD since) — a snapshot, not the current state" \
+  "its header counts the commits that landed after it was written"
+assert_contains "$OUT" 'If the user'"'"'s request continues this work, run `/pickup` first; if it does not, leave the handoff alone.' \
+  "/pickup is conditional on the request"
+assert_contains "$OUT" "check every PR and branch it names" "it asks for the PRs and branches it names to be checked"
+assert_not_contains "$OUT" "Do NOT start new work" "it no longer forbids new work until /pickup completes"
 
 
 # ─── Summary ─────────────────────────────────────────────────────────

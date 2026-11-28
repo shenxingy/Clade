@@ -9,6 +9,13 @@ semantic versioning。
 
 ### 变更
 
+- 会话开始时，现在把"当前工作"和过期状态分开。
+  - **当前工作。** 仓库可以放一个指针文件 `docs/NOW.md`（或根目录的 `NOW.md`；模板在 `configs/templates/NOW.md`），写正在进行的事。`session-context.sh` 把它注入在 backlog 那一行之前，并标上最后一次提交的日期；超过 14 天没改，会提示会话先跟用户确认。`pre-compact.sh` 在压缩快照里带上它，取代原来的前十条未完成 TODO。在很长的 TODO.md 里，那十条其实是最老的十条，而且在 `pipefail` 下列表末尾常常多出一行错误的 "(none found)"（在本仓库的 TODO.md 上 5 次里有 3 次）。
+  - **backlog 标签。** backlog 那一行现在写作 `Next TODO (backlog, not the current task):`。
+  - **过期 checkout。** hook 没法把 checkout 拉到上游时，会打出 `⚠ STALE CHECKOUT`，附上 HEAD 的日期、落后的提交数和前几个本地改动，并要求会话告诉用户。fast-forward 失败时，不再宣称 "Auto-pulled"。
+  - **handoff。** handoff 被标成快照。标题里写明它写完之后又落地了多少提交。只有当前请求是在接着那项工作时才运行 `/pickup`，并且先核对 handoff 里提到的每个 PR 和分支；`/pickup` 现在也会核对。原来写的是 "Do NOT start new work until pickup completes"。仓库有 NOW 文件时，`/handoff` 会更新其中这项工作的那一行。
+  - **Codex。** 插件的会话 hook 注入同一个文件，并给出落后上游的提示，以最近一次 fetch 为准（它从不 fetch）。
+  - **原因。** 2026-11-28 在另一个仓库实测：一个会话开在落后上游 577 个提交（四天）的 checkout 上，唯一的提示只是 "skipped auto-pull"。它还被要求先接着一个 11 小时前的 handoff 干活；那份 handoff 说某个 PR 还开着，而那个 PR 在 handoff 写下之前 97 分钟就已经合并了。
 - `land-pr.py` 合并前会在合并结果上运行仓库自己的 `.claude/merge-check.sh`，失败则以 22 退出、不合并。检查在 `git merge-tree` 写出的那棵树（带两个父提交）的临时 worktree 里运行，所以能看到两边各自都没有的东西；没有这个脚本的仓库照旧合并，输出里会写明。它针对的是整棵树的性质：两个各自在自己 head 上通过的 PR，合在一起才越线。2026-11-26 就有三对这样的 PR（`tests/test-hooks.sh` 到 1,503 行，`tests/test-kimi-hooks.sh` 到 1,577 行，`configs/CLAUDE.md` 超出字节上限 80 字节），让 Clade 的 main 连红 2 小时 44 分、连续 11 次推送。Clade 自己的脚本跑五个生成物漂移检查、`test_conventions.py` 和 `test_codex_plugin.py`，约 3 秒；在那三次合并上重放，三次都会拒绝，在今天的 main 上通过。检查卡住时，超过 `--merge-check-timeout`（600 秒）连同整个进程组一起结束。
 - `design-lint.py` 在 1,500 行上限处拆分，行为不变（#284）。它原有 1,489 行，留给下一次改动的只剩 11 行。source 通道移到 `design_lint_source.py`（633 行），两个静态通道共用的五个部件移到 `design_lint_common.py`（98 行）；`design-lint.py` 保留 CLI 以及 deck、render 和 html 通道（818 行）。CLI 从自己所在的目录导入这两个模块；Codex 插件的 `artifact` 技能现在也带上了这两个模块，否则它的副本会报 `ModuleNotFoundError`。
 - `pre-tool-guardian.sh` 在 1,500 行上限处拆分，它加载的每一部分都失败即关闭（#286）。这个 hook 原有 1,496 行，下一个守卫已经放不下。rm 规则逐字节移到 `hooks/lib/rm-guard.sh`，force-push 遍历移到 `hooks/lib/force-push-walk.sh`，hook 本身现在是 726 行。如果某个库缺失或什么都没定义，含 `rm` 一词的命令、或可能推送的命令会被拒绝，并点名缺失的文件；之后的规则照常运行。不可能推送的命令不再加载 force-push 遍历。
