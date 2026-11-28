@@ -1,5 +1,7 @@
 # Now
 
+← Back to [README](../README.md)
+
 **Role:** what is in flight in this repository, as pointers. Open work and its
 priority live in [`TODO.md`](../TODO.md), the single source of open work, so
 this file carries no checkboxes (`check-roadmap-authority.py`). Clade's session
