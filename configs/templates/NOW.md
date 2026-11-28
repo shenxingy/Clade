@@ -5,9 +5,12 @@ the plan, issue or PR a line names carries the detail. Clade's session hooks
 inject about the first 2,000 bytes at session start and carry them through a
 compaction, so keep it short.
 
-Update a line when its workstream starts, lands or stops, in the same PR when
-you can. Remove a hold when it expires and a decision once it is made; do not
-leave either standing.
+Many sessions may edit this file at once. Change only your own workstream's
+line, in your own branch, when it starts, lands or stops, in the same PR when
+you can; its progress belongs in the plan or issue the line names. Remove a
+hold when it expires and a decision once it is made; do not leave either
+standing. A merge conflict here means two branches changed neighbouring
+lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|

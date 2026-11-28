@@ -8,8 +8,10 @@ this file carries no checkboxes (`check-roadmap-authority.py`). Clade's session
 hooks inject about its first 2,000 bytes at session start and carry them
 through a compaction.
 
-Update a line when its workstream starts, lands or stops, in the same PR when
-you can. Remove a hold when it expires and a decision once it is made.
+Change only your own workstream's line, in your own branch, when it starts,
+lands or stops, in the same PR when you can. Remove a hold when it expires and
+a decision once it is made. A merge conflict here means two branches changed
+neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
