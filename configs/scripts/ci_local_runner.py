@@ -891,11 +891,11 @@ def copy_blocker(repo: Path) -> str:
     return ""
 
 
-def _git(args: list[str], cwd: Path, data: bytes | None = None) -> bytes:
-    """git's stdout; RuntimeError naming the command and its stderr when it fails."""
+def _git(args: list[str], cwd: Path, data: bytes = b"") -> bytes:
+    """git's stdout; RuntimeError naming the command and its stderr when it fails.
+    git reads `data` on its stdin, and with none an empty one: never the terminal."""
     try:
-        proc = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, timeout=600,
-                              **({} if data is not None else {"stdin": subprocess.DEVNULL}))
+        proc = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, timeout=600)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"git {args[0]} timed out") from exc
     if proc.returncode != 0:
@@ -975,7 +975,9 @@ class Workspaces:
     is interrupted."""
 
     def __init__(self, repo: Path, count: int, at_once: int) -> None:
-        self.repo, self.root, self._home = repo, None, None
+        self.repo = repo
+        self.root: Path | None = None
+        self._home: Path | None = None
         self.stop = threading.Event()
         if count <= 1 or at_once <= 1:
             self.why = "one job to run" if count <= 1 else "one job at a time"
