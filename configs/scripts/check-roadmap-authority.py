@@ -20,6 +20,10 @@ is what already failed here, so this makes the arrangement checkable:
   2. every roadmap document must state its role
   3. `TODO.md` must keep the sentence naming it the single source of open work
 
+`docs/NOW.md` (2026-11-28) is held to rules 1 and 2. It names the work in
+flight, as pointers, and an open item there would be a second list of open work
+beside `TODO.md`.
+
 `BRAINSTORM.md` is deliberately out of scope: it is an inbox, and an inbox with
 raw ideas in it is working as intended. Its own header already says an idea is
 cleared once it lands in `TODO.md` — the rule this check enforces one level up.
@@ -44,13 +48,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: The one file whose unchecked boxes mean "not done yet".
 AUTHORITY = "TODO.md"
 
-#: Root documents that describe project state. Value = the marker each must
+#: Documents that describe project state. Value = the marker each must
 #: carry, proving it declares its own role rather than leaving it to be guessed.
 ROADMAP_DOCS = {
     "TODO.md": "single source of open work",
     "VISION.md": "**Role:",
     "IMPLEMENTATION_PLAN.md": "**Role:",
     "PROGRESS.md": "**Role:",
+    # What is in flight, injected by the session hooks. Pointers only: an open
+    # item here would be a second list of open work beside TODO.md.
+    "docs/NOW.md": "**Role:",
 }
 
 OPEN_BOX = re.compile(r"^\s*[-*]\s+\[ \]")
