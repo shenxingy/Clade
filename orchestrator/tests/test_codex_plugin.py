@@ -383,6 +383,60 @@ def test_codex_session_start_matcher_covers_every_fresh_session_source() -> None
     )
 
 
+def _fixture_git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _codex_session_context(cwd: Path) -> str:
+    result = subprocess.run(
+        [sys.executable, str(PLUGIN_ROOT / "hooks" / "session_context.py")],
+        input=json.dumps({"cwd": str(cwd)}),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_codex_session_context_names_current_work_and_a_stale_checkout(tmp_path) -> None:
+    """The Codex port carries the same two signals as session-context.sh.
+
+    It never fetches, so "behind" is as of the clone's last fetch.
+    """
+    remote, upstream, clone = tmp_path / "remote.git", tmp_path / "upstream", tmp_path / "clone"
+    _fixture_git(tmp_path, "init", "-q", "--bare", str(remote))
+    _fixture_git(tmp_path, "init", "-q", str(upstream))
+    _fixture_git(upstream, "commit", "-q", "--allow-empty", "-m", "base")
+    _fixture_git(upstream, "push", "-q", str(remote), "HEAD:refs/heads/main")
+    _fixture_git(tmp_path, "clone", "-q", "-b", "main", str(remote), str(clone))
+
+    level = _codex_session_context(clone)
+    assert "STALE CHECKOUT" not in level
+    assert "Current work" not in level
+
+    (clone / "docs").mkdir()
+    (clone / "docs" / "NOW.md").write_text("# Now\n| NOW-SENTINEL ship the fix | alex |\n", encoding="utf-8")
+    _fixture_git(upstream, "commit", "-q", "--allow-empty", "-m", "upstream only")
+    _fixture_git(upstream, "push", "-q", str(remote), "HEAD:refs/heads/main")
+    _fixture_git(clone, "fetch", "-q")
+
+    text = _codex_session_context(clone / "docs")
+    assert "Current work (docs/NOW.md)" in text
+    assert "NOW-SENTINEL ship the fix" in text
+    assert "STALE CHECKOUT: HEAD (" in text
+    assert "is 1 commit(s) behind origin/main" in text
+
+    (clone / "docs" / "NOW.md").write_text("x" * 2500 + "NOW-TAIL-SENTINEL", encoding="utf-8")
+    text = _codex_session_context(clone)
+    assert "[truncated: 2000 of 2517 bytes shown]" in text
+    assert "NOW-TAIL-SENTINEL" not in text
+
+
 def test_codex_session_context_emits_read_only_repository_guidance(tmp_path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "AGENTS.md").write_text("# Test guidance\n", encoding="utf-8")
