@@ -1,0 +1,206 @@
+"""The fast-run dispatcher's mutations, loaded into test_self_tests_can_fire.py's MUTATIONS.
+
+fast-run.py and its six fast_run_*.py modules share one self-test
+(configs/scripts/fast_run_selftest.py), and each of the seven runs it when given
+the flag, so a mutation in any one of them is judged by the whole suite. The
+self-test runs a real dispatcher over scratch repositories with a bare remote,
+with fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
+ci-local.py; nothing touches the network, the owner's git config or systemd.
+
+Each mutation removes one guard the dispatcher claims, and the self-test must
+turn red. The first group is what the feature exists for: a task starts only
+after what it depends on merged, the slots cap the width, an attempt is judged
+by the dispatcher (scope, a clean tree, the task's own verify command, the
+repository gate) rather than by the worker's word, a stalled or rate-limited
+worker is moved on without a human, and a BLOCKED report stops for one.
+
+Not mutated, and why: the systemd scope and MemoryMax fuse (the self-test runs
+without systemd so it can run anywhere; job_lifecycle checks a scope only where
+a user manager answers), the SIGKILL ten seconds after SIGTERM (timing; every
+fake exits on TERM), the heartbeat cadence (five minutes, longer than any
+scenario), the crash-loop breaker (five unclean starts in 30 minutes), and
+`gh pr create` and land-pr.py themselves, which the fakes replace: the CLI
+contract to land-pr.py is pinned by orchestrator/tests/test_fast_run.py.
+"""
+
+from __future__ import annotations
+
+ENGINE = "configs/scripts/fast_run_engine.py"
+PROCS = "configs/scripts/fast_run_procs.py"
+AGENTS = "configs/scripts/fast_run_agents.py"
+GIT = "configs/scripts/fast_run_git.py"
+PLAN = "configs/scripts/fast_run_plan.py"
+LEDGER = "configs/scripts/fast_run_ledger.py"
+CLI = "configs/scripts/fast-run.py"
+
+MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
+    ENGINE: [
+        # What the feature is for.
+        ("a task starts only once every dependency merged",
+         'if t["phase"] == "waiting" and all(tasks[d]["phase"] == "merged" for d in self.spec(key).depends_on):',
+         'if t["phase"] == "waiting":'),
+        ("the slots cap how many workers run at once",
+         "        open_ = [r for r in cool if free.get(r, 0) > 0]",
+         "        open_ = list(cool)"),
+        ("a change outside the task's own files goes back",
+         "            outside = [p for p in gitops.changed_paths(wt, mb) if not plans.in_scope(p, spec.owns)]",
+         "            outside = []"),
+        ("a tree left dirty goes back",
+         '            if dirty:\n                problems.append("the tree is not clean; modified or untracked: "',
+         '            if False:\n                problems.append("the tree is not clean; modified or untracked: "'),
+        ("the task's verify command must exit 0",
+         '        if state != "exited" or rc != 0:\n            what = f"was stopped ({reason})" if reason',
+         '        if False:\n            what = f"was stopped ({reason})" if reason'),
+        ("a FAIL gate goes back",
+         '        if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):',
+         '        if verdict in ("pass", "fail") or (verdict == "partial" and self.settings.get("allow_partial")):'),
+        ("a FLAKY gate is not green",
+         '        if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):',
+         '        if verdict in ("pass", "flaky") or (verdict == "partial" and self.settings.get("allow_partial")):'),
+        ("a PARTIAL gate merges only with allow_partial",
+         '(verdict == "partial" and self.settings.get("allow_partial"))',
+         '(verdict == "partial")'),
+        ("a stalled worker is stopped",
+         '            if now - live["progress_at"] >= stall:',
+         "            if False:"),
+        ("a rate limit spends no attempt and moves the task on",
+         '            if kind == "rate_limit":',
+         "            if False:"),
+        ("a BLOCKED report stops the task for a human",
+         '        if report.startswith("BLOCKED:"):',
+         "        if False:"),
+        ("attempts are capped",
+         '        if t["attempt"] >= limit or t["launches"] >= 3 * limit:',
+         "        if False:"),
+        # The rest of the engine.
+        ("the worker's environment goes through worker_env",
+         "        env = agents.worker_env(self.child_env(t, drop=False),",
+         "        env = (lambda base, **_: base)(self.child_env(t, drop=False),"),
+        ("an admission reserves the memory it admitted for the rest of the tick",
+         '        if avail is not None:\n            self.host["mem_available"] = avail - need',
+         '        if False:\n            self.host["mem_available"] = avail - need'),
+        # The load gate, and which jobs pass through it. The self-test's plans raise
+        # max_load_per_cpu to its maximum, so only load_holds_verify_and_gate_never_workers
+        # (and the admission unit check, for the first) can see these.
+        ("a load above max_load_per_cpu holds a job",
+         '        if load_matters and load is not None and load > float(self.settings["max_load_per_cpu"]):',
+         "        if False:"),
+        ("the load never holds a worker",
+         '            refused = self.admit("prepare" if not t["prepared"] else "worker", load_matters=False)',
+         '            refused = self.admit("prepare" if not t["prepared"] else "worker", load_matters=True)'),
+        ("the load holds a verify job",
+         '            refused = self.admit("verify", load_matters=True)',
+         '            refused = self.admit("verify", load_matters=False)'),
+        ("the load holds a gate",
+         '            refused = self.admit("gate", load_matters=True)',
+         '            refused = self.admit("gate", load_matters=False)'),
+        ("shedding stops the youngest job",
+         '        youngest = max(running, key=lambda t: t["job"]["started"])',
+         '        youngest = min(running, key=lambda t: t["job"]["started"])'),
+        ("a land job is never shed",
+         '                   if t.get("job") and not t["job"].get("term_at") and t["job"]["kind"] != "land"]',
+         '                   if t.get("job") and not t["job"].get("term_at")]'),
+        ("every PR says what could not be verified",
+         '                f"Could not verify: {unverified}"]',
+         "                ]"),
+        ("the captured environment is deleted when the run ends",
+         "        if env_file.exists():\n            env_file.unlink()",
+         "        if False:\n            env_file.unlink()"),
+        # test_fast_run.py proves the real ci-local.py and land-pr.py parse what gate_command
+        # and land_command build; these prove the dispatcher calls them with exactly that.
+        ("the gate is called with the command line ci-local.py was checked against",
+         "gate_command(self.ci_cmd), wt,",
+         "[*self.ci_cmd], wt,"),
+        ("an unblock never overwrites an earlier attempt's brief or log",
+         '''        return directory / (f"a{t['seq']}.{suffix}" if launch else suffix)''',
+         '''        return directory / (f"a{t['launches']}.{suffix}" if launch else suffix)'''),
+        ("land-pr.py is called with the command line it was checked against",
+         '            argv = land_command(self.land_cmd, t["pr"], t["gate"]["record"], wt, self.remote,\n'
+         '                                allow_partial=t["gate"].get("verdict") == "partial")',
+         '            argv = [*self.land_cmd, str(t["pr"]), "--record", str(t["gate"]["record"]), "--repo", str(wt),\n'
+         '                    *(["--allow-partial"] if t["gate"].get("verdict") == "partial" else [])]'),
+    ],
+    PROCS: [
+        ("a restarted dispatcher adopts a worker that is still running",
+         '    elif read_status(job) is None and job.get("boot") == boot_id() and pid_alive(pid) and (',
+         "    elif False and ("),
+        ("a zombie is not a live job",
+         '    if len(parts) != 2 or parts[0].startswith("Z"):',
+         "    if len(parts) != 2:"),
+    ],
+    AGENTS: [
+        ("a worker never inherits the parent session's CLAUDECODE",
+         "    env = {k: v for k, v in base.items() if k not in DROP_ENV}",
+         "    env = dict(base)"),
+        ("codex has no max effort: max is sent as xhigh",
+         '"max": "xhigh"}',
+         '"max": "max"}'),
+        ("only the end of a failed log can name a rate limit",
+         "    lines = log_tail.strip().splitlines()[-30:]",
+         "    lines = log_tail.strip().splitlines()"),
+    ],
+    GIT: [
+        ("a rename counts as both of its paths",
+         '    out = git(repo, "diff", "--name-only", "--no-renames", "-z", base, "HEAD")',
+         '    out = git(repo, "diff", "--name-only", "-M", "-z", base, "HEAD")'),
+        ("the status probe never takes index.lock in a worker's tree",
+         'STATUS = ("git", "--no-optional-locks", "status")',
+         'STATUS = ("git", "status")'),
+        ("linked env directories are excluded from git",
+         "    if not rels:\n        return\n    path = common / \"info\" / \"exclude\"",
+         "    if True:\n        return\n    path = common / \"info\" / \"exclude\""),
+        ("a worktree is found by its real path, however the caller spells it",
+         "        if os.path.realpath(listed) == wanted:",
+         "        if listed == str(path):"),
+        ("a worktree a crash left behind is reused, not added again",
+         "    ref = registered_ref(repo, path)\n    if ref is not None:",
+         "    ref = registered_worktrees(repo).get(str(path))\n    if ref is not None:"),
+        ("a worktree whose directory is gone is still removed",
+         "    if path.exists() or registered_ref(repo, path) is not None:",
+         "    if path.exists() or str(path) in registered_worktrees(repo):"),
+    ],
+    PLAN: [
+        ("a task title must be a Conventional Commit",
+         "    if not isinstance(title, str) or not CONVENTIONAL.match(title):",
+         "    if not isinstance(title, str):"),
+        ("implementation work keeps the runtime's default effort, never a lower one",
+         '    "implement": None, "fix": None, "review": None, "docs": None,',
+         '    "implement": "low", "fix": None, "review": None, "docs": None,'),
+    ],
+    LEDGER: [
+        ("a held or unready task cannot be claimed",
+         '                if not self._ready(task, data["tasks"]):\n'
+         '                    raise LedgerError("task is not ready or another session holds it; no claim granted")',
+         '                if False:\n'
+         '                    raise LedgerError("task is not ready or another session holds it; no claim granted")'),
+        ("acceptance comes from a session other than the worker's",
+         '            if actor == holder:\n'
+         '                raise LedgerError("accept from a separate reviewing session or human session")',
+         '            if False:\n'
+         '                raise LedgerError("accept from a separate reviewing session or human session")'),
+    ],
+    CLI: [
+        ("a run that shares a file with an unfinished run is refused",
+         '    for manifest_file in sorted(runs_root(common).glob("*/manifest.json")):',
+         "    for manifest_file in []:"),
+        ("a run whose daemon has not written state yet holds its files",
+         '            task = {"phase": phases.get(key, "waiting")}',
+         '            task = {"phase": phases.get(key, "merged")}'),
+        ("one dispatcher per run",
+         "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    except OSError:\n        lock.close()",
+         "        pass\n    except OSError:\n        lock.close()"),
+    ],
+}
+
+NO_OP_CONTROLS: dict[str, list[tuple[str, str, str]]] = {
+    ENGINE: [
+        ("a comment changes",
+         "        # Reserve it: the next admission in this tick must not count the same free memory.",
+         "        # Reserve the memory (a no-op control: only this comment changes)."),
+    ],
+    CLI: [
+        ("an equivalent spelling of the slot sum",
+         "    width = sum(slots.get(r, 0) for r in exes)",
+         "    width = sum([slots.get(r, 0) for r in exes])"),
+    ],
+}

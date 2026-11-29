@@ -166,6 +166,7 @@ python3 configs/scripts/check-layers.py
 | [How It Works](docs/how-it-works.md) | hooks、agents、skills 与纠正学习 |
 | [Configuration](docs/configuration.md) | 设置、阈值及自定义扩展 |
 | [When to Use What](docs/when-to-use-what.md) | 工作流选择与 skill catalog |
+| [快跑（fast-run）](docs/reference/fast-run.md) | 把任务图交给并行的 Claude Code、Codex、Kimi worker，一直跑到 PR 合入（英文） |
 | [Orchestrator](docs/orchestrator.md) | 可选 web 控制平面及独立启动方式 |
 | [README 图片说明](docs/readme-media.md) | 示意图范围、参考方式与可复现的本地检查（英文） |
 | [Changelog](CHANGELOG.zh-CN.md) | 版本历史与升级说明 |

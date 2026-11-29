@@ -15,7 +15,7 @@ neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
-| (none in flight) | | | |
+| fast-run (快跑) dispatcher: PR 1 of 2, the dispatcher and its claude, codex and kimi workers | `feat/fast-run-dispatcher`; [reference](reference/fast-run.md) | the owner | PR 1 in review; PR 2 (the `快跑` entry points) next, in [`TODO.md`](../TODO.md) |
 
 ## Needs a decision
 
