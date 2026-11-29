@@ -66,10 +66,22 @@ case "$SANDBOX" in
   *) echo "FATAL: sandbox '$SANDBOX' not under /tmp — aborting"; exit 1 ;;
 esac
 _SPAWNED_PIDS=()
+_TOY_PORTS=()
 cleanup() {
   for p in "${_SPAWNED_PIDS[@]:-}"; do
     [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null
     [[ -n "$p" ]] && kill -9 -- "-$p" 2>/dev/null  # process group too
+  done
+  # A broken lock lets several callers each start a server, and they share one
+  # pid file, so the state file can name a server that already exited while
+  # the one serving the port runs on. End every toy server by its port. A
+  # fixed-string match: as a pattern, `PORT||` matches any process.
+  local port pid
+  for port in "${_TOY_PORTS[@]:-}"; do
+    [[ "$port" =~ ^[0-9]+$ ]] || continue
+    for pid in $(ps -eo pid=,args= | grep -F "listen(process.env.PORT||$port)" | awk '{print $1}'); do
+      kill -9 "$pid" 2>/dev/null
+    done
   done
   rm -rf "$SANDBOX"
 }
@@ -78,6 +90,7 @@ trap cleanup EXIT
 toy_project() {
   # $1 = subdir name, $2 = port
   local dir="$SANDBOX/$1"
+  _TOY_PORTS+=("$2")
   mkdir -p "$dir/.claude"
   cat > "$dir/package.json" <<EOF
 {"name":"toy","scripts":{"dev":"node -e \\"require('http').createServer((req,res)=>res.end('ok')).listen(process.env.PORT||$2)\\""}}
@@ -101,7 +114,8 @@ need_free() {
   fi
 }
 PORT1=$(free_port); PORT2=$(free_port); PORT3=$(free_port); PORT4=$(free_port); PORT5=$(free_port)
-for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5"; do
+PORT6=$(free_port)
+for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6"; do
   [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_port returned '$_p'"; exit 1; }
   need_free "$_p"
 done
@@ -166,6 +180,31 @@ TESTS_RUN=$((TESTS_RUN + 1))
 # "found 0" passing while the cold start had found another run's server).
 [[ "$NODE_COUNT" -ge 1 && "$NODE_COUNT" -le 2 ]] && pass "exactly one server process tree for the race port (found $NODE_COUNT)" \
   || fail "exactly one server process tree for the race port" "found $NODE_COUNT matching processes — 0 is no server, 3+ a double-start"
+
+# ─── 3b. Without flock, concurrent callers still serialize ─────────────
+# A host without flock (macOS has none) takes the script's fallback lock. It
+# was a mkdir, and a mkdir that loses a race the way the hosted runner's does
+# (tests/lib/lock-fixtures.sh) let all four callers in at once, each to start
+# a server. The same race as above, with flock hidden and that mkdir.
+section "Concurrency without flock"
+
+# shellcheck source=lib/lock-fixtures.sh
+. "$REPO_ROOT/tests/lib/lock-fixtures.sh"
+NOFLOCK="$SANDBOX/noflock-bin"
+racy_mkdir "$NOFLOCK"
+path_without flock "$NOFLOCK"
+P6=$(toy_project proj6 "$PORT6")
+for _i in 1 2 3 4; do
+  timeout 40 env PATH="$NOFLOCK" bash "$SCRIPT" "$PORT6" "$P6" > "$SANDBOX/race6-$_i.out" 2>&1 &
+done
+wait
+track_state_pid "$P6"
+STARTED6=$(grep -l "STATUS=started" "$SANDBOX"/race6-*.out 2>/dev/null | wc -l | tr -d ' ')
+TESTS_RUN=$((TESTS_RUN + 1))
+[[ "$STARTED6" == "1" ]] && pass "without flock: exactly one of 4 concurrent callers started the server" \
+  || fail "without flock: exactly one of 4 concurrent callers started the server" "STATUS=started appeared $STARTED6 times"
+REUSED6=$(grep -l "STATUS=reused" "$SANDBOX"/race6-*.out 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "$REUSED6" "3" "without flock: the other three reused it"
 
 # ─── 4. Unreachable — no dev-server available ──────────────────────────
 section "Unreachable (no dev script)"
