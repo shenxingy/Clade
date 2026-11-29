@@ -447,7 +447,7 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 41, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 42, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
@@ -456,7 +456,10 @@ bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*
 #     hook-provenance, worker-checkpoint and pre-tool-guardian suites;
 #     `shell-tests-sync` runs the sync-store/sync-link-projects/sync-health/
 #     memory-sync/memory-staleness/memory-watchdog suites; `shell-tests` (same
-#     name as before the split) runs every other suite below.
+#     name as before the split) runs every other suite below. The eight that
+#     rerun themselves once per mutant share tests/lib/mutant-dispatch.sh,
+#     which starts the next mutant as soon as any one ends;
+#     tests/test-mutant-dispatch.sh pins it.
 for t in loop checks commit-archeology skill-routing pr-scope-policy audit worktree-env \
          rule-injector mailbox-drain correction-pairing sync-store hooks hook-provenance \
          worker-checkpoint \
@@ -465,6 +468,7 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          memory-staleness \
          context-warning-drain ensure-dev-server quiet-run scan-health \
          pre-tool-guardian ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
+         mutant-dispatch \
          seo-geo radar-cron workflow-preflight \
          wf-reader-guard; do
   bash "tests/test-$t.sh" >/dev/null || echo "FAILED: $t"
@@ -539,12 +543,12 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
   (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (41 suites total across the four); `install-test`.
+  `shell-tests-sync` (42 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
-  46194147859 (2026-11-28), set by Shell Tests' 38.8; the longest split job,
-  `shell-tests-ci-local`, had 11.4 min of steps in that run, so about 12 min is
-  the estimate until a hosted run of the split measures it.
+  46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted
+  run, 46202576050, took 11.5 min end to end, set by `shell-tests-ci-local` at
+  11.4 min.
   `run_hack_eval.py` scores
   `judge_diversity.test_integrity` against the labelled reward-hack corpus in
   `evals/hack_cases/` — read its README before changing either, because that

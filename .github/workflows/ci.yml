@@ -796,6 +796,14 @@ jobs:
       - name: Run local-CI parallel-jobs tests
         run: bash tests/test-ci-local-parallel.sh
 
+      # The dispatcher the eight self-mutating suites share: a free slot takes
+      # the next mutant as soon as any one ends (each suite used to wait for
+      # the oldest), each mutant's own exit status is kept, at most JOBS run
+      # at once, and a killed mutant cannot hang the run. Its last section
+      # removes each guard from a copy of tests/lib/mutant-dispatch.sh.
+      - name: Run mutant-dispatch tests
+        run: bash tests/test-mutant-dispatch.sh
+
   install-test:
     name: Install Test
     runs-on: ubuntu-latest
