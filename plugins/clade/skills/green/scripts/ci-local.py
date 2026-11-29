@@ -1204,7 +1204,8 @@ def main() -> int:
                     help="Run the steps that change this host (sudo, docker prune, rm -rf "
                          "outside the checkout, apt-get remove), skipped-unsafe by "
                          "default. Only on a throwaway VM.")
-    ap.add_argument("--tail", type=int, default=40, help="Failure output lines (default 40).")
+    ap.add_argument("--tail", type=int, default=40, help="Lines kept from the end of a failed step's output "
+                    "(default 40); up to 10 lines above them that look like a failure follow.")
     ap.add_argument("--timeout", type=int, default=None,
                     help="Per-step timeout in seconds. Default: 900, scaled by the "
                          "host's load per CPU (up to 3600): read at start and printed, "

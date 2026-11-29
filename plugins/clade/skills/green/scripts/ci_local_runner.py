@@ -40,6 +40,8 @@ repositories that moved their CI to owned hardware (scamai, 2026-11-21):
    the tail is what a report shows, and nvm's refusal of the prefix (5) can
    sit anywhere in it, which runs the step again without the prefix. Moved
    here from ci-local.py, at its line cap, on 2026-11-25 and 2026-11-26.
+   The tail ends with the lines above it that look like a failure, because a
+   suite's summary is at its end and the case that failed often is not.
 
 Stdlib only, like ci-local.py.
 """
@@ -743,9 +745,51 @@ def attempt(script: str, cwd: Path, env: dict[str, str],
             raise
 
 
+# A failed step's record keeps its last lines. A suite prints its summary there,
+# and often not the case that failed: a gate on 2026-11-29 recorded
+# "1 FAILED / 176 passed" of tests/test-hooks.sh with the one ✗ line far above
+# the 40 it kept, and fast-run hands a worker only that tail. So the tail ends
+# with the lines above it that look like a failure, colour codes removed.
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The mark a shell suite (✗), Jest (✕) or node's test runner (✖) puts before a
+# failed case; FAIL or FAILED (pytest, unittest, go, a self-test); TAP's
+# `not ok`; go's `--- FAIL`; and a Python assertion or traceback.
+FAILURE_LINE = re.compile(r"^\s*(?:[✗✕✖]|FAIL(?:ED)?\b|not ok\b|--- FAIL\b)"
+                          r"|AssertionError|Traceback \(most recent call last\)")
+# The detail line a shell suite prints under its ✗: `    → want='1' got='7'`.
+FAILURE_DETAIL = re.compile(r"^\s+→")
+FAILURE_LINES_SHOWN = 10
+FAILURE_LINE_CHARS = 160
+
+
+def failure_lines(lines: list[str]) -> list[str]:
+    """The lines that look like a failure, each with the detail line under it."""
+    found: list[str] = []
+    after_failure = False
+    for raw in lines:
+        line = _ANSI.sub("", raw).rstrip()
+        if FAILURE_LINE.search(line) or (after_failure and FAILURE_DETAIL.match(line)):
+            found.append(line[:FAILURE_LINE_CHARS])
+            after_failure = True
+        else:
+            after_failure = False
+    return found
+
+
 def step_tail(note: str, output: str, lines: int) -> str:
-    """A step's last `lines` lines of output, under its npm note if it has one."""
-    return "\n".join(filter(None, [note, "\n".join(output.splitlines()[-lines:])]))
+    """A step's last `lines` lines of output, under its npm note if it has one,
+    then the lines above them that look like a failure (at most
+    FAILURE_LINES_SHOWN): a reader that keeps only the end still sees them."""
+    every = output.splitlines()
+    kept = every[-lines:]
+    found = failure_lines(every[:len(every) - len(kept)])
+    footer = []
+    if found:
+        footer.append(f"ci-local: {len(found)} line(s) above these last {len(kept)} look like a failure:")
+        footer.extend(found[:FAILURE_LINES_SHOWN])
+        if len(found) > FAILURE_LINES_SHOWN:
+            footer.append(f"ci-local: and {len(found) - FAILURE_LINES_SHOWN} more above them")
+    return "\n".join(filter(None, [note, "\n".join(kept), "\n".join(footer)]))
 
 
 def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFiles,
