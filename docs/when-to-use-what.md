@@ -78,6 +78,12 @@ For most day-to-day work — bug fixes, small features, refactoring, codebase qu
 - `--holdout DIR` adds acceptance scenarios kept outside the repository, where a
   worker's commit cannot rewrite them; no prompt names them (see the loop skill)
 
+### `快跑` (`/fast-run`)
+**When:** The goal splits into pieces that touch different files, and you want them all built at once and merged without watching.
+- The session cuts the goal into tasks, each with the files it owns and a verify command, and starts the [fast-run dispatcher](reference/fast-run.md)
+- The dispatcher runs Claude Code, Codex and Kimi workers at once, each in its own worktree; it checks every attempt itself and lands each task as its own pull request
+- It keeps going after the chat ends; only a task that needs a person stops, and only its dependents wait
+
 ### `/linear ABC-123`
 **When:** The work is a Linear issue.
 - Reads the issue through Linear's MCP server (Claude Code, Codex and Kimi Code each have a one-line setup)

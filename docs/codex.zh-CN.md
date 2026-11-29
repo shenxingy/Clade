@@ -62,9 +62,9 @@ Windows 环境实测。
 
 `plugins/clade/` 包含：
 
-- 31 个核心 workflows：commit、Codex usage pace、安全审查、release 文档、frontend design、
-  本地 CI 修复、handoff/pickup、incident、investigation、architecture map、PR review/merge、
-  research、retro、项目 review、sync、verification、worktree 与决策辅助流程
+- 32 个核心 workflows：commit、Codex usage pace、安全审查、release 文档、frontend design、
+  本地 CI 修复、快跑（并行任务图）、handoff/pickup、incident、investigation、architecture map、
+  PR review/merge、research、retro、项目 review、sync、verification、worktree 与决策辅助流程
 - `SessionStart` hook：只读注入 branch、recent commits、dirty tree、handoff、
   repository guidance 和 delivery completion，不修改仓库
 - `PreToolUse` safety hook：阻止灾难性删除、破坏性 SQL、数据库 migration 和

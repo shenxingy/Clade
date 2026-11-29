@@ -402,8 +402,8 @@ builds a view instead:
    `session-context.sh`, row 2 above), so `init-profile` is listed. Any other
    SessionStart injection stays claude-only, and so does `iloop`: its Stop-hook
    loop needs a continuation per iteration, Kimi allows one per turn, and
-   `iloop-hook.sh` is not wired (row 28). On this tree: 114 native, 15
-   adapted, 6 degraded, 14 claude-only of 149. The scan is static triage, not
+   `iloop-hook.sh` is not wired (row 28). On this tree: 115 native, 15
+   adapted, 6 degraded, 14 claude-only of 150. The scan is static triage, not
    proof that a skill runs.
 2. `configs/scripts/kimi-skill-view.py` writes `~/.kimi-code/clade-skills/`,
    owned through a `.clade-managed` marker; a directory there without the
