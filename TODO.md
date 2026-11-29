@@ -4784,3 +4784,25 @@ Code best-practices page.
   `.claude/corrections/rules.md`) in whatever checkout the session runs in, and
   one shared checkout on the author's machine held eight uncommitted rule lines
   that day.
+
+## 2026-11-28 CI-speed follow-ups
+
+Found while splitting `ci.yml`'s long jobs (#313) and running `ci-local.py`'s
+jobs at once (#314), measured 2026-11-28.
+
+- [ ] 🟢 **The local-CI suites are red on a Mac before they test anything.**
+  Their fixture workflows say `runs-on: ubuntu-latest`, and `ci-local.py`
+  rightly skips a Linux job on a Mac. So on macOS 26 (arm64) at `5687edf`,
+  `tests/test-ci-local.sh` stops at its first assertion ("a macOS job says which
+  platform it needs"), and `tests/test-ci-local-parallel.sh` reads NOTHING RAN.
+  With the labels rewritten to `macos-latest`, and its mutation runs pointed at
+  the rewritten copy, `test-ci-local-parallel.sh` passed 47 of 47 on that host,
+  its 23 mutations and no-op control included. Fix: take the fixture label from
+  the host, and turn the platform-skip cases around on a Mac, so both suites
+  run where the runner does.
+- [ ] 🔵 **`check-ci-checklist.py` misses a suite left out of item 12's loop.**
+  It counts a suite the shell jobs run as documented when `docs/ci-gates.md`
+  names its file anywhere. Removing `ci-local-parallel` from the hand-run loop
+  under item 12 still passed the check, because the jobs-at-once paragraph
+  names `tests/test-ci-local-parallel.sh`. This predates #313. Fix: read the
+  loop's list and compare it with the suites the shell jobs run.
