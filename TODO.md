@@ -4857,14 +4857,30 @@ adapters: `configs/scripts/fast-run.py`, [docs/reference/fast-run.md](docs/refer
 research in [docs/research/2026-11-28-fast-run-dispatcher.md](docs/research/2026-11-28-fast-run-dispatcher.md).
 Left out of it on purpose:
 
-- [ ] 🟠 **PR 2: the `快跑` entry points.** A skill for Claude Code, Codex and
+- [x] 🟠 **PR 2: the `快跑` entry points.** A skill for Claude Code, Codex and
   Kimi that turns one word plus the goal into a plan, runs `fast-run.py
   validate`, then `start`, and reports `status`. Regenerate the Codex plugin
   (`FORBIDDEN_NATIVE_TEXT`, `DECLARED_RESOURCES`). Replace the 3-agent fan-out
   cap and the "cross-vendor delegation is explicit-only" lines in
   `configs/CLAUDE.md`, `configs/CODEX_AGENTS.md` and `configs/KIMI_AGENTS.md`
-  with a pointer to fast-run for write work. Retire `codex-orchestrate` and
-  `batch-tasks` only after a run shows parity.
+  with a pointer to fast-run for write work.
+  **Done 2026-11-28** (`feat/fast-run-entry`). `configs/skills/fast-run/` is the
+  skill (`/fast-run`, `$clade:fast-run`, `/skill:fast-run`), with the plan
+  format in its `references/planning.md`; the Codex plugin bundles the
+  dispatcher, `ci-local.py` and `land-pr.py` beside it. Both rules stay and now
+  point at fast-run: the three-agent cap still governs read-only fan-out inside
+  a session, parallel writes go to fast-run, and saying `快跑` is the explicit
+  request for workers from every installed runtime.
+- [ ] 🔵 **Retire `codex-orchestrate` and `batch-tasks` once fast-run shows
+  parity.** Both start workers from inside a chat. Retire them only after a
+  real run (the end-to-end item below) has done what each one does, and move
+  their routing phrases to fast-run in the same change.
+- [ ] 🟡 **The `Env bootstrap:` line is read from `CLAUDE.md` only.**
+  `fast_run_git.env_bootstrap_command` never reads `AGENTS.md`, so a repository
+  that keeps its agent instructions only there (a Codex-only or Kimi-only one)
+  gets no bootstrap in a new worktree: only the linked `.venv` and
+  `node_modules` are there when `verify` runs. Read `AGENTS.md` as well, after
+  `CLAUDE.md`.
 - [ ] 🟡 **An end-to-end run on a real GitHub repository.** The 2026-11-28 run
   used the real claude, codex and kimi CLIs and the real `ci-local.py`, but the
   self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
