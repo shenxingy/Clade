@@ -12,14 +12,14 @@ summary: >
   chat: a tracker or ledger holds the task graph, a daemon launches a worker per
   ready task in its own workspace, and the daemon, not the worker, decides
   whether the work is done. Clade built that over its existing pieces: `/tasks`
-  (Beads) for the graph, worktrees, `ci-local.py` and `land-pr.py`. PR 1 is the
-  dispatcher and its three worker adapters; PR 2 adds the `快跑` entry points.
+  (Beads) for the graph, worktrees, `ci-local.py` and `land-pr.py`, and a
+  `快跑` skill in each runtime writes the plan and starts the dispatcher.
 integrated_items:
   - "configs/scripts/fast-run.py and fast_run_*.py: plan → per-task worktree → headless claude/codex/kimi worker → dispatcher-side scope, clean-tree and verify checks → one gate per head → land-pr.py (docs/reference/fast-run.md)"
   - "Symphony's retry shape: a rejected attempt continues within about a second; a crash backs off from 10 s, doubling to a 5 min cap; a quiet worker is stopped after 5 min"
   - "Declared file ownership checked up front (tasks.py's compiler) and dependents released only after a merge, the partition NP-Bench measured"
+  - "configs/skills/fast-run: the 快跑 entry point in Claude Code (/fast-run), Codex ($clade:fast-run; the plugin bundles the dispatcher) and Kimi (/skill:fast-run); the delegation rules in configs/CLAUDE.md, CODEX_AGENTS.md and KIMI_AGENTS.md send parallel writes to it"
 needs_work_items:
-  - "快跑 entry points in Claude Code, Codex and Kimi, and the 3-agent cap and cross-vendor wording in configs/CLAUDE.md, CODEX_AGENTS.md and KIMI_AGENTS.md (PR 2)"
   - "An `abandon` command for a run that will never finish"
   - "Quota-aware dispatch: read each runtime's remaining quota instead of waiting for a rate-limit error"
   - "Gates on another host, launchd on macOS, notifications"

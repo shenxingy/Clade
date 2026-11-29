@@ -158,6 +158,16 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/green/scripts/ci-local.py",
         ),
     ),
+    "fast-run": (
+        (
+            "~/.claude/scripts/fast-run.py",
+            "<plugin-root>/skills/fast-run/scripts/fast-run.py",
+        ),
+        (
+            "~/.claude/scripts/ci-local.py",
+            "<plugin-root>/skills/fast-run/scripts/ci-local.py",
+        ),
+    ),
     "merge-pr": (
         (
             "~/.claude/scripts/land-pr.py",
@@ -212,6 +222,27 @@ DECLARED_RESOURCES = {
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
         ),
+    ),
+    # The dispatcher and everything it runs from beside itself: its modules,
+    # the self-test and its fakes, and the gate and land helpers it calls by
+    # path (fast_run_engine.py). tasks.py comes from the plugin's own tasks
+    # skill (fast_run_ledger.helper_candidates).
+    "fast-run": tuple(
+        (REPO_ROOT / "configs" / "scripts" / script, Path("scripts") / script)
+        for script in (
+            "fast-run.py",
+            "fast_run_agents.py",
+            "fast_run_engine.py",
+            "fast_run_fakes.py",
+            "fast_run_git.py",
+            "fast_run_ledger.py",
+            "fast_run_plan.py",
+            "fast_run_procs.py",
+            "fast_run_selftest.py",
+            "ci-local.py",
+            "ci_local_runner.py",
+            "land-pr.py",
+        )
     ),
     "merge-pr": (
         (

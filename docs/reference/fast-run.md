@@ -6,8 +6,10 @@
 tasks also name a verify command) and runs it to merged pull requests with no
 human in the loop. The lead session (Claude Code, Codex or Kimi) writes the plan
 and starts it; a dispatcher daemon outside the chat does the rest, so the work
-does not stop when the chat does. Status: PR 1 of 2 — the dispatcher and its
-three worker adapters. The `快跑` entry points in each runtime come in PR 2.
+does not stop when the chat does. In a chat, say `快跑` (or `/fast-run` in
+Claude Code, `$clade:fast-run` in Codex, `/skill:fast-run` in Kimi Code): the
+[fast-run skill](../../configs/skills/fast-run/SKILL.md) cuts the goal into a
+plan, validates it and starts it with the commands below.
 
 - [Quick start](#quick-start)
 - [The plan](#the-plan)
@@ -217,7 +219,6 @@ those CLIs (Darwin 25.6, Python 3.14.2, 2026-11-28).
 
 ## Not yet
 
-- The `快跑` entry points in Claude Code, Codex and Kimi (PR 2).
 - An `abandon` command: until then a stopped run holds its files against new
   runs' overlap check; `resume` it, or delete its run directory.
 - Remote gate hosts, quota-aware dispatch, launchd on macOS, notifications.

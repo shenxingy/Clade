@@ -73,6 +73,9 @@ GOLDEN_TOP3: list[tuple[str, str]] = [
     ("autonomous supervisor worker loop", "loop"),
     ("keep iterating in this session until done", "iloop"),
     ("execute TODO.md steps unattended", "batch-tasks"),
+    # 快跑: one word starts the fast-run dispatcher (owner's trigger, 2026-11-28)
+    ("快跑", "fast-run"),
+    ("run many agents at once to merged pull requests", "fast-run"),
     ("context getting full save state", "handoff"),
     ("resume where I left off", "pickup"),
     ("unattended overnight run", "start"),
@@ -189,6 +192,9 @@ DISAMBIGUATION_RANK1: list[tuple[str, str]] = [
     ("design a named visual theme variant", "frontend-design"),
     ("用可调预设设计一个 UI 版本", "frontend-design"),
     ("run the real pre-push CI gates locally", "green"),
+    # workers across all three runtimes, NOT the Codex-only fleet
+    # (/codex-orchestrate), which ranks second on this query
+    ("fan out workers across claude codex kimi", "fast-run"),
     # shipped-binary reverse engineering via REA, NOT auditing your own
     # project's source for vulnerabilities (/cso) or mapping a source repo
     # (/map) — both named in its NOT-for clauses, which scoring strips.
@@ -260,6 +266,7 @@ def test_when_to_use_chinese_triggers_intact(repo_skills):
         "next": "下一步做什么",
         "loop": "自动循环",
         "batch-tasks": "批量执行",
+        "fast-run": "快跑",
         "investigate": "报错",
         "handoff": "交接",
         "equip": "装备",

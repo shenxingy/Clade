@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import shutil
@@ -64,12 +65,13 @@ def test_codex_plugin_skills_are_generated_and_provider_native() -> None:
     )
     assert result.returncode == 0, result.stderr
     skills = list((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
-    assert len(skills) == 31
+    assert len(skills) == 32
     assert "tasks" in {path.parent.name for path in skills}
     assert "compute" in {path.parent.name for path in skills}
     assert "web-search" in {path.parent.name for path in skills}
     assert "green" in {path.parent.name for path in skills}
     assert "linear" in {path.parent.name for path in skills}
+    assert "fast-run" in {path.parent.name for path in skills}
     merged = "\n".join(path.read_text(encoding="utf-8") for path in skills).lower()
     for forbidden in ("claude -p", "--dangerously-skip-permissions", "~/.claude/", ".claude/"):
         assert forbidden not in merged
@@ -161,7 +163,7 @@ def test_generated_descriptions_parse_to_the_source_text() -> None:
         description = generated["description"]
         assert '\\"' not in description, f"{name}: {description}"
         assert description == gen._adapt_skill_text(name, source["description"]), name
-    assert len(names) == 31
+    assert len(names) == 32
     next_description = _frontmatter(
         (PLUGIN_ROOT / "skills" / "next" / "SKILL.md").read_text(encoding="utf-8")
     )["description"]
@@ -250,6 +252,51 @@ def test_artifact_helpers_run_outside_clade_without_claude_install(tmp_path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     checks = {f["check"]: f["severity"] for f in json.loads(result.stdout)["findings"]}
     assert checks["source.spacing.grid"] == "WARN"
+
+
+def test_fast_run_dispatcher_runs_from_the_plugin_without_a_clade_install(tmp_path) -> None:
+    """The Codex skill runs the dispatcher bundled beside it: every module and helper it
+    loads from its own directory travels with it, and tasks.py is found in the plugin's
+    own tasks skill, with no ~/.claude install to fall back on."""
+    skill = PLUGIN_ROOT / "skills" / "fast-run"
+    scripts = skill / "scripts"
+    text = (skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "<plugin-root>/skills/fast-run/scripts/fast-run.py" in text
+    assert "<plugin-root>/skills/fast-run/scripts/ci-local.py" in text
+    assert "references/planning.md" in text and (skill / "references" / "planning.md").is_file()
+    # Everything the bundle imports or runs by path from beside itself is in it, read
+    # off the bundled code rather than a list kept beside this test.
+    needed = set()
+    for source in scripts.glob("*.py"):
+        code = source.read_text(encoding="utf-8")
+        needed |= {f"{name}.py" for name in re.findall(r"^\s*import (fast_run_\w+|ci_local_runner)\b", code, re.M)}
+        needed |= set(re.findall(r'here / "([\w.-]+\.py)"', code))
+    assert {"fast_run_engine.py", "land-pr.py", "ci-local.py", "ci_local_runner.py"} <= needed
+    missing = sorted(name for name in needed if not (scripts / name).is_file())
+    assert not missing, f"the bundled dispatcher loads files the plugin does not ship: {missing}"
+    for helper in scripts.glob("*.py"):
+        assert helper.read_bytes() == (REPO_ROOT / "configs" / "scripts" / helper.name).read_bytes()
+    # The skill's own example plan, checked by the bundled copy from another project.
+    plan_text = (skill / "references" / "planning.md").read_text(encoding="utf-8")
+    plan = re.search(r"```json\n(.*?)\n```", plan_text, re.S)
+    assert plan, "references/planning.md lost its example plan"
+    (tmp_path / "plan.json").write_text(plan.group(1))
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    home.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    # No bytecode: a __pycache__ left in the plugin tree fails its --check.
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "LANG": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(
+        [sys.executable, str(scripts / "fast-run.py"), "validate", "--repo", str(repo), str(tmp_path / "plan.json")],
+        cwd=tmp_path, env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "valid for tasks.py's compiler" in result.stdout
+    assert re.search(r"level 0: [2-9]\d* at once", result.stdout), (
+        "the skill's example should show tasks running at once:\n" + result.stdout)
 
 
 def test_tasks_helper_matches_canonical_and_runs_outside_clade(tmp_path) -> None:
