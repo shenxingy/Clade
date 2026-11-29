@@ -9,6 +9,7 @@ semantic versioning。
 
 ### 变更
 
+- `committer` 运行的 `.claude/pre-commit.sh` 多检查一个生成物：`mcp-package/skills/`，即 `mcp-package/skills.list` 列出的那些 skill 的副本。它把副本重新生成到临时目录再比较，做法和 `Syntax Check` job 的漂移检查相同。这要几秒钟，所以提交时只有暂存了 `configs/skills/`、这份列表或副本本身才运行；什么都没暂存时（`merge-check.sh` 里，或手动运行）总是运行。副本没更新的情况，在 2026-08-15 到 2026-11-28 失败的 100 次托管运行里出现过 1 次；2026-11-28 还让一次本地 gate 跑到第 8 分钟才失败。
 - NOW 模板写明多个会话如何共用这个文件：每个会话只改自己那条工作线的一行，在自己的分支里改；这里出现合并冲突，说明两个分支改了相邻的行，两边都保留。`docs/how-it-works.md` 给出了实测的合并行为。
 - `check-roadmap-authority.py` 对 `docs/NOW.md` 适用与其他状态文档相同的规则：开头写明角色，不放未勾的 `- [ ]`，所以它不会变成第二份待办清单。NOW 模板新增 "Needs a decision"（待决策）表，本仓库也有了自己的 `docs/NOW.md`。
 - 会话开始时，现在把"当前工作"和过期状态分开。
