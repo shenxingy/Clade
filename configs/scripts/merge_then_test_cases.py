@@ -213,6 +213,26 @@ def land_partial_needs_the_flag(tmp: Path, script: Path) -> None:
     expect(out.returncode == 0, f"--allow-partial accepts it: {out.stderr}")
 
 
+def land_refuses_a_narrowed_record(tmp: Path, script: Path) -> None:
+    w, lander, head = _pr_world(tmp)
+    # What `ci-local.py --job Lint --json` writes: a pass, and the jobs it left out.
+    rec = {"verdict": "pass", "head": head, "dirty": False, "exit": 0, "unproven": [],
+           "left_out": ["Shell Tests", "Install Test"]}
+    out = _land(w, script, lander, rec)
+    _refused(out, 16, w, "a record whose --job run left jobs out")
+    expect("left out 2" in out.stderr and "Shell Tests" in out.stderr, f"the refusal names them: {out.stderr}")
+    _refused(_land(w, script, lander, {**rec, "left_out": "Shell Tests"}), 16, w, "a left_out that is not a list")
+    out = _land(w, script, lander, rec, "--allow-narrowed")
+    _refused(out, 16, w, "--allow-narrowed while main has no green record")
+    expect("mainline-ci.py status" in out.stderr, f"the refusal names the backstop it read: {out.stderr}")
+    tick = w.run(script.with_name("mainline-ci.py"), "tick", "--repo", str(lander), "--branch", "main",
+                 "--gate", "echo all passed")
+    expect(tick.returncode == 0, f"fixture: a green tick of main: {tick.stdout}{tick.stderr}")
+    out = _land(w, script, lander, rec, "--allow-narrowed")
+    expect(out.returncode == 0, f"--allow-narrowed lands while main is fresh green: {out.stderr}")
+    expect("narrowed (2 job(s) left out" in out.stdout, f"the narrowing is reported: {out.stdout}")
+
+
 def land_refuses_flaky_and_dirty(tmp: Path, script: Path) -> None:
     w, lander, head = _pr_world(tmp)
     _refused(_land(w, script, lander, {"verdict": "flaky", "head": head, "dirty": False, "exit": 2}), 16, w,
@@ -312,6 +332,7 @@ LAND_CASES: list[tuple[str, Case]] = [
     ("accepts ci-local --json as the record", land_accepts_ci_local_json),
     ("PARTIAL needs --allow-partial", land_partial_needs_the_flag),
     ("refuses FLAKY and a dirty tree", land_refuses_flaky_and_dirty),
+    ("refuses a --job record unless main is fresh green", land_refuses_a_narrowed_record),
     ("refuses a red record", land_refuses_red),
     ("refuses a record for another head", land_refuses_another_head),
     ("refuses a conflict with the current main", land_refuses_a_conflict),

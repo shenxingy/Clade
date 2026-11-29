@@ -37,9 +37,33 @@ else
 fi
 assert_contains "$(cat "$SANDBOX/clean-home.err")" "clean HOME: " "--clean-home names its HOME on stderr"
 
+# ─── What a --job run left out ───────────────────────────────────────
+# A --job run is not the gate. Its record names each job a plain run would
+# run, or report unproven, that it did not, and land-pr.py refuses such a
+# record; until 2026-11-28 it named none, and a run of 1 job of 10 certified a
+# head. A job a plain run skips and still reads green (Gated Job, which runs
+# only on a schedule) is not left out.
+section "a --job record names the jobs it left out"
+left_of() { python3 "$RUNNER" --repo "$FAKE" "$@" --json 2>/dev/null \
+  | python3 -c "import json,sys; print('|' + '|'.join(json.load(sys.stdin)['left_out']) + '|')" 2>/dev/null; }
+LEFT="$(left_of --job "Good Job")"
+assert_contains "$LEFT" "|Bad Job|" "a --job record names a runnable job it left out"
+assert_contains "$LEFT" "|Matrix Job|" "a --job record names a job a plain run would report unproven"
+assert_lacks "$LEFT" "|Gated Job|" "a job no push or pull request runs is not counted as left out"
+assert_eq "$(left_of)" "||" "a plain run's record leaves nothing out"
+assert_contains "$(run_it --job "Good Job")" "left out by --job" "the text summary says a --job run is not the gate"
+
 ci_local_record_mutations() {
   mutation red "the --clean-home banner kept off stdout" \
     '(no ~/.claude, no installed skills)", file=sys.stderr)' '(no ~/.claude, no installed skills)")'
   mutation red "the dirty flag on the record" \
     'return head.stdout.strip(), bool(status.stdout.strip())' 'return head.stdout.strip(), False'
+  mutation red "a --job record naming the jobs it left out" \
+    '"left_out": left_out,' '"left_out": [],'
+  mutation red "a --job record naming an unproven job it left out" \
+    'if (r is None or r.unproven) and' 'if r is None and'
+  mutation red "the text summary naming the jobs --job left out" \
+    '    if left_out:
+        print(f"  left out by --job:' '    if False:
+        print(f"  left out by --job:'
 }

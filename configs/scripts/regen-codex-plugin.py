@@ -223,6 +223,11 @@ DECLARED_RESOURCES = {
             REPO_ROOT / "configs" / "scripts" / "merge_then_test_cases.py",
             Path("scripts/merge_then_test_cases.py"),
         ),
+        # --allow-narrowed asks it, beside land-pr.py, whether main is fresh green.
+        (
+            REPO_ROOT / "configs" / "scripts" / "mainline-ci.py",
+            Path("scripts/mainline-ci.py"),
+        ),
         (
             REPO_ROOT / "configs" / "scripts" / "branch-sweep.py",
             Path("scripts/branch-sweep.py"),
