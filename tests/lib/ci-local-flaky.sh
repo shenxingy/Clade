@@ -194,6 +194,10 @@ if d.get("step_timeout") != 77:
 ')
 assert_eq "$CHECK" "ok" "JSON: --timeout overrides the default"
 
+# The load cases sleep about 7 s. A mutant runs the suite only up to its
+# first failure, so test-ci-local.sh calls this last, right before the
+# mutations: then only the mutants that fail here pay for these cases.
+ci_local_flaky_load_cases() {
 section "the default limit follows the load while a step runs: it rises, never falls"
 # Through main(), in process: a marker file the step writes stands for the
 # host's load (4 per CPU while it exists, 1 otherwise), with a 1 s base and a
@@ -269,6 +273,7 @@ if not secs or not 3.5 <= secs[0] <= 7:
     problems.append("job_seconds=%r" % secs)
 ')
 assert_eq "$CHECK" "ok" "a step under a held load still ends, at the raised 4 s, and its failure names both limits and keeps its output"
+}
 
 section "the verdict order: fail > partial > flaky, the flaky steps always listed"
 OUT="$(flaky_ci --job "Flaky Job" --job "Unproven Lane" --no-strict)"; RC=$?

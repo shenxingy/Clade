@@ -1172,6 +1172,8 @@ assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 # 8j. Exit 2 by default, --no-strict for the old exit 0.
 # shellcheck source=lib/ci-local-strict.sh
 . "$REPO_ROOT/tests/lib/ci-local-strict.sh"
+# 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
+ci_local_flaky_load_cases
 
 # ─── 9. Mutations: removing each guard turns this suite red ──────────
 # A clean run and a run with a guard missing print the same "ALL PASSED"
