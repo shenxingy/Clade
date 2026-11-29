@@ -862,16 +862,9 @@ run_mutant() {
   SLP_SCRIPTS_DIR="$MUT_DIR/m$1/scripts" SLPR_ONLY="${MUT_ONLY[$1]}" SLPR_MUTANT=1 \
     bash "$SLPR_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
-MUT_PIDS=(); MUT_RCS=(); NEXT=0; I=0
-while [[ "$I" -lt "$NMUT" ]]; do
-  if [[ $((I - NEXT)) -ge "$SLPR_JOBS" ]]; then
-    wait "${MUT_PIDS[$NEXT]}"; MUT_RCS[NEXT]=$?; NEXT=$((NEXT + 1))
-  fi
-  run_mutant "$I" & MUT_PIDS[I]=$!; I=$((I + 1))
-done
-while [[ "$NEXT" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$NEXT]}"; MUT_RCS[NEXT]=$?; NEXT=$((NEXT + 1))
-done
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$SLPR_JOBS"
 I=0
 while [[ "$I" -lt "$NMUT" ]]; do
   rc="${MUT_RCS[$I]}"

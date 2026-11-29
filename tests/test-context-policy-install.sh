@@ -1154,26 +1154,17 @@ if [[ -n "$HAVE_TOMLLIB" ]]; then  # without tomllib status computes neither lin
     '    trigger = round(size * ratio)'
 fi
 
-# Bounded parallelism; bash 3.2 has no `wait -n`, so wait oldest-first.
+# Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 CP_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$CP_JOBS" =~ ^[0-9]+$ && "$CP_JOBS" -ge 1 ]] || CP_JOBS=2
 [[ "$CP_JOBS" -gt 12 ]] && CP_JOBS=12
 CP_SELF="$REPO_ROOT/tests/test-context-policy-install.sh"
-MUT_PIDS=(); MUT_RCS=()
-next=0; i=0
-while [[ "$i" -lt "$NMUT" ]]; do
-  if [[ $((i - next)) -ge "$CP_JOBS" ]]; then
-    wait "${MUT_PIDS[$next]}"; MUT_RCS[next]=$?
-    next=$((next + 1))
-  fi
-  CP_MUTANT=1 CP_SCRIPT="$MUT_DIR/m$i.py" bash "$CP_SELF" > "$MUT_DIR/m$i.log" 2>&1 &
-  MUT_PIDS[i]=$!
-  i=$((i + 1))
-done
-while [[ "$next" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$next]}"; MUT_RCS[next]=$?
-  next=$((next + 1))
-done
+run_mutant() {
+  CP_MUTANT=1 CP_SCRIPT="$MUT_DIR/m$1.py" bash "$CP_SELF" > "$MUT_DIR/m$1.log" 2>&1
+}
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$CP_JOBS"
 
 i=0
 while [[ "$i" -lt "$NMUT" ]]; do

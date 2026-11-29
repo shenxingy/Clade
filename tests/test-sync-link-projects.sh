@@ -1335,7 +1335,7 @@ else
   echo -e "  ${YELLOW}-${NC} not mutated here: the key cap (TMPDIR too long to build the case)"
 fi
 
-# Bounded parallelism; bash 3.2 has no `wait -n`, so wait oldest-first.
+# Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 SLP_JOBS="${SLP_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 [[ "$SLP_JOBS" =~ ^[0-9]+$ && "$SLP_JOBS" -ge 1 ]] || SLP_JOBS=2
 [[ "$SLP_JOBS" -gt 8 ]] && SLP_JOBS=8
@@ -1344,21 +1344,9 @@ run_mutant() {
   SLP_SCRIPTS_DIR="$MUT_DIR/m$1/scripts" SLP_ONLY="${MUT_ONLY[$1]}" SLP_MUTANT=1 \
     bash "$SLP_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
-MUT_PIDS=(); MUT_RCS=()
-NEXT=0; I=0
-while [[ "$I" -lt "$NMUT" ]]; do
-  if [[ $((I - NEXT)) -ge "$SLP_JOBS" ]]; then
-    wait "${MUT_PIDS[$NEXT]}"; MUT_RCS[NEXT]=$?
-    NEXT=$((NEXT + 1))
-  fi
-  run_mutant "$I" &
-  MUT_PIDS[I]=$!
-  I=$((I + 1))
-done
-while [[ "$NEXT" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$NEXT]}"; MUT_RCS[NEXT]=$?
-  NEXT=$((NEXT + 1))
-done
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$SLP_JOBS"
 
 I=0
 while [[ "$I" -lt "$NMUT" ]]; do

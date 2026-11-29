@@ -4817,3 +4817,14 @@ jobs at once (#314), measured 2026-11-28.
   under item 12 still passed the check, because the jobs-at-once paragraph
   names `tests/test-ci-local-parallel.sh`. This predates #313. Fix: read the
   loop's list and compare it with the suites the shell jobs run.
+- [ ] 🔵 **`tests/test-ci-local.sh`'s mutants each rerun the whole suite up to
+  their first failure.** With the shared dispatcher
+  (`tests/lib/mutant-dispatch.sh`), its mutation phase is about 390 s of a
+  417 s run on a 32-core host: 195 mutants, 4 at a time, 7.9 s each on
+  average. `tests/test-sync-link-projects.sh` names, per mutation, the
+  sections that catch it (`MUT_ONLY`, `SLP_ONLY`), so each of its mutants runs
+  only those; the same here would cut the phase to the cost of the sections
+  each guard is checked in. Tried and not kept: running the slowest sections
+  last saved 137 mutant-seconds, but the two `--timeout` mutants got 61 s
+  slower each, because the case that catches them then came after the nvm
+  section's 30 s sleeps.

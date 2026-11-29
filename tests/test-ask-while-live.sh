@@ -753,7 +753,7 @@ mutation red hook "the '+N more' tail" \
 mutation red settings "the AskUserQuestion matcher" \
   '"matcher": "AskUserQuestion"' '"matcher": "AskUserQuestionX"'
 
-# Bounded parallelism; bash 3.2 has no `wait -n`, so wait oldest-first.
+# Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 ASK_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$ASK_JOBS" =~ ^[0-9]+$ && "$ASK_JOBS" -ge 1 ]] || ASK_JOBS=2
 [[ "$ASK_JOBS" -gt 16 ]] && ASK_JOBS=16
@@ -772,22 +772,9 @@ run_mutant() {
   fi
 }
 
-MUT_PIDS=(); MUT_RCS=()
-ASK_NEXT=0
-ASK_I=0
-while [[ "$ASK_I" -lt "$NMUT" ]]; do
-  if [[ $((ASK_I - ASK_NEXT)) -ge "$ASK_JOBS" ]]; then
-    wait "${MUT_PIDS[$ASK_NEXT]}"; MUT_RCS[ASK_NEXT]=$?
-    ASK_NEXT=$((ASK_NEXT + 1))
-  fi
-  run_mutant "$ASK_I" &
-  MUT_PIDS[ASK_I]=$!
-  ASK_I=$((ASK_I + 1))
-done
-while [[ "$ASK_NEXT" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$ASK_NEXT]}"; MUT_RCS[ASK_NEXT]=$?
-  ASK_NEXT=$((ASK_NEXT + 1))
-done
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$ASK_JOBS"
 
 ASK_I=0
 while [[ "$ASK_I" -lt "$NMUT" ]]; do
