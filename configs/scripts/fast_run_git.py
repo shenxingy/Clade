@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -155,13 +156,26 @@ def registered_worktrees(repo: Path) -> dict[str, str]:
     return found
 
 
+def registered_ref(repo: Path, path: Path) -> str | None:
+    """The branch ref of the worktree git has at `path` ('' when detached), or None.
+
+    Git records a worktree under its real path, and `path` may run through a symlink
+    (macOS /tmp and /var, a symlinked home or worktree_root), so both sides are resolved.
+    """
+    wanted = os.path.realpath(path)
+    for listed, ref in registered_worktrees(repo).items():
+        if os.path.realpath(listed) == wanted:
+            return ref
+    return None
+
+
 def add_worktree(repo: Path, path: Path, branch: str, start: str) -> None:
     """Create `path` on `branch` cut from `start`; reuse either when a crash left it behind."""
-    registered = registered_worktrees(repo)
-    if str(path) in registered:
-        if registered[str(path)] == f"refs/heads/{branch}":
+    ref = registered_ref(repo, path)
+    if ref is not None:
+        if ref == f"refs/heads/{branch}":
             return
-        raise GitError(f"{path} is already a worktree for {registered[str(path)] or 'a detached HEAD'}")
+        raise GitError(f"{path} is already a worktree for {ref or 'a detached HEAD'}")
     path.parent.mkdir(parents=True, exist_ok=True)
     if branch_exists(repo, branch):
         git(repo, "worktree", "add", str(path), branch, timeout=600)
@@ -173,7 +187,7 @@ def remove_worktree(repo: Path, path: Path, branch: str | None, remote: str | No
                     env: dict[str, str] | None = None) -> list[str]:
     """Remove a finished task's worktree, local branch and remote branch. Returns what failed."""
     problems = []
-    if path.exists() or str(path) in registered_worktrees(repo):
+    if path.exists() or registered_ref(repo, path) is not None:
         out = run(["git", "worktree", "remove", "--force", str(path)], cwd=repo, timeout=300)
         if out.returncode != 0:
             problems.append(f"worktree remove: {out.stderr.strip()[-200:]}")

@@ -209,8 +209,11 @@ red for each, beside no-op edits that must keep it green.
 builds; the gh and agent CLI checks are skipped where those are not installed.
 
 Not proved by those: a real agent finishing a real task (that needs a live
-account and is run by hand), systemd scopes (checked only where a user manager
-answers), and macOS, where the daemon runs as a detached process.
+account and is run by hand), and systemd scopes (checked only where a user
+manager answers). On macOS, where the daemon runs as a detached process, the
+self-test passes, including the one detached daemon that `unblock` starts, and
+so does `test_fast_run.py` apart from its codex and kimi checks, which need
+those CLIs (Darwin 25.6, Python 3.14.2, 2026-11-28).
 
 ## Not yet
 

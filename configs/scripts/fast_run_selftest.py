@@ -904,7 +904,11 @@ def git_paths_and_env_links(root: Path) -> None:
     check(index.stat().st_mtime_ns == before, "the status probe rewrote the index: it takes index.lock, "
                                               "which an agent's own git commit then trips over")
     (repo / ".venv").mkdir()
-    worktree = root / "git-wt"
+    # Git records a worktree under its real path; reach it through a symlink, as macOS
+    # /tmp and /var are, so a lookup by the given spelling fails here too, not only on a Mac.
+    (root / "wt-real").mkdir()
+    (root / "wt-link").symlink_to(root / "wt-real", target_is_directory=True)
+    worktree = root / "wt-link" / "git-wt"
     gitops.add_worktree(repo, worktree, "fast-run/t/x", base)
     gitops.add_worktree(repo, worktree, "fast-run/t/x", base)   # a crash left it: reused, not refused
     links = gitops.link_env(repo, worktree)
@@ -912,6 +916,11 @@ def git_paths_and_env_links(root: Path) -> None:
     check(gitops.dirty_paths(worktree) == [".venv"], "the fixture's link is not visible to git; the next check proves nothing")
     gitops.exclude_paths(gitops.common_dir(repo), links)
     check(gitops.dirty_paths(worktree) == [], f"an excluded env link still dirties the tree: {gitops.dirty_paths(worktree)}")
+    shutil.rmtree(root / "wt-real" / "git-wt")   # a crash took the directory; git still holds the worktree
+    problems = gitops.remove_worktree(repo, worktree, "fast-run/t/x", None)
+    check(not problems and not gitops.branch_exists(repo, "fast-run/t/x")
+          and gitops.registered_ref(repo, worktree) is None,
+          f"a worktree whose directory is gone was not cleaned up: {problems}")
     for line, want in (("- Env bootstrap: [the command]", None), ("- Env bootstrap: N/A", None),
                        ("- Env bootstrap: make deps", "make deps")):
         (repo / "CLAUDE.md").write_text(f"# x\n{line}\n")
