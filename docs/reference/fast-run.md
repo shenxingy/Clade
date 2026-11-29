@@ -1,0 +1,220 @@
+# fast-run (快跑): a task graph to merged pull requests
+
+← Back to [README](../../README.md)
+
+`configs/scripts/fast-run.py` takes a plan (a `/tasks` dependency graph whose
+tasks also name a verify command) and runs it to merged pull requests with no
+human in the loop. The lead session (Claude Code, Codex or Kimi) writes the plan
+and starts it; a dispatcher daemon outside the chat does the rest, so the work
+does not stop when the chat does. Status: PR 1 of 2 — the dispatcher and its
+three worker adapters. The `快跑` entry points in each runtime come in PR 2.
+
+- [Quick start](#quick-start)
+- [The plan](#the-plan)
+- [What happens to one task](#what-happens-to-one-task)
+- [How it keeps going](#how-it-keeps-going)
+- [How wide it runs](#how-wide-it-runs)
+- [Effort](#effort)
+- [Settings](#settings)
+- [Where things live](#where-things-live)
+- [What proves it works](#what-proves-it-works)
+- [Not yet](#not-yet)
+
+## Quick start
+
+```bash
+F=configs/scripts/fast-run.py
+python3 $F validate plan.json        # the checks start runs, plus the width per dependency level
+python3 $F start plan.json           # import the graph, launch the daemon, return at once
+python3 $F status                    # every task's phase, and what needs you (newest run)
+python3 $F unblock --run ID --task KEY --note "the token is in the vault now"
+python3 $F stop --run ID             # stop the daemon and its jobs; the work stays in the worktrees
+python3 $F resume --run ID           # start a stopped or crashed run again
+python3 $F list                      # this repository's runs
+```
+
+Every command takes `--repo` (any checkout of the repository; default the
+current directory). `start` and `validate` take `--slots claude=4,codex=4,kimi=2`;
+`start` also takes `--ledger auto|beads|local`, `--remote`, `--foreground` and
+`--no-systemd`. A refusal exits 2 and says what to change.
+
+## The plan
+
+A fast-run plan is a [`/tasks` plan](shared-tasks.md) — `plan_id` and `tasks`,
+each task with `key`, `title`, `description`, `acceptance`, `depends_on`, `owns`
+and `priority` — with five more fields per task:
+
+| Field | Meaning |
+|---|---|
+| `verify` | Required. The command the **dispatcher** runs in the task's worktree once the worker exits; exit 0 is the task's own acceptance. A worker saying "done" is never read as done. |
+| `runtime` | `claude`, `codex`, `kimi` or `any` (default `any`: claude, then codex, then kimi, by free slots). |
+| `kind` | `implement` (default), `fix`, `review`, `docs`, `verify`, `collect`, `inventory`, `classify`. Sets the effort; see [Effort](#effort). |
+| `effort` | An explicit override: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `timeout_minutes` | The wall-clock cap of one worker attempt (default 60, at most 480). |
+
+The plan may also carry a one-line `goal` and a `settings` object. The title must
+be a Conventional Commit subject (it becomes the pull request's title). `owns`
+lists literal paths relative to the repository root; a directory covers what is
+inside it. The extras are stripped before the graph reaches `tasks.py`, whose own
+compiler refuses cycles, unknown dependencies and two tasks that own the same
+path without a dependency between them, so tasks running at once never share a
+file. `start` also refuses a plan that owns a file an unfinished run in the same
+repository still holds.
+
+[`fast-run-plan.example.json`](fast-run-plan.example.json) is a complete plan;
+`orchestrator/tests/test_fast_run.py` validates it against `tasks.py`'s compiler.
+
+## What happens to one task
+
+Each task gets its own worktree, cut from the current default branch once every
+dependency has merged, on branch `fast-run/<run_id>/<key>`. A task moves through
+these phases:
+
+| Phase | What happens |
+|---|---|
+| `waiting` | A dependency has not merged yet. |
+| `queued` | Ready; waits for a runtime slot, memory, or a backoff. |
+| `preparing` | The project's `Env bootstrap` command (its CLAUDE.md line) runs in the new worktree. Ignored environment directories such as `.venv` and `node_modules` are linked from the main checkout and excluded from git. |
+| `working` | A headless worker runs the brief: `claude -p`, `codex exec` or `kimi -p`. |
+| `verifying` | The dispatcher checks the tree, then runs `verify`. |
+| `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
+| `landing` | `land-pr.py` merges the pull request into the current default branch. |
+| `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
+| `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
+| `failed` | `max_attempts` attempts did not pass. |
+
+After the worker exits, however it exited, the dispatcher checks the worktree
+itself: commits on top of the base, nothing modified or untracked, and every
+changed path inside `owns`. Then it runs `verify`, and the gate, and `land-pr.py`.
+Each of those can send the task back, and each failure becomes the next
+attempt's brief, quoting what failed: the out-of-scope paths, the verify output,
+the gate's failing step, the merge conflict.
+
+A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
+(lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then
+lands with `land-pr.py --allow-partial`. One gate per head: a conflict
+resolution is a new head and gets a new gate, and nothing is re-gated because
+main moved.
+
+## How it keeps going
+
+- **A rejected attempt** is retried within about a second; a crash or non-zero
+  exit backs off from `backoff_seconds`, doubling up to `backoff_cap_seconds`.
+- **A stalled worker** (no log output, no worktree change and almost no CPU for
+  `stall_seconds`) is stopped, and the next attempt is told so.
+- **A rate limit** in the last 30 lines of a failed log cools that runtime down
+  (`rate_limit_cooldown_seconds`, doubling per repeat, capped at an hour) and
+  moves the task on without spending an attempt. **A failed login** marks the
+  runtime unavailable for the run; the task moves to another runtime, or blocks
+  naming the login when none is left.
+- **Two failures in a row on one runtime** move the next attempt to another
+  runtime with a free slot, through a ledger handoff.
+- **A worker that writes `BLOCKED: <reason>`** as its report's first line stops
+  the task for a human. Independent tasks keep running; only its dependents wait.
+- **A dispatcher crash or reboot** loses nothing: state is written every tick,
+  and a restarted daemon re-adopts jobs that are still running (by pid, process
+  start time and boot id) instead of starting them again. Under systemd the
+  daemon restarts itself (`Restart=on-failure`); five unclean starts in 30
+  minutes stop it as `crash-looping`, with a blocker.
+
+Attempts are capped at `max_attempts`; launches that spend no attempt (rate
+limits, sheds, restarts) are capped at three times that.
+
+## How wide it runs
+
+Width is the number of ready tasks, capped by the free slots of each runtime
+(`slots`), by memory admission and, for verify and gate jobs, by load. A job is
+admitted only while MemAvailable (and the room under the user's cgroup limit)
+stays above `memory_floor_gib` after the job's estimate: a default per job kind
+until three peaks are measured, then the largest of the last ten. Below the
+floor the youngest of the run's jobs is stopped and requeued without penalty,
+at most one every 30 seconds, never a land job, and the last job only below half
+the floor. Each worker, prepare and verify job runs in its own `systemd-run
+--user` scope with `MemoryMax=worker_memory_max_gib` and `MemorySwapMax=0` where a
+user manager works; `CLADE_FAST_RUN_SCOPES=0` turns scopes off.
+
+## Effort
+
+Effort is a table, not a judgement made mid-run, and it is never lowered to go
+faster:
+
+| `kind` | Effort |
+|---|---|
+| `implement`, `fix`, `review`, `docs` | the runtime's own configured default |
+| `verify` | `medium` |
+| `collect`, `inventory`, `classify` | `low` |
+
+An explicit `effort` wins. Codex has no `max`, so `max` is sent as `xhigh`. Kimi
+has no effort flag; its PR body says so.
+
+## Settings
+
+Settings come from the defaults, then the private config (`~/.clade/fast-run.json`,
+or the file `$CLADE_FAST_RUN_CONFIG` names), then the plan's `settings`, then
+`--slots`. The private config is where host-specific values belong (CLI paths,
+models, a gate command), so they stay out of the repository.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `slots` | `{"claude": 4, "codex": 4, "kimi": 2}` | Workers per runtime at once; 0 turns a runtime off. |
+| `gate_slots` | 2 | Gates running at once. |
+| `stall_seconds` | 300 | Quiet time that marks a job stalled. |
+| `max_attempts` | 4 | Attempts per task. |
+| `poll_seconds` | 5.0 | The dispatcher's tick. |
+| `backoff_seconds` | 10.0 | First delay after a crashed or non-zero attempt. |
+| `backoff_cap_seconds` | 300.0 | Longest such delay. |
+| `memory_floor_gib` | 8.0 | MemAvailable kept free; below it the youngest job is shed. |
+| `worker_memory_max_gib` | 24 | MemoryMax of each worker, prepare and verify scope; 0 sets none. |
+| `max_load_per_cpu` | 3.0 | Verify and gate jobs wait above this load. |
+| `rate_limit_cooldown_seconds` | 300 | First cooldown of a rate-limited runtime. |
+| `gate` | `"ci-local"` | Or `{"command": "<shell command>"}`, run in the worktree. |
+| `allow_partial` | false | Land a PARTIAL gate instead of blocking on it. |
+| `verify_timeout_minutes` | 30 | Cap of one verify run. |
+| `gate_timeout_minutes` | 180 | Cap of one gate run. |
+| `land_timeout_minutes` | 30 | Cap of one `land-pr.py` run. |
+| `worktree_root` | `<repo>-fast-run` beside the repository | Where task worktrees go. |
+| `models` | none | A model per runtime, passed as its `--model`/`-m`. |
+| `commands` | none | Command overrides: `claude`, `codex`, `kimi`, `tasks_helper`, `gh`, `land`, `ci_local`, `git`. |
+
+## Where things live
+
+A run lives in `<git common dir>/clade/fast-run/<run_id>/`, shared by every
+worktree of the repository:
+
+| Path | Holds |
+|---|---|
+| `manifest.json` | The plan, settings, base branch and task ids, fixed at start. |
+| `state.json` | Every task's phase, attempts and job; written atomically each tick. |
+| `events.jsonl` | One line per event, append-only. |
+| `status.json`, `summary.md`, `blockers.md` | What `status` prints; the verdict first; what needs you, with the commands. |
+| `attempts/<key>/` | Each attempt's brief, log and report. |
+| `gates/`, `land/`, `pr/` | Gate records and logs, land logs, pull request bodies. |
+| `env.json` | The environment captured at start (mode 600), deleted when the run finishes. |
+| `ledger.json` | The local ledger, when the repository is not bound to Beads. |
+
+With `--ledger auto` a repository bound to Beads through `/tasks` gets its
+tasks, claims, handoffs and acceptances there, so other sessions see them; any
+other repository gets the local ledger, which applies the same guards.
+
+## What proves it works
+
+`python3 configs/scripts/fast-run.py --self-test` runs every end-to-end scenario
+and unit group at once, in seconds: real git, worktrees, ledger, jobs and
+liveness, with `fast_run_fakes.py` standing in for the agent CLIs, gh,
+`land-pr.py` and `ci-local.py`. `orchestrator/tests/can_fire/fast_run.py`
+removes the dispatcher's guards one at a time and requires the self-test to go
+red for each, beside no-op edits that must keep it green.
+`orchestrator/tests/test_fast_run.py` checks that the real `land-pr.py`,
+`ci-local.py`, `gh` and agent CLIs accept the command lines the dispatcher
+builds; the gh and agent CLI checks are skipped where those are not installed.
+
+Not proved by those: a real agent finishing a real task (that needs a live
+account and is run by hand), systemd scopes (checked only where a user manager
+answers), and macOS, where the daemon runs as a detached process.
+
+## Not yet
+
+- The `快跑` entry points in Claude Code, Codex and Kimi (PR 2).
+- An `abandon` command: until then a stopped run holds its files against new
+  runs' overlap check; `resume` it, or delete its run directory.
+- Remote gate hosts, quota-aware dispatch, launchd on macOS, notifications.

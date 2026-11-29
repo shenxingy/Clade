@@ -1,0 +1,38 @@
+{
+  "plan_id": "example-greeting",
+  "goal": "Add a greeting module, its CLI flag and its docs",
+  "tasks": [
+    {
+      "key": "core",
+      "title": "feat(greet): add the greeting function",
+      "description": "Add greet(name) to src/greet.py returning 'Hello, <name>!'. Add tests in tests/test_greet.py, including an empty name.",
+      "acceptance": "greet('Ada') == 'Hello, Ada!' and greet('') raises ValueError",
+      "owns": ["src/greet.py", "tests/test_greet.py"],
+      "verify": "python3 -m pytest -q tests/test_greet.py"
+    },
+    {
+      "key": "cli",
+      "title": "feat(cli): add a --greet flag",
+      "description": "Add --greet NAME to src/cli.py; it prints greet(NAME). Cover it in tests/test_cli.py.",
+      "acceptance": "`python3 -m src.cli --greet Ada` prints Hello, Ada!",
+      "depends_on": ["core"],
+      "owns": ["src/cli.py", "tests/test_cli.py"],
+      "verify": "python3 -m pytest -q tests/test_cli.py"
+    },
+    {
+      "key": "docs",
+      "title": "docs(readme): document --greet",
+      "description": "Add a short --greet example to the README's usage section.",
+      "acceptance": "The README shows the --greet command and its output",
+      "depends_on": ["cli"],
+      "owns": ["README.md"],
+      "verify": "grep -q -- '--greet' README.md",
+      "kind": "docs",
+      "runtime": "kimi",
+      "timeout_minutes": 20
+    }
+  ],
+  "settings": {
+    "slots": {"claude": 2, "codex": 2, "kimi": 1}
+  }
+}

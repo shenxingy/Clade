@@ -19,6 +19,7 @@
 - committer: `committer "type: msg" file1 file2` stages only named files and commits
 - loop-runner.sh: runs background loop — supervisor plans tasks, workers execute in parallel via worktrees
 - /tasks: imports a shared Beads dependency graph, atomically claims ready work, and releases downstream tasks only after explicit acceptance; see docs/reference/shared-tasks.md
+- fast-run: `python3 configs/scripts/fast-run.py start plan.json` runs a `/tasks` plan whose tasks name a verify command: a daemon gives each ready task its own worktree and a headless claude, codex or kimi worker, checks scope, a clean tree and verify itself, gates each head once and lands it with land-pr.py; `--self-test` proves it offline; see docs/reference/fast-run.md
 - context policy: `./install.sh --context-policy` writes top-level `autoCompactWindow: 350000` into `~/.claude/settings.json` only where the key is absent and records it in `~/.claude/.clade-context-state.json`; a plain `./install.sh` writes nothing (opt-in until measured), a value the user set is never touched again, a key the user deleted is not re-added until the next `--context-policy`, `--no-context-policy` (or `./uninstall.sh`) removes only a Clade-owned value, and while Claude Code's `.claude.json` caches a server-side window (`autoCompactWindowsCache`, `rowan_thicket`) it retracts its own value and writes none; see docs/configuration.md#context-window-policy
 
 ## What This Project Is

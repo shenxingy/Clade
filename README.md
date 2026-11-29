@@ -187,6 +187,7 @@ delivery records; see [How It Works](docs/how-it-works.md) for their boundaries.
 | [How It Works](docs/how-it-works.md) | Hooks, agents, skills, correction learning, and model selection |
 | [Configuration](docs/configuration.md) | Settings, thresholds, custom hooks, agents, and skills |
 | [When to Use What](docs/when-to-use-what.md) | Workflow choices and skill catalog |
+| [Fast-run](docs/reference/fast-run.md) | Run a task graph to merged pull requests with parallel Claude Code, Codex and Kimi workers |
 | [Orchestrator](docs/orchestrator.md) | Optional web control plane and its separate startup path |
 | [README media](docs/readme-media.md) | Diagram scope, reference patterns, and a reproducible local check |
 | [Changelog](CHANGELOG.md) | Release history and upgrade notes |
