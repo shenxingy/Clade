@@ -223,6 +223,23 @@ class Forge:
         self.lock.close()
 
 
+class MergeLock:
+    """One land at a time pushes to main, as a forge merges one pull request at a time.
+
+    Without it two lands at once both squash onto the same main, the second push is
+    refused (exit 20), and the dispatcher waits 30 s to retry. On a Mac (2026-11-28)
+    that made slots_cap_the_width take 33 to 36 s instead of about 6, and a second lost
+    race would pass the scenario's 45 s.
+    """
+
+    def __enter__(self) -> None:
+        self.lock = open(state_dir() / "merge.lock", "a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+
+    def __exit__(self, *_exc: object) -> None:
+        self.lock.close()
+
+
 def remote_head(branch: str) -> str | None:
     out = subprocess.run(["git", "--git-dir", str(world() / "remote.git"), "rev-parse", "--verify", "-q",
                           f"refs/heads/{branch}"], capture_output=True, text=True)
@@ -313,27 +330,30 @@ def land(argv: list[str]) -> int:
             return 14
     elif rec.get("exit") != 0:
         return 14
-    git("fetch", "-q", "origin", "main", cwd=repo)
-    merged = subprocess.run(["git", "merge-tree", "--write-tree", "refs/remotes/origin/main", head],
-                            cwd=repo, capture_output=True, text=True)
-    if merged.returncode == 1:
-        print(f"land: PR #{number} conflicts with the current main:\n{merged.stdout[-400:]}")
-        return 17
-    if merged.returncode:
-        print(f"land: git merge-tree failed: {merged.stderr}")
-        return 20
-    tree = merged.stdout.split()[0]
-    squash = git("commit-tree", tree, "-p", "refs/remotes/origin/main", "-m", f"{pr['title']} (#{number})", cwd=repo)
-    pushed = subprocess.run(["git", "push", "-q", "origin", f"{squash}:refs/heads/main"], cwd=repo,
-                            capture_output=True, text=True)
-    if pushed.returncode:
-        print(f"land: push to main failed: {pushed.stderr}")
-        return 20
-    with Forge() as forge:
-        forge["prs"][number].update({"state": "MERGED", "mergedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                     "headRefOid": head, "squash": squash})
-    print(f"land: merged PR #{number} as {squash[:12]}")
-    return 0
+    # A forge merges one pull request into main at a time; two lands at once here would both
+    # squash onto the same main and the second push would be refused.
+    with MergeLock():
+        git("fetch", "-q", "origin", "main", cwd=repo)
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "refs/remotes/origin/main", head],
+                                cwd=repo, capture_output=True, text=True)
+        if merged.returncode == 1:
+            print(f"land: PR #{number} conflicts with the current main:\n{merged.stdout[-400:]}")
+            return 17
+        if merged.returncode:
+            print(f"land: git merge-tree failed: {merged.stderr}")
+            return 20
+        tree = merged.stdout.split()[0]
+        squash = git("commit-tree", tree, "-p", "refs/remotes/origin/main", "-m", f"{pr['title']} (#{number})", cwd=repo)
+        pushed = subprocess.run(["git", "push", "-q", "origin", f"{squash}:refs/heads/main"], cwd=repo,
+                                capture_output=True, text=True)
+        if pushed.returncode:
+            print(f"land: push to main failed: {pushed.stderr}")
+            return 20
+        with Forge() as forge:
+            forge["prs"][number].update({"state": "MERGED", "mergedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                         "headRefOid": head, "squash": squash})
+        print(f"land: merged PR #{number} as {squash[:12]}")
+        return 0
 
 
 # ─── ci ───────────────────────────────────────────────────────────────

@@ -11,7 +11,9 @@ fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
 ci-local.py. Scenarios run at once; the first failure stops the others (they
 report SKIP), so a broken guard turns red in seconds. Nothing touches the
 network, the owner's git config, ~/.clade, or systemd (the daemon scenario runs
-it with CLADE_FAST_RUN_SCOPES=0).
+it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's load:
+the plans set max_load_per_cpu to its maximum, and the load gate is checked
+against a fixed host instead.
 
     python3 fast-run.py <the self-test flag> [--only NAME,NAME] [--keep]
 
@@ -161,8 +163,13 @@ class World:
 
     def settings(self, **over: Any) -> dict[str, Any]:
         fake = [sys.executable, "-S", str(FAKES)]
+        # max_load_per_cpu at its maximum: the daemon `unblock` starts measures this host, and
+        # verify and gate jobs wait while its load per CPU is above the setting. At 3.4 to 4.1
+        # per CPU (2026-11-28, a 32-core host) the default 3.0 held that scenario's verify past
+        # its 45 s. The gate itself is checked against a fixed host, in
+        # load_holds_verify_and_gate_never_workers and admission_shedding_and_unknown_writes.
         base: dict[str, Any] = {"poll_seconds": 0.05, "stall_seconds": 30, "backoff_seconds": 0.01, "backoff_cap_seconds": 0.05,
-                "rate_limit_cooldown_seconds": 60, "memory_floor_gib": 0, "max_attempts": 4,
+                "rate_limit_cooldown_seconds": 60, "memory_floor_gib": 0, "max_load_per_cpu": 1000, "max_attempts": 4,
                 "worktree_root": str(self.dir / "wt"), "slots": {"claude": 2, "codex": 2, "kimi": 1},
                 "commands": {r: [*fake, "agent", "--runtime", r] for r in plans.RUNTIMES}}
         base["commands"].update({"gh": [*fake, "gh"], "land": [*fake, "land"], "ci_local": [*fake, "ci"]})
@@ -190,20 +197,24 @@ class World:
         run_dir, _ = CLI.prepare_run(plan_path, self.repo, ledger_kind=ledger, env=self.env())
         return run_dir
 
-    def engine(self, run_dir: Path, on_tick: Callable[[engines.Engine], None] | None = None) -> engines.Engine:
+    def engine(self, run_dir: Path, on_tick: Callable[[engines.Engine], None] | None = None,
+               probe: Callable[[], dict[str, Any]] | None = None) -> engines.Engine:
         def tick(engine: engines.Engine) -> None:
             if ABORT.is_set():
                 raise engines.StopRun()
             if on_tick:
                 on_tick(engine)
-        return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick, probe=lambda: dict(HOST))
+        return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick,
+                              probe=probe or (lambda: dict(HOST)))
 
-    def run(self, run_dir: Path, *, seconds: float = 45, on_tick=None) -> engines.Engine:
-        engine = self.engine(run_dir, on_tick)
+    def run(self, run_dir: Path, *, seconds: float = 45, on_tick=None,
+            probe: Callable[[], dict[str, Any]] | None = None) -> engines.Engine:
+        engine = self.engine(run_dir, on_tick, probe)
         rc = engine.run(deadline=time.time() + seconds)
         if ABORT.is_set():
             raise Aborted()
         check(rc == 0, f"the run did not finish within {seconds:g} s; phases {phases(engine)}; "
+                       f"waiting for {waits(engine.state)}; "
                        f"last events {[e['event'] for e in events(run_dir)[-8:]]}")
         failures = self.jsonl("git-failures")
         check(not failures, f"a fake agent's own git command failed under the dispatcher: {failures[:2]}")
@@ -229,6 +240,11 @@ class World:
 
 def phases(engine: engines.Engine) -> dict[str, str]:
     return {k: t["phase"] for k, t in engine.state["tasks"].items()}
+
+
+def waits(state: dict[str, Any]) -> dict[str, str]:
+    """What each task waits for, where the engine recorded a reason (a load or memory hold, a backoff)."""
+    return {k: t["waiting_for"] for k, t in state.get("tasks", {}).items() if t.get("waiting_for")}
 
 
 def events(run_dir: Path) -> list[dict[str, Any]]:
@@ -367,6 +383,34 @@ def stalled_worker_is_stopped_and_continued(root: Path) -> None:
 
 
 @scenario
+def load_holds_verify_and_gate_never_workers(root: Path) -> None:
+    """A load above max_load_per_cpu holds a verify job and a gate, and never a worker.
+
+    The host reads 5 per CPU against a limit of 3. Each time a task waits on the load, the
+    load drops so the run can go on, and once a verify job runs it rises again for the gate.
+    So `held` names every phase the load held.
+    """
+    w = World(root, "load")
+    host = dict(HOST, load_per_cpu=5.0)
+    held: dict[str, str] = {}
+
+    def tick(engine: engines.Engine) -> None:
+        t = engine.state["tasks"]["a"]
+        why = t.get("waiting_for") or ""
+        if why.startswith("load:"):
+            held.setdefault(t["phase"], why)
+            host["load_per_cpu"] = 0.1
+        elif (t.get("job") or {}).get("kind") == "verify":
+            host["load_per_cpu"] = 5.0
+
+    e = w.run(w.start(w.plan([{"key": "a"}], max_load_per_cpu=3.0)), on_tick=tick, probe=lambda: dict(host))
+    check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
+    check(set(held) == {"verifying", "gate_wait"},
+          f"a load of 5 per CPU against a limit of 3 held {held or 'nothing'}; it must hold the verify "
+          f"job and the gate, and never the worker")
+
+
+@scenario
 def rate_limit_moves_to_another_runtime_free(root: Path) -> None:
     w = World(root, "ratelimit")
     w.script({"agent": {"a": {"claude": ["rate-limit"], "codex": ["ok"]}}})
@@ -453,7 +497,7 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
             os.kill(pid, signal.SIGTERM)
         raise Failure(f"the daemon did not finish the unblocked tasks: "
                       f"{ {k: t['phase'] for k, t in state.get('tasks', {}).items()} }; "
-                      f"log: {(run_dir / 'daemon.log').read_text()[-600:] if (run_dir / 'daemon.log').exists() else ''}")
+                      f"waiting for {waits(state)}; log: {(run_dir / 'daemon.log').read_text()[-600:] if (run_dir / 'daemon.log').exists() else ''}")
     if ABORT.is_set():
         pid = CLI.daemon_pid(run_dir)
         if pid and CLI.daemon_alive(run_dir):
@@ -817,7 +861,7 @@ def job_lifecycle(root: Path) -> None:
 @scenario
 def admission_shedding_and_unknown_writes(root: Path) -> None:
     w = World(root, "admit")
-    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b"}, {"key": "c"}], memory_floor_gib=8))
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b"}, {"key": "c"}], memory_floor_gib=8, max_load_per_cpu=3.0))
     host = {"mem_available": 10 * GIB, "cgroup_room": None, "load_per_cpu": 0.1}
     e = engines.Engine(run_dir, env=w.env(), scopes=False, probe=lambda: dict(host))
     e.sample_host()

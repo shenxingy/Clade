@@ -4877,6 +4877,12 @@ Left out of it on purpose:
   override the private config, so a plan can raise `worker_memory_max_gib` or
   the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
   whether the private config should cap the plan rather than sit under it.
+- [ ] 🟡 **A load hold has no time limit.** Verify and gate jobs wait while
+  load1/cpus is above `max_load_per_cpu` (3.0), with the reason in `status`.
+  On 2026-11-28 this 32-core host sat at 3.4 to 4.1 per CPU for hours. During
+  that time a run would have started workers but verified nothing. Decide
+  whether a hold that has lasted long enough admits one job at a time, moves the
+  gate to another host, or only tells the owner.
 - [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
   rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
   `kimi-usage`, the Claude Code statusline data) before a launch would move work

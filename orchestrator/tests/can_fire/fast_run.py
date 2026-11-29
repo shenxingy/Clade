@@ -79,6 +79,21 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("an admission reserves the memory it admitted for the rest of the tick",
          '        if avail is not None:\n            self.host["mem_available"] = avail - need',
          '        if False:\n            self.host["mem_available"] = avail - need'),
+        # The load gate, and which jobs pass through it. The self-test's plans raise
+        # max_load_per_cpu to its maximum, so only load_holds_verify_and_gate_never_workers
+        # (and the admission unit check, for the first) can see these.
+        ("a load above max_load_per_cpu holds a job",
+         '        if load_matters and load is not None and load > float(self.settings["max_load_per_cpu"]):',
+         "        if False:"),
+        ("the load never holds a worker",
+         '            refused = self.admit("prepare" if not t["prepared"] else "worker", load_matters=False)',
+         '            refused = self.admit("prepare" if not t["prepared"] else "worker", load_matters=True)'),
+        ("the load holds a verify job",
+         '            refused = self.admit("verify", load_matters=True)',
+         '            refused = self.admit("verify", load_matters=False)'),
+        ("the load holds a gate",
+         '            refused = self.admit("gate", load_matters=True)',
+         '            refused = self.admit("gate", load_matters=False)'),
         ("shedding stops the youngest job",
          '        youngest = max(running, key=lambda t: t["job"]["started"])',
          '        youngest = min(running, key=lambda t: t["job"]["started"])'),
