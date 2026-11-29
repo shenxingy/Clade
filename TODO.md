@@ -4849,3 +4849,43 @@ jobs at once (#314), measured 2026-11-28.
   Mac except `test-worktree-env`. Fix: source `tests/lib/with-timeout.sh`, as
   `test-ensure-dev-server.sh` does. A suite that reads timeout's exit 124 needs
   care, because the perl fallback's killed command exits 142.
+
+## 2026-11-28 fast-run (快跑) follow-ups
+
+PR 1 (`feat/fast-run-dispatcher`) is the dispatcher and its three worker
+adapters: `configs/scripts/fast-run.py`, [docs/reference/fast-run.md](docs/reference/fast-run.md),
+research in [docs/research/2026-11-28-fast-run-dispatcher.md](docs/research/2026-11-28-fast-run-dispatcher.md).
+Left out of it on purpose:
+
+- [ ] 🟠 **PR 2: the `快跑` entry points.** A skill for Claude Code, Codex and
+  Kimi that turns one word plus the goal into a plan, runs `fast-run.py
+  validate`, then `start`, and reports `status`. Regenerate the Codex plugin
+  (`FORBIDDEN_NATIVE_TEXT`, `DECLARED_RESOURCES`). Replace the 3-agent fan-out
+  cap and the "cross-vendor delegation is explicit-only" lines in
+  `configs/CLAUDE.md`, `configs/CODEX_AGENTS.md` and `configs/KIMI_AGENTS.md`
+  with a pointer to fast-run for write work. Retire `codex-orchestrate` and
+  `batch-tasks` only after a run shows parity.
+- [ ] 🟡 **An end-to-end run on a real GitHub repository.** The 2026-11-28 run
+  used the real claude, codex and kimi CLIs and the real `ci-local.py`, but the
+  self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
+  a small plan (two levels, four or more tasks) with the real `gh` and
+  `land-pr.py`, on a repository bound to Beads through `/tasks`.
+- [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
+  against new runs' overlap check until it is resumed or its run directory is
+  deleted by hand.
+- [ ] 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
+  override the private config, so a plan can raise `worker_memory_max_gib` or
+  the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
+  whether the private config should cap the plan rather than sit under it.
+- [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
+  rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
+  `kimi-usage`, the Claude Code statusline data) before a launch would move work
+  earlier.
+- [ ] 🔵 **Gates on another host, launchd on macOS, notifications.** A Mac runs
+  the daemon as a detached process with no restart; gates run on the
+  dispatcher's host only; nothing tells the owner when a task blocks except
+  `status` and `blockers.md`.
+- [ ] 🔵 **Claude's partial-message log size.** `--include-partial-messages`
+  makes every token visible progress, so a long turn never reads as a stall,
+  but a worker's log grows with every token. Measure it on a long task and cap
+  or rotate if it matters.
