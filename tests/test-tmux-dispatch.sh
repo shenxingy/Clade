@@ -11,7 +11,9 @@
 # template in the shipped script, with a stub `claude`, and require each of
 # the tasks to run exactly once:
 #   - with flock, where this host has it;
-#   - without flock, and with a mkdir that loses races that way.
+#   - without flock, and with a mkdir that loses races that way. There a
+#     read of the counter takes half a second (slow_counter_cat, below), so
+#     two workers inside the lock at once always read the same value.
 # The last section breaks the fallback in a copy of the script and requires
 # this file to go red.
 #
@@ -105,6 +107,37 @@ run_workers() {
   echo "$killed"
 }
 
+# slow_counter_cat DIR: writes DIR/cat, a cat that hands back a read of a
+# file named `counter` only after half a second, and adds a line to
+# <that file>-reads for each such read. Anything else goes to the real cat.
+#
+# A worker holds the lock only while it reads and rewrites the counter: one
+# cat and one write, a few milliseconds. So when a broken lock lets two
+# workers in, a task runs twice only if they happen to read inside those few
+# milliseconds. Measured on 2026-11-28 at a load of about 100 on a 32-core
+# host, the mkdir lock put back (the first mutation below) left this suite
+# green in 1 of 30 runs. Half a second is longer than the 0.2 s window in
+# which racy_mkdir lets a second racer in, so here two workers inside the lock
+# at once read the same value.
+slow_counter_cat() {
+  local dir="$1" real
+  real=$(command -v cat)
+  mkdir -p "$dir"
+  rm -f "$dir/cat"
+  cat > "$dir/cat" << EOF
+#!/usr/bin/env bash
+if [[ \$# -eq 1 && "\${1##*/}" == counter ]]; then
+  value=\$("$real" "\$1") || exit
+  echo read >> "\$1-reads"
+  sleep 0.5
+  printf '%s\n' "\$value"
+  exit 0
+fi
+exec "$real" "\$@"
+EOF
+  chmod +x "$dir/cat"
+}
+
 # check_claims DIR KILLED LABEL: each task ran once, all of them, and every
 # worker ended by itself.
 check_claims() {
@@ -139,14 +172,27 @@ fi
 section "four workers at once, without flock and with a mkdir that loses races"
 NOFLOCK="$SANDBOX/noflock-bin"
 racy_mkdir "$NOFLOCK"
+slow_counter_cat "$NOFLOCK"
 path_without flock "$NOFLOCK"
+# Every claim holds the lock for half a second here, so 8 tasks, not 24: about
+# 6 s, well inside run_workers' 20 s.
+TOTAL=8
 W2=$(make_work noflock)
 K2=$(run_workers "$W2" "$STUB:$NOFLOCK")
 check_claims "$W2" "$K2" "without flock"
+# A worker that stopped reading the counter with cat would bypass the slow
+# read, and the first mutation below would again pass by chance.
+reads=$(wc -l < "$W2/counter-reads" 2>/dev/null | tr -d ' ')
+if [[ "${reads:-0}" -ge "$TOTAL" ]]; then
+  pass "without flock: every claim read the counter through the slow cat ($reads reads)"
+else
+  fail "without flock: every claim read the counter through the slow cat" \
+    "${reads:-0} reads for $TOTAL tasks: update slow_counter_cat to the way a worker reads the counter"
+fi
 
-# ─── Mutations: breaking the fallback turns this suite red ───────────
+# ─── Mutations: breaking the fallback, or the slow read, turns this red ─
 if [[ -z "$MUTANT" ]]; then
-section "mutations: breaking the fallback lock turns this suite red"
+section "mutations: breaking the fallback lock, or the slow read, turns this suite red"
 MUT_DIR="$SANDBOX/mutants"; mkdir -p "$MUT_DIR"
 NMUT=0
 # mutation red|green NAME OLD NEW: run this file against a copy of the
@@ -190,6 +236,11 @@ if command -v python3 >/dev/null 2>&1; then
                 trap '"'"'rmdir "${COUNTER_FILE}.lockdir" 2>/dev/null'"'"' EXIT'
   mutation red "releasing the fallback lock" \
     "trap 'rm -f \"\${COUNTER_FILE}.held\"' EXIT" ':'
+  # Not a broken lock: a counter read that slow_counter_cat cannot slow, which
+  # would leave the first mutation passing by chance again.
+  mutation red "reading the counter with cat (what slow_counter_cat slows)" \
+    'current=$(cat "$COUNTER_FILE")' \
+    'read -r current < "$COUNTER_FILE"'
   mutation green "no-op control (a comment reworded)" \
     '# No flock (macOS): spin on an O_EXCL create.' \
     '# No flock (as on macOS): spin on an O_EXCL create.'
