@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import shutil
@@ -286,8 +285,18 @@ def test_fast_run_dispatcher_runs_from_the_plugin_without_a_clade_install(tmp_pa
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                     "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    # validate refuses a plan that no installed runtime can run, and a hosted runner has
+    # no claude, codex or kimi. So validate gets a PATH of its own, holding git and a
+    # stand-in claude and nothing else: this host's PATH, which has the real ones, kept
+    # the test green here while it failed on the runner.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(shutil.which("git"))
+    stand_in = bin_dir / "claude"
+    stand_in.write_text("#!/bin/sh\nexit 0\n")
+    stand_in.chmod(0o755)
     # No bytecode: a __pycache__ left in the plugin tree fails its --check.
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "LANG": "C.UTF-8",
+    env = {"PATH": str(bin_dir), "HOME": str(home), "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1"}
     result = subprocess.run(
         [sys.executable, str(scripts / "fast-run.py"), "validate", "--repo", str(repo), str(tmp_path / "plan.json")],
@@ -295,6 +304,8 @@ def test_fast_run_dispatcher_runs_from_the_plugin_without_a_clade_install(tmp_pa
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "valid for tasks.py's compiler" in result.stdout
+    assert re.search(r"runtimes: claude x[1-9]\d* \(", result.stdout), (
+        "validate should find the stand-in claude and no other runtime:\n" + result.stdout)
     assert re.search(r"level 0: [2-9]\d* at once", result.stdout), (
         "the skill's example should show tasks running at once:\n" + result.stdout)
 
