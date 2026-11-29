@@ -132,7 +132,10 @@ The JSON also names the tree it judged: `head` (the commit checked out when the
 run started, null outside a git checkout), `dirty` (tracked or untracked
 changes at that moment, so the run did not test `head` alone), `exit` and
 `ended`. That makes the output a gate record for one commit: land-pr.py merges
-a PR whose head it names with a pass verdict and no dirt.
+a PR whose head it names with a pass verdict and no dirt. A --job run is not
+that record: `left_out` names each job a plain run would run, or report
+unproven, that it did not, and land-pr.py refuses such a record unless
+--allow-narrowed finds main fresh green (mainline-ci.py status).
 
 Stdlib only — the syntax-check job installs no dependencies.
 """
@@ -1226,8 +1229,13 @@ def main() -> int:
     # classes are tested first and the unproven one was never reached.
     plan = collect_jobs(repo, include_conditional=args.all or bool(args.job), head_tags=tags)
 
+    left_out: list[str] = []
     if args.job:
         wanted = {w.lower() for w in args.job}
+        # The jobs a plain run would run, or report unproven, that this filter
+        # drops. Their absence made a run of 1 job of 10 read as the whole gate.
+        left_out = [j.display for j, r in collect_jobs(repo, include_conditional=args.all, head_tags=tags)
+                    if (r is None or r.unproven) and j.id.lower() not in wanted and j.name.lower() not in wanted]
         plan = [
             (j, r) for j, r in plan
             if j.id.lower() in wanted or j.name.lower() in wanted
@@ -1327,6 +1335,8 @@ def main() -> int:
                 # than it: a gate record for land-pr.py (see the docstring).
                 "head": head,
                 "dirty": dirty,
+                # Jobs a plain run covers that --job left out: not a gate.
+                "left_out": left_out,
                 "exit": exit_code,
                 "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 # /green's report contract asks how long the whole thing took.
@@ -1433,6 +1443,9 @@ def main() -> int:
         summary += f", {len(flaky)} step(s) flaky"
     prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: "}.get(verdict, "")
     print(f"ci-local: {prefix}{summary}")
+    if left_out:
+        print(f"  left out by --job: {len(left_out)} job(s) a plain run covers ({', '.join(left_out)}). Not the "
+              "gate: land-pr.py refuses this record unless --allow-narrowed finds main fresh green")
     if flaky:
         print("  flaky: " + ", ".join(f"{r.job.display} › {s.name} (first exit {s.first_exit})"
                                       for r, s in flaky))

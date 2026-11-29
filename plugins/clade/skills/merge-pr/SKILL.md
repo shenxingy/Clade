@@ -79,7 +79,10 @@ checks the same condition, runs the repository's own merge-check script (when
 it has one; `land-pr.py --help` names its path) on the merge result, merges
 with `--match-head-commit` and confirms `mergedAt`. That script holds the
 whole-tree checks two PRs green alone can fail together (a line cap, a byte
-ceiling, a generated count); keep it to seconds.
+ceiling, a generated count); keep it to seconds. A `ci-local.py --job` record
+is not a gate record: its `left_out` names the jobs it skipped, and land-pr.py
+refuses it unless `--allow-narrowed` finds main fresh green
+(`mainline-ci.py status`).
 
 ## 3. Lock READY and choose history semantics
 

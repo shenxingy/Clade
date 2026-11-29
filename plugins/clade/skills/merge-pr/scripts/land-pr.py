@@ -42,6 +42,13 @@ Checks, in order, each with its own exit code:
     20  git or gh failed               21  the merge method is not allowed
     22  the merge result fails `.claude/merge-check.sh`
 
+A record from `ci-local.py --job` is not the gate. Its `left_out` names the jobs
+a plain run would have run or reported unproven. Until 2026-11-28 no record
+named them: a run of 1 of Clade's 10 jobs, 7.7 s, certified a head. Such a record is exit 16, unless
+--allow-narrowed is passed and `mainline-ci.py status` finds main green within
+its window, the one condition under which configs/CLAUDE.md allows a narrowed
+presubmit.
+
 Before merging it runs the repository's own `.claude/merge-check.sh`, when the
 merge result carries one, in a throwaway worktree of that result (both parents,
 the tree merge-tree wrote). It is for properties of the WHOLE tree that two
@@ -137,6 +144,8 @@ class Record:
     green: bool
     certified: bool
     why: str
+    # The jobs a plain ci-local run would run that this --job run left out.
+    left_out: tuple[str, ...] = ()
 
 
 def read_record(data: dict, allow_partial: bool) -> Record:
@@ -146,11 +155,14 @@ def read_record(data: dict, allow_partial: bool) -> Record:
         return Record(head, True, False, "the run started on a dirty tree, so it did not test the head alone")
     if "verdict" in data:  # ci-local.py --json
         v = data.get("verdict")
+        raw = data.get("left_out")
+        # Anything but a list still names something left out: fail closed.
+        left = tuple(str(n) for n in raw) if isinstance(raw, list) else ((str(raw),) if raw else ())
         if v == "pass":
-            return Record(head, True, True, "ci-local verdict pass")
+            return Record(head, True, True, "ci-local verdict pass", left)
         if v == "partial" and allow_partial:
             lanes = ", ".join(f"{u.get('job')} > {u.get('step') or '(job)'}" for u in data.get("unproven") or [])
-            return Record(head, True, True, f"ci-local verdict partial, accepted by --allow-partial: {lanes}")
+            return Record(head, True, True, f"ci-local verdict partial, accepted by --allow-partial: {lanes}", left)
         if v == "partial":
             return Record(head, True, False, "ci-local verdict partial: unproven lanes; prove them, or "
                                              "pass --allow-partial if they are proven elsewhere")
@@ -203,6 +215,14 @@ def merges_cleanly(repo: Path, remote: str, default: str, head: str) -> str:
     if out.returncode != 0:
         raise Refusal(EXIT_TOOL, f"git merge-tree failed (git >= 2.38 needed): {out.stderr.strip()[-300:]}")
     return out.stdout.split("\n", 1)[0].strip()
+
+
+def main_is_fresh(repo: Path) -> tuple[bool, str]:
+    """Was main green within mainline-ci.py's window? The condition a narrowed gate needs."""
+    script = Path(__file__).resolve().with_name("mainline-ci.py")
+    out = run([sys.executable, str(script), "status", "--repo", str(repo)], repo, timeout=60)
+    said = (out.stdout.strip() or out.stderr.strip())[-300:] or f"exit {out.returncode}"
+    return out.returncode == 0, said
 
 
 def merge_check(repo: Path, base_ref: str, head: str, tree: str, timeout: float) -> str:
@@ -294,6 +314,18 @@ def land(args: argparse.Namespace) -> str:
         raise Refusal(EXIT_RED, f"the gate of {head[:12]} is red ({record.why})")
     if not record.certified:
         raise Refusal(EXIT_UNCERTIFIED, f"the record does not certify {head[:12]}: {record.why}")
+    if record.left_out:
+        left = len(record.left_out)
+        names = ", ".join(record.left_out[:5]) + (f" and {left - 5} more" if left > 5 else "")
+        if not args.allow_narrowed:
+            raise Refusal(EXIT_UNCERTIFIED, f"the record ran only the jobs `ci-local.py --job` named, and left out "
+                                            f"{left} job(s) a plain run covers ({names}). Gate {head[:12]} with "
+                                            "every job, or pass --allow-narrowed while main is fresh green")
+        fresh, said = main_is_fresh(repo)
+        if not fresh:
+            raise Refusal(EXIT_UNCERTIFIED, f"--allow-narrowed needs main green within its window, and "
+                                            f"mainline-ci.py status says: {said}")
+        record.why += f", narrowed ({left} job(s) left out; {said})"
 
     fetch(repo, args.remote, default, pr)
     tree = merges_cleanly(repo, args.remote, default, head)
@@ -345,6 +377,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="auto: merge commits when allowed, else squash, else the only allowed method")
     ap.add_argument("--allow-partial", action="store_true",
                     help="accept a ci-local PARTIAL verdict; its unproven lanes must be proven elsewhere")
+    ap.add_argument("--allow-narrowed", action="store_true",
+                    help="accept a ci-local --job record that left jobs out, while mainline-ci.py status "
+                         "finds main green within its window")
     ap.add_argument("--dry-run", action="store_true", help="run every check, merge nothing")
     ap.add_argument("--merge-check-timeout", type=float, default=600.0,
                     help=f"seconds {MERGE_CHECK} may take on the merge result (default 600)")
