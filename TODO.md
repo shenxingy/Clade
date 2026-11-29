@@ -4828,3 +4828,14 @@ jobs at once (#314), measured 2026-11-28.
   last saved 137 mutant-seconds, but the two `--timeout` mutants got 61 s
   slower each, because the case that catches them then came after the nvm
   section's 30 s sleeps.
+- [ ] 🔵 **`tests/test-ask-while-live.sh`'s time budget fails on a Mac.**
+  "a 107 MB transcript takes < 2 s" took 2.92 to 2.94 s on macOS 26 (arm64),
+  bash 3.2.57, in two runs each of `main` (`baa9787`) and #316's branch. It
+  passes on Linux. Found while checking #316 there. Decide whether the budget
+  should depend on the platform, or whether the reader is slower there than it
+  should be.
+- [ ] 🔵 **On a Mac, `tests/test-context-policy-install.sh` does not check its
+  concurrent-write guard.** Its "re-applying after a concurrent write"
+  mutation stays green on macOS 26 (arm64), on `main` and on #316's branch, so
+  that guard is claimed and not checked there. On Linux the mutation turns the
+  suite red. Find why the race case does not need the guard on that host.
