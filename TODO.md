@@ -4906,6 +4906,25 @@ Left out of it on purpose:
   was found. A failed run deletes its scratch directory, so if either comes back,
   rerun it with `--only <scenario> --keep` and read the run's state and logs
   before changing anything.
+- [ ] 🟡 **Two shell suites failed once under load, and neither failed case is
+  known.** In both, the gate record kept the last 40 lines of the failed
+  attempt, and the failing line was above them. ci-local's record now ends with
+  the lines above its tail that look like a failure (2026-11-29), so the next
+  gate that catches either names the case. Read that case before changing a
+  wait: a longer poll also lengthens every case that asserts nothing was pushed.
+  - `tests/test-hooks.sh`, 2026-11-29: 1 FAILED / 176 passed / 177 total on both
+    attempts, in a gate at a load of 91 on a 32-core host, so the gate read
+    `fail`. The same head passed at a load of 11 to 20, and the suite passed 3
+    of 3 runs capped at 20% of a CPU. Suspects, none confirmed: the memory-sync
+    cases, which wait at most 2 s (10 × 0.2 s) for a backgrounded push, and "a
+    hanging content probe is killed by the in-script bound", which allows 8 s
+    around a `timeout 5`.
+  - `tests/test-kimi-hooks.sh`, 2026-11-29: 1 FAILED / 159 passed / 160 total in
+    the post-merge gate on main (all 10 jobs at once), then passed on the rerun,
+    so the gate read FLAKY. It did not come back in 9 runs of the same tree (1
+    alone, 8 at once) or in 2 runs capped at 20% of a CPU. Its one asynchronous
+    step is memory-sync's background push, which two cases wait up to 5 s for;
+    nothing shows that it was the one.
 - [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
   rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
   `kimi-usage`, the Claude Code statusline data) before a launch would move work

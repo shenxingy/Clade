@@ -90,7 +90,10 @@ itself: commits on top of the base, nothing modified or untracked, and every
 changed path inside `owns`. Then it runs `verify`, and the gate, and `land-pr.py`.
 Each of those can send the task back, and each failure becomes the next
 attempt's brief, quoting what failed: the out-of-scope paths, the verify output,
-the gate's failing step, the merge conflict.
+the gate's failing step, the merge conflict. A failing step is quoted as its
+record keeps it: the end of its output, then any lines above that look like a
+failure, so a suite's failed case reaches the worker when it is far above the
+summary.
 
 A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
 (lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then

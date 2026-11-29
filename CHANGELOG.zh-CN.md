@@ -144,6 +144,8 @@ semantic versioning。
 
 ### 修复
 
+- `ci-local.py` 为失败步骤写的记录，现在会在末尾附上 40 行尾巴之上看起来像失败的行。这样即使某个套件的失败用例远在汇总行之上，也不会丢失。2026-11-29 的一次 gate 记下了 `tests/test-hooks.sh` 的 `1 FAILED / 176 passed`，而唯一那行 ✗ 在保留的 40 行之外；fast-run 交给 worker 的也只有这段尾巴的末尾，所以无论读记录的人还是 worker，都看不出是哪个用例失败了。以 shell 套件（✗）、Jest（✕）或 node 测试运行器（✖）标在失败用例前的符号开头，或以 FAIL、FAILED、`not ok`、`--- FAIL` 开头，或含有 `AssertionError` 或 traceback 的行算作失败行；✗ 下面那行 `→` 详情一并带上。颜色代码会去掉，每行截到 160 个字符，最多显示 10 行，其余只计数，这样能放进 fast-run 引用的 30 行、2,500 个字符之内。新增用例在 `tests/lib/ci-local-failure-lines.sh` 里，对旧代码会失败；它们的 13 个变异（每个守卫一个、每种模式一个）都会让 `tests/test-ci-local.sh` 变红。`orchestrator/tests/test_ci_local_tail_properties.py` 里有一个 Hypothesis 性质测试，用逐行标好的生成输出检查不该发生的事：保留的行绝不改动，附加块只列出它们之上的失败行。它在旧代码里能找到反例，在新代码里找不到；文件里保留的 15 个变异各自都能让它找到反例。
+
 - 主机繁忙时，`fast-run.py --self-test` 的 `slots_cap_the_width` 不会再把一个正确的 dispatcher 判为失败。这个场景用两个槽位跑四个任务，每个假 worker 最多等 10 秒，直到有第二个 worker 同时在运行。它原来要求四个 worker 都等到同伴。可是后启动的 worker 只有在启动时还有别的 worker 在运行，才等得到同伴，而这取决于其他 worker 什么时候结束，与 dispatcher 无关。在 32 核主机负载 91 时的一次本地 gate 里，前两个 worker 在不同的 tick 结束，最后一个启动时只剩它自己，于是 self-test 先失败一次、重跑通过，gate 读作 FLAKY。现在只要求有两个 worker 互相等到。为了说明旧检查是错的，而不只是严格：在两个版本的副本里跑一个最后一个任务依赖前一个任务的计划，这样最后一个任务必然单独运行。旧检查 3 次里 3 次把正确的 dispatcher 判为失败，新检查 3 次里 3 次通过。对槽位上限的两项检查保持不变：dispatcher 自己的计数里最多 2 个 worker，同时存活的假 worker 最多 2 个。
 
 - 把旧的 mkdir 锁换回去后，`tests/test-tmux-dispatch.sh` 不会再碰巧通过。worker 只在读取并改写任务计数器时持有锁，前后只有几毫秒。所以这个会输掉竞态的 mkdir 放进两个 worker 时，只有两者恰好都在这几毫秒内读计数器，任务才会执行两遍：在 32 核主机负载约 100 时，这个变异 30 次运行中有 1 次让套件保持绿色，一次本地 gate 因此读作 FLAKY。现在在没有 `flock` 的用例里，读一次计数器要花半秒，比这个 mkdir 放进第二个 worker 的 0.2 秒窗口更长；该用例的任务数也从 24 个减到 8 个。在负载 97 到 132 下，这个变异 50 次运行中 50 次让套件变红，真实的锁 20 次运行中 20 次通过。整个套件多花约 20 秒。该用例还要求每次领取任务都经过这个慢速读取；新增的一个变异改用 `read` 内建命令读计数器，会让这条检查变红。
