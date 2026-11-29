@@ -1067,9 +1067,9 @@ ci_local_runner_mutations() {
   # nvm loaded where the step's text does not show it.
   mutation red "a step nvm refused the job's prefix running again (call site)" \
     'rc, elapsed, out, timed_out, refused = runner.attempt_in_prefix(
-            step.run, cwd, env, files, timeout, say if echo else None)' \
+            step.run, cwd, env, files, limit, say if echo else None)' \
     'rc, elapsed, out, timed_out, refused = (*runner.attempt(
-            step.run, cwd, {**env, **files.begin_step()}, timeout), "")'
+            step.run, cwd, {**env, **files.begin_step()}, limit), "")'
   mutation red "a step nvm refused the job's prefix running again (in the helper)" \
     'if timed_out or not nvm_refused(out, files.npm_prefix):' 'if True:'
   mutation red "the run again on fresh runner files, the discarded attempt's writes dropped" \

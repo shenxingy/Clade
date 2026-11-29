@@ -36,7 +36,7 @@ repositories that moved their CI to owned hardware (scamai, 2026-11-21):
    once raced there and one failed with npm `ENOTEMPTY`, and a gate replaced
    the user's own installed CLI. A step that uses nvm is the exception (5).
 6. **The shell a step runs in.** `bash -eo pipefail -c`, with no stdin and a
-   timeout whose default scales with the host's load, all its output kept:
+   timeout whose default follows the host's load, all its output kept:
    the tail is what a report shows, and nvm's refusal of the prefix (5) can
    sit anywhere in it, which runs the step again without the prefix. Moved
    here from ci-local.py, at its line cap, on 2026-11-25 and 2026-11-26.
@@ -696,28 +696,51 @@ def isolate_npm_global(env: dict[str, str], prefix: Path, workflow_keys: list[st
 
 # ─── 6. The shell a step runs in ─────────────────────────────────────────────
 def attempt(script: str, cwd: Path, env: dict[str, str],
-            timeout: int) -> tuple[int, float, str, bool]:
+            timeout: StepLimit) -> tuple[int, float, str, bool]:
     """Run one step once: (exit code, seconds, all its output, timed out). A
     timeout reports exit 124, like coreutils `timeout`; only the flag tells
-    it apart from a step that exits 124 itself."""
+    it apart from a step that exits 124 itself. A limit that follows the
+    load is rechecked every STEP_LIMIT_RECHECK seconds while the step runs;
+    a fixed one is a single wait, as in subprocess.run, whose handling of a
+    timeout and an interrupt this keeps."""
     t0 = time.time()
-    try:
-        proc = subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", script],
-            cwd=cwd, env=env, capture_output=True, text=True,
-            # A hosted runner gives a step no interactive stdin. Inheriting
-            # the terminal's instead means one `read` anywhere in a suite
-            # hangs the whole run with no output and no clue why — measured
-            # at 13 minutes and 9% CPU before this was added.
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # text=True is not applied to the partial output a timeout carries.
-        parts = [p.decode("utf-8", "replace") if isinstance(p, bytes) else (p or "")
-                 for p in (exc.stdout, exc.stderr)]
-        return 124, time.time() - t0, "".join(parts), True
-    return proc.returncode, time.time() - t0, (proc.stdout or "") + (proc.stderr or ""), False
+    with subprocess.Popen(
+        ["bash", "-eo", "pipefail", "-c", script],
+        cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        # A hosted runner gives a step no interactive stdin. Inheriting
+        # the terminal's instead means one `read` anywhere in a suite
+        # hangs the whole run with no output and no clue why — measured
+        # at 13 minutes and 9% CPU before this was added.
+        stdin=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            while True:
+                left = max(timeout.seconds - (time.time() - t0), 0.0)
+                try:
+                    out, err = proc.communicate(
+                        timeout=min(left, STEP_LIMIT_RECHECK) if timeout.follows_load else left)
+                    return proc.returncode, time.time() - t0, (out or "") + (err or ""), False
+                except subprocess.TimeoutExpired as exc:
+                    # communicate() keeps what it read: waiting again loses nothing.
+                    timeout.recheck()
+                    if time.time() - t0 < timeout.seconds:
+                        continue
+                    proc.kill()
+                    if os.name == "nt":
+                        partial: tuple[str | bytes | None, ...] = proc.communicate()
+                    else:
+                        # The exception carries the output so far. Reading the
+                        # pipes to their end would wait on any child of the
+                        # step that still holds them.
+                        proc.wait()
+                        partial = (exc.stdout, exc.stderr)
+                    # text=True is not applied to the partial output a timeout carries.
+                    parts = [p.decode("utf-8", "replace") if isinstance(p, bytes) else (p or "")
+                             for p in partial]
+                    return 124, time.time() - t0, "".join(parts), True
+        except BaseException:  # an interrupt included: never leave the step running
+            proc.kill()
+            raise
 
 
 def step_tail(note: str, output: str, lines: int) -> str:
@@ -726,7 +749,7 @@ def step_tail(note: str, output: str, lines: int) -> str:
 
 
 def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFiles,
-                      timeout: int, say=None) -> tuple[int, float, str, bool, str]:
+                      timeout: StepLimit, say=None) -> tuple[int, float, str, bool, str]:
     """Run one step on the job's runner files: (exit code, seconds, output,
     timed out, why), why being NVM_REFUSED's text when it ran again and ""
     otherwise. nvm, loaded where the step's text does not show it (a script,
@@ -754,11 +777,16 @@ def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFil
 # load ~80, this repository's pytest step took 1,914 s against 528 s on a quiet
 # one, so the 900 s that suits a quiet machine killed a step that was only
 # waiting for CPU, and a timed-out step is never rerun. The default therefore
-# scales with how oversubscribed the host is when the run starts: 900 s at or
-# below one runnable task per CPU, up to 4x (3,600 s) so a real hang still ends.
-# Sampled once, at the start; --timeout sets it outright.
+# scales with how oversubscribed the host is: 900 s at or below one runnable
+# task per CPU, up to 4x (3,600 s) so a real hang still ends. It is read when
+# the run starts and again every STEP_LIMIT_RECHECK seconds while a step runs,
+# and it only rises. Jobs run at once load the host after that first reading,
+# and so does another user's job that starts halfway through a step; a step
+# that a passing spike slowed keeps the limit the spike called for.
+# --timeout sets it outright, and it never moves.
 STEP_TIMEOUT_BASE = 900
 STEP_TIMEOUT_MAX_FACTOR = 4.0
+STEP_LIMIT_RECHECK = 30
 
 
 def default_step_timeout(load1: float | None, cpus: int | None) -> tuple[int, str]:
@@ -778,6 +806,20 @@ def host_load() -> tuple[float | None, int | None]:
     except (AttributeError, OSError):
         load1 = None
     return load1, os.cpu_count()
+
+
+class StepLimit:
+    """One step's time limit, in seconds. --timeout's never moves. The
+    default's follows the load: recheck() raises it to what the host's load
+    now calls for, and never lowers it."""
+
+    def __init__(self, seconds: int, follows_load: bool = False) -> None:
+        self.seconds = seconds
+        self.follows_load = follows_load
+
+    def recheck(self) -> None:
+        if self.follows_load:
+            self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])
 
 
 # ─── Emulating actions/setup-python ──────────────────────────────────────────

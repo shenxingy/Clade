@@ -939,10 +939,12 @@ class JobResult:
 
 def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             rerun: bool = True, home: Path | None = None, venv: Path | None = None,
-            say=runner.say_now, stop=None) -> JobResult:
+            say=runner.say_now, stop=None, follow_load: bool = False) -> JobResult:
     """One job in `repo`, its checkout: `home` is its --clean-home HOME, `venv`
     its python env, `say` where its lines go, and `stop`, once set by an
-    interrupt, fails it before its next step and keeps a failed step from a rerun."""
+    interrupt, fails it before its next step and keeps a failed step from a rerun.
+    Each step starts with `timeout` seconds; `follow_load` lets the host's load
+    raise that while the step runs (the default limit, not --timeout)."""
     result = JobResult(job=job, status="pass")
     started = time.time()
     if echo:
@@ -1016,8 +1018,9 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
 
         if echo:
             say(f"    · {step.display} … ", end="")
+        limit = runner.StepLimit(timeout, follow_load)
         rc, elapsed, out, timed_out, refused = runner.attempt_in_prefix(
-            step.run, cwd, env, files, timeout, say if echo else None)
+            step.run, cwd, env, files, limit, say if echo else None)
         why = refused or why
         note = f'ci-local: step "{step.display}" {why}' if why else ""
         tail = runner.step_tail(note, out, tail_lines)
@@ -1034,7 +1037,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
                 say(f"FAILED ({elapsed:.0f}s, exit {rc}), rerunning once … ", end="")
             first_exit, first_tail = rc, tail
             rc, again, out, timed_out = runner.attempt(step.run, cwd, {**env, **files.begin_step()},
-                                                       timeout)
+                                                       limit)
             tail = runner.step_tail(note, out, tail_lines)
             elapsed += again
         # A $GITHUB_ENV the runner cannot read fails the step that wrote it.
@@ -1048,8 +1051,10 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             result.steps.append(
                 StepResult(
                     step.display, "fail", elapsed, 124,
-                    reason="; ".join(filter(None, [f"exceeded the {timeout}s step timeout "
-                                                   "(--timeout N raises it)",
+                    reason="; ".join(filter(None, [f"exceeded the {limit.seconds}s step timeout"
+                                                   + (f", raised from {timeout}s with the host's load"
+                                                      if limit.seconds > timeout else "")
+                                                   + " (--timeout N raises it)",
                                                    plan.reason])),
                     command=step.run, output_tail=tail, first_exit=first_exit, npm_note=why,
                 )
@@ -1199,8 +1204,9 @@ def main() -> int:
     ap.add_argument("--tail", type=int, default=40, help="Failure output lines (default 40).")
     ap.add_argument("--timeout", type=int, default=None,
                     help="Per-step timeout in seconds. Default: 900, scaled by the "
-                         "host's load per CPU at start (up to 3600), and printed. A "
-                         "hung step is a failure, and is not rerun.")
+                         "host's load per CPU (up to 3600): read at start and printed, "
+                         "then rising with the load while a step runs. A hung step "
+                         "is a failure, and is not rerun.")
     args = ap.parse_args()
     global _ALLOW_HOST_MUTATION
     _ALLOW_HOST_MUTATION = args.allow_host_mutation   # before any step is planned
@@ -1259,6 +1265,7 @@ def main() -> int:
         step_timeout, timeout_why = args.timeout, "--timeout"
     else:
         step_timeout, timeout_why = runner.default_step_timeout(*runner.host_load())
+        timeout_why += ", rising with the load while a step runs"
     runnable = [job for job, skip in plan if skip is None]
     spaces = runner.Workspaces(repo, len(runnable),
                                args.jobs or runner.default_jobs(len(runnable), os.cpu_count()))
@@ -1274,7 +1281,7 @@ def main() -> int:
         done = iter(runner.run_each(runnable, spaces, not args.json, lambda i, job, say: run_job(
             job, spaces.checkout(i), args.tail, echo=not args.json, timeout=step_timeout,
             home=spaces.home(i) if args.clean_home else None, venv=spaces.venv(i), say=say,
-            stop=spaces.stop, rerun=not args.no_rerun)))
+            stop=spaces.stop, rerun=not args.no_rerun, follow_load=args.timeout is None)))
     finally:
         spaces.close()
     wall = time.time() - started

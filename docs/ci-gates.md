@@ -111,9 +111,11 @@ not failed, the summary reads `FLAKY` (or `PARTIAL`, which outranks it) and
 names each one as `Job › Step (first exit N)`, and the JSON lists it under
 `flaky`. A step that hit the step timeout is not rerun, and `--no-rerun` makes
 the first failure final. The step timeout is 900 s scaled by the host's load per
-CPU at the start (1x-4x, so 3,600 s at most); the run prints it, and
-`--timeout N` sets it: a fixed 900 s killed this repository's pytest step, which
-took 1,914 s at load ~80 on 32 cores. A run that is PARTIAL, FLAKY or NOTHING RAN
+CPU (1x-4x, so 3,600 s at most). The run prints it at the start, then rechecks it
+every 30 s while a step runs, raising it with the load and never lowering it:
+jobs run at once load the host after the start. `--timeout N` sets it, and then
+it never moves. A fixed 900 s killed this repository's pytest step at load ~80
+on 32 cores, where it took 1,914 s. A run that is PARTIAL, FLAKY or NOTHING RAN
 exits 2 (a failure is 1); `--no-strict` exits 0 there, as every run did through
 the report-only week of 2026-11-06 to 11-13. This repository has no unproven
 lane. Its one was `Syntax Check › Sibling facts (report only)`, which picked its

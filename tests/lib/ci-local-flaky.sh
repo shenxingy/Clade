@@ -16,7 +16,8 @@
 #     and the first attempt's exit code;
 #   - a step that hit the step timeout is not rerun, and its failure names
 #     --timeout; the default timeout is 900 s scaled by load per CPU (1x-4x),
-#     printed at the start, with --timeout overriding it;
+#     printed at the start, then rechecked while a step runs, rising with the
+#     load and never falling, and named when it was raised; --timeout fixes it;
 #   - --no-rerun makes the flake a plain failure; FLAKY exits 2 (--no-strict: 0);
 #   - verdict order fail > none > partial > flaky > pass, with the flaky steps
 #     still listed when the run reads PARTIAL or fails.
@@ -193,6 +194,87 @@ if d.get("step_timeout") != 77:
 ')
 assert_eq "$CHECK" "ok" "JSON: --timeout overrides the default"
 
+# The load cases sleep about 7 s. A mutant runs the suite only up to its
+# first failure, so test-ci-local.sh calls this last, right before the
+# mutations: then only the mutants that fail here pay for these cases.
+ci_local_flaky_load_cases() {
+section "the default limit follows the load while a step runs: it rises, never falls"
+# Through main(), in process: a marker file the step writes stands for the
+# host's load (4 per CPU while it exists, 1 otherwise), with a 1 s base and a
+# 0.2 s recheck, so the load rises and falls at known points of the step.
+SPIKE="$SANDBOX/spike"; mkdir -p "$SPIKE/.github/workflows"
+cat > "$SPIKE/.github/workflows/spike.yml" <<'YAML'
+name: Spike
+on: [push]
+jobs:
+  passes:
+    name: Spike Passes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Slowed by a passing spike
+        run: |
+          touch .load-high; echo spiked; sleep 0.6; rm -f .load-high
+          sleep 1.4; echo finished
+  held:
+    name: Load Held
+    runs-on: ubuntu-latest
+    steps:
+      - name: Never returns under a held load
+        run: |
+          touch .load-high; echo held
+          exec sleep 9
+YAML
+spike_json() {  # spike_json ARGS... — the JSON record of main() on $SPIKE
+  rm -f "$SPIKE/.load-high"
+  python3 - "$RUNNER" "$SPIKE" "$@" <<'PY'
+import contextlib, importlib.util, io, sys
+from pathlib import Path
+runner_path, repo, *args = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("ci_local_under_test", runner_path)
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod  # dataclasses resolve their module through sys.modules
+spec.loader.exec_module(mod)
+high = Path(repo) / ".load-high"
+mod.runner.STEP_TIMEOUT_BASE, mod.runner.STEP_LIMIT_RECHECK = 1, 0.2
+mod.runner.host_load = lambda: (4.0 if high.exists() else 1.0, 1)
+sys.argv = ["ci-local.py", "--repo", repo, "--json", "--no-rerun", *args]
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    try:
+        mod.main()
+    except SystemExit:
+        pass
+print(out.getvalue())
+PY
+}
+CHECK=$(check_json "$(spike_json --job "Spike Passes")" '
+if d.get("verdict") != "pass" or d.get("step_timeout") != 1:
+    problems.append("verdict=%r step_timeout=%r failed=%r" % (d.get("verdict"), d.get("step_timeout"), d.get("failed")))
+secs = [j["seconds"] for j in d.get("job_seconds", [])]
+if not secs or secs[0] < 1.5:
+    problems.append("job_seconds=%r: the step did not outlast its 1 s start" % secs)
+')
+assert_eq "$CHECK" "ok" "a step a passing spike slowed past its 1 s start finishes: the limit rose to 4 s, and did not fall back when the load did"
+CHECK=$(check_json "$(spike_json --job "Spike Passes" --timeout 1)" '
+f = (d.get("failed") or [{}])[0]
+if d.get("verdict") != "fail" or f.get("reason") != "exceeded the 1s step timeout (--timeout N raises it)":
+    problems.append("verdict=%r reason=%r" % (d.get("verdict"), f.get("reason")))
+')
+assert_eq "$CHECK" "ok" "--timeout 1 holds at 1 s under the same spike"
+CHECK=$(check_json "$(spike_json --job "Load Held")" '
+f = (d.get("failed") or [{}])[0]
+want = "exceeded the 4s step timeout, raised from 1s with the host\x27s load (--timeout N raises it)"
+if d.get("verdict") != "fail" or f.get("reason") != want:
+    problems.append("verdict=%r reason=%r" % (d.get("verdict"), f.get("reason")))
+if "held" not in (f.get("output_tail") or ""):
+    problems.append("output_tail=%r" % f.get("output_tail"))
+secs = [j["seconds"] for j in d.get("job_seconds", [])]
+if not secs or not 3.5 <= secs[0] <= 7:
+    problems.append("job_seconds=%r" % secs)
+')
+assert_eq "$CHECK" "ok" "a step under a held load still ends, at the raised 4 s, and its failure names both limits and keeps its output"
+}
+
 section "the verdict order: fail > partial > flaky, the flaky steps always listed"
 OUT="$(flaky_ci --job "Flaky Job" --job "Unproven Lane" --no-strict)"; RC=$?
 assert_eq "$RC" "0" "PARTIAL with a flaky step exits 0 under --no-strict"
@@ -236,7 +318,8 @@ ci_local_flaky_mutations() {
   mutation red "a flaky step not counting as a failure" \
     'failed = [r for r in ran if r.status == "fail"]' \
     'failed = [r for r in ran if r.status == "fail" or r.flaky_steps]'
-  mutation red "--no-rerun being honoured" 'rerun=not args.no_rerun))' 'rerun=True))'
+  mutation red "--no-rerun being honoured" \
+    'rerun=not args.no_rerun, follow_load' 'rerun=True, follow_load'
   mutation red "exiting 2 on FLAKY" \
     'exit_code = 1 if failed else (2 if verdict != "pass" and args.strict else 0)' \
     'exit_code = 1 if failed else (2 if verdict not in ("pass", "flaky") and args.strict else 0)'
@@ -264,7 +347,22 @@ ci_local_flaky_mutations() {
         return 1'
   mutation red "--timeout overriding the default" \
     'if args.timeout is not None:' 'if False:'
-  mutation red "the flag named in a timeout failure" '"(--timeout N raises it)",' '"",'
+  mutation red "the flag named in a timeout failure" \
+    '+ " (--timeout N raises it)",' '+ "",'
+  mutation red "the default limit following the load (the call site)" \
+    'follow_load=args.timeout is None)))' 'follow_load=False)))'
+  mutation red "--timeout keeping its limit fixed" \
+    'follow_load=args.timeout is None)))' 'follow_load=True)))'
+  mutation red "the limit rechecked while a step runs, not only when it is up" \
+    'timeout=min(left, STEP_LIMIT_RECHECK) if timeout.follows_load else left)' 'timeout=left)'
+  mutation red "the recheck itself" \
+    '                    timeout.recheck()
+' ''
+  mutation red "a raised limit never falling" \
+    'self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])' \
+    'self.seconds = default_step_timeout(*host_load())[0]'
+  mutation red "a raised limit named in its failure" \
+    'if limit.seconds > timeout else "")' 'if False else "")'
   mutation red "the line stating the step timeout" \
     '        print(f"step timeout {step_timeout} s' '        if False: print(f"step timeout {step_timeout} s'
   mutation red "step_timeout in the JSON" '"step_timeout": step_timeout,' ''
