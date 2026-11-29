@@ -17,6 +17,10 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/configs/scripts/ensure-dev-server.sh"
 
+# Every case runs the script under with_timeout, since macOS has no timeout(1).
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
+
 # ─── Test framework (mirrors tests/test-mailbox-drain.sh) ────────────
 TESTS_RUN=0
 TESTS_PASSED=0
@@ -66,31 +70,38 @@ case "$SANDBOX" in
   *) echo "FATAL: sandbox '$SANDBOX' not under /tmp — aborting"; exit 1 ;;
 esac
 _SPAWNED_PIDS=()
-_TOY_PORTS=()
 cleanup() {
   for p in "${_SPAWNED_PIDS[@]:-}"; do
     [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null
     [[ -n "$p" ]] && kill -9 -- "-$p" 2>/dev/null  # process group too
   done
-  # A broken lock lets several callers each start a server, and they share one
-  # pid file, so the state file can name a server that already exited while
-  # the one serving the port runs on. End every toy server by its port. A
+  # The pid in a state file is not always enough. A broken lock lets several
+  # callers each start a server, and they share one pid file, so the state file
+  # can name a server that already exited while the one serving the port runs
+  # on. And a server started without setsid leads no process group, so the
+  # group kill above misses its children. End every toy server by its port. A
   # fixed-string match: as a pattern, `PORT||` matches any process.
   local port pid
-  for port in "${_TOY_PORTS[@]:-}"; do
+  while read -r port; do
     [[ "$port" =~ ^[0-9]+$ ]] || continue
     for pid in $(ps -eo pid=,args= | grep -F "listen(process.env.PORT||$port)" | awk '{print $1}'); do
       kill -9 "$pid" 2>/dev/null
     done
-  done
+  done < <(cat "$SANDBOX/toy-ports" 2>/dev/null)
   rm -rf "$SANDBOX"
 }
 trap cleanup EXIT
 
+# shellcheck source=lib/lock-fixtures.sh
+. "$REPO_ROOT/tests/lib/lock-fixtures.sh"
+
 toy_project() {
   # $1 = subdir name, $2 = port
   local dir="$SANDBOX/$1"
-  _TOY_PORTS+=("$2")
+  # Callers take the dir from $(toy_project ...), a subshell, so an array this
+  # appended to never reached cleanup, and until 2026-11-28 the cleanup by port
+  # ended nothing. A file outlives the subshell.
+  echo "$2" >> "$SANDBOX/toy-ports"
   mkdir -p "$dir/.claude"
   cat > "$dir/package.json" <<EOF
 {"name":"toy","scripts":{"dev":"node -e \\"require('http').createServer((req,res)=>res.end('ok')).listen(process.env.PORT||$2)\\""}}
@@ -114,8 +125,8 @@ need_free() {
   fi
 }
 PORT1=$(free_port); PORT2=$(free_port); PORT3=$(free_port); PORT4=$(free_port); PORT5=$(free_port)
-PORT6=$(free_port)
-for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6"; do
+PORT6=$(free_port); PORT7=$(free_port); PORT8=$(free_port)
+for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8"; do
   [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_port returned '$_p'"; exit 1; }
   need_free "$_p"
 done
@@ -132,7 +143,7 @@ track_state_pid() {
 section "Cold start"
 
 P1=$(toy_project proj1 "$PORT1")
-OUT1=$(timeout 40 bash "$SCRIPT" "$PORT1" "$P1")
+OUT1=$(with_timeout 40 bash "$SCRIPT" "$PORT1" "$P1")
 RC1=$?
 track_state_pid "$P1"
 assert_eq "$RC1" "0" "cold start exits 0"
@@ -146,7 +157,7 @@ TESTS_RUN=$((TESTS_RUN + 1))
 section "Reuse"
 
 T0=$(date +%s%N)
-OUT2=$(timeout 10 bash "$SCRIPT" "$PORT1" "$P1")
+OUT2=$(with_timeout 10 bash "$SCRIPT" "$PORT1" "$P1")
 RC2=$?
 T1=$(date +%s%N)
 ELAPSED_MS=$(( (T1 - T0) / 1000000 ))
@@ -161,7 +172,7 @@ section "Concurrency"
 
 P2=$(toy_project proj2 "$PORT2")
 for _i in 1 2 3 4; do
-  timeout 40 bash "$SCRIPT" "$PORT2" "$P2" > "$SANDBOX/race-$_i.out" 2>&1 &
+  with_timeout 40 bash "$SCRIPT" "$PORT2" "$P2" > "$SANDBOX/race-$_i.out" 2>&1 &
 done
 wait
 STARTED_COUNT=$(grep -l "STATUS=started" "$SANDBOX"/race-*.out 2>/dev/null | wc -l | tr -d ' ')
@@ -170,7 +181,7 @@ TESTS_RUN=$((TESTS_RUN + 1))
   || fail "exactly one of 4 concurrent callers actually started the server" "STATUS=started appeared $STARTED_COUNT times"
 
 # Re-run once more now that the race has settled, to read a definitive status
-FINAL=$(timeout 10 bash "$SCRIPT" "$PORT2" "$P2")
+FINAL=$(with_timeout 10 bash "$SCRIPT" "$PORT2" "$P2")
 track_state_pid "$P2"
 assert_contains "$FINAL" "STATUS=reused" "post-race call finds a single reused server"
 NODE_COUNT=$(pgrep -f "PORT.*$PORT2|$PORT2.*listen" 2>/dev/null | wc -l | tr -d ' ')
@@ -188,14 +199,12 @@ TESTS_RUN=$((TESTS_RUN + 1))
 # a server. The same race as above, with flock hidden and that mkdir.
 section "Concurrency without flock"
 
-# shellcheck source=lib/lock-fixtures.sh
-. "$REPO_ROOT/tests/lib/lock-fixtures.sh"
 NOFLOCK="$SANDBOX/noflock-bin"
 racy_mkdir "$NOFLOCK"
 path_without flock "$NOFLOCK"
 P6=$(toy_project proj6 "$PORT6")
 for _i in 1 2 3 4; do
-  timeout 40 env PATH="$NOFLOCK" bash "$SCRIPT" "$PORT6" "$P6" > "$SANDBOX/race6-$_i.out" 2>&1 &
+  with_timeout 40 env PATH="$NOFLOCK" bash "$SCRIPT" "$PORT6" "$P6" > "$SANDBOX/race6-$_i.out" 2>&1 &
 done
 wait
 track_state_pid "$P6"
@@ -212,7 +221,7 @@ section "Unreachable (no dev script)"
 P3="$SANDBOX/proj3"
 mkdir -p "$P3/.claude"
 echo "no package.json here" > "$P3/README.md"
-OUT4=$(timeout 10 bash "$SCRIPT" "$PORT3" "$P3")
+OUT4=$(with_timeout 10 bash "$SCRIPT" "$PORT3" "$P3")
 RC4=$?
 assert_eq "$RC4" "1" "no dev server available exits 1"
 assert_contains "$OUT4" "STATUS=unreachable" "reports STATUS=unreachable"
@@ -226,7 +235,7 @@ cat > "$P4/CLAUDE.md" <<EOF
 ## Project Type
 Frontend: Next.js, port $PORT4
 EOF
-OUT5=$(timeout 10 bash "$SCRIPT" "" "$P4")
+OUT5=$(with_timeout 10 bash "$SCRIPT" "" "$P4")
 assert_contains "$OUT5" "PORT=$PORT4" "port parsed from CLAUDE.md's Frontend: line"
 assert_contains "$OUT5" "STATUS=unreachable" "no package.json here either — still unreachable, not a crash"
 
@@ -236,7 +245,7 @@ section "Untracked external server"
 P5=$(toy_project proj5 "$PORT5")
 # Start the toy server directly (bypassing the script) to simulate a server
 # the user started by hand outside this script's tracking.
-( cd "$P5" && setsid node -e "require('http').createServer((req,res)=>res.end('ok')).listen($PORT5)" \
+( cd "$P5" && node -e "require('http').createServer((req,res)=>res.end('ok')).listen($PORT5)" \
     > /dev/null 2>&1 & )
 _ext_wait=0
 while [ "$_ext_wait" -lt 30 ]; do
@@ -244,10 +253,38 @@ while [ "$_ext_wait" -lt 30 ]; do
   sleep 0.2
   _ext_wait=$((_ext_wait + 1))
 done
-OUT6=$(timeout 10 bash "$SCRIPT" "$PORT5" "$P5")
+OUT6=$(with_timeout 10 bash "$SCRIPT" "$PORT5" "$P5")
 _ext_pid=$(pgrep -f "listen\($PORT5\)" 2>/dev/null | head -1)
 [[ -n "$_ext_pid" ]] && _SPAWNED_PIDS+=("$_ext_pid")
 assert_contains "$OUT6" "STATUS=reused" "untracked-but-reachable server is reused, not restarted"
+
+# ─── 7. A host without setsid (macOS) ──────────────────────────────────
+# The script started the server with `exec setsid`, and macOS has no setsid:
+# no server ever started there. It now falls back to perl's setsid(2), and
+# with no perl either it starts the server in its caller's session.
+section "No setsid"
+
+NOSETSID="$SANDBOX/nosetsid-bin"
+path_without setsid "$NOSETSID"
+P7=$(toy_project proj7 "$PORT7")
+OUT7=$(with_timeout 40 env PATH="$NOSETSID" bash "$SCRIPT" "$PORT7" "$P7")
+RC7=$?
+track_state_pid "$P7"
+assert_eq "$RC7" "0" "without setsid: the cold start exits 0"
+assert_contains "$OUT7" "STATUS=started" "without setsid: the server is started"
+PID7=$(sed -n 's/.*STATUS=started PID=\([0-9][0-9]*\).*/\1/p' <<< "$OUT7")
+assert_eq "$(ps -o pgid= -p "${PID7:-0}" 2>/dev/null | tr -d ' ')" "${PID7:-none}" \
+  "without setsid: the server leads a process group of its own (perl's setsid)"
+
+NODETACH="$SANDBOX/nodetach-bin"
+path_without setsid "$NODETACH"
+rm -f "$NODETACH/perl"
+P8=$(toy_project proj8 "$PORT8")
+OUT8=$(with_timeout 40 env PATH="$NODETACH" bash "$SCRIPT" "$PORT8" "$P8")
+RC8=$?
+track_state_pid "$P8"
+assert_eq "$RC8" "0" "without setsid or perl: the cold start exits 0"
+assert_contains "$OUT8" "STATUS=started" "without setsid or perl: the server is still started"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""

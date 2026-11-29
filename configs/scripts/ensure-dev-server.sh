@@ -9,10 +9,10 @@
 # This script is the single source of truth: check .claude/dev-server.json
 # first (reuse if the recorded pid is actually still alive AND the port is
 # reachable); otherwise detect + start the project's dev server, wait for it
-# to become reachable, and persist the discovery record. flock-guarded (mkdir
-# fallback on platforms without flock, same pattern as run-tasks-parallel.sh's
-# update_progress) so concurrent callers serialize instead of racing a
-# double-start.
+# to become reachable, and persist the discovery record. flock-guarded (an
+# O_EXCL-create fallback on platforms without flock, same pattern as
+# run-tasks-parallel.sh's update_progress) so concurrent callers serialize
+# instead of racing a double-start.
 #
 # Usage:
 #   ensure-dev-server.sh [port] [project_dir]
@@ -101,8 +101,21 @@ _ensure_locked() {
   # 200>&- closes the inherited flock fd in the detached child — without it,
   # the long-lived dev server holds fd 200 open forever and the exclusive
   # lock on dev-server.lock never releases, wedging every future call.
+  # The server gets a session of its own, so it outlives this call and its
+  # terminal. setsid(1) comes with util-linux, and macOS has none: there the
+  # start failed, and every cold start read STATUS=unreachable after 30 s
+  # (measured on macOS 26). perl, which macOS ships, makes the same setsid(2)
+  # call. With neither, the server still starts, in this call's session.
+  local detach=()
+  if command -v setsid >/dev/null 2>&1; then
+    detach=(setsid)
+  elif command -v perl >/dev/null 2>&1; then
+    # shellcheck disable=SC2016  # @ARGV and $! are perl's
+    detach=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!\n"')
+  fi
   ( cd "$PROJECT_DIR" \
-      && exec setsid bash -c "echo \$\$ > $(printf '%q' "$PID_TMP"); exec $START_CMD" \
+      && exec ${detach[@]+"${detach[@]}"} \
+           bash -c "echo \$\$ > $(printf '%q' "$PID_TMP"); exec $START_CMD" \
               > "$LOG_FILE" 2>&1 200>&- ) &
   disown %% 2>/dev/null || true
   _waited_pid=0

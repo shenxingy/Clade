@@ -4839,3 +4839,13 @@ jobs at once (#314), measured 2026-11-28.
   mutation stays green on macOS 26 (arm64), on `main` and on #316's branch, so
   that guard is claimed and not checked there. On Linux the mutation turns the
   suite red. Find why the race case does not need the guard on that host.
+- [ ] 🔵 **Ten more suites call a bare `timeout`, which a stock Mac lacks.**
+  macOS ships neither `timeout` nor Homebrew's `gtimeout`. Stock
+  `tests/test-worktree-env.sh` failed 16 of 41 cases on macOS 26 that way, and
+  passed 41 of 41 with a stand-in. The same suites without a `timeout`:
+  `test-ask-while-live`, `test-ci-local`, `test-ci-local-parallel`,
+  `test-hooks`, `test-loop`, `test-loop-args`, `test-pre-tool-guardian`,
+  `test-rule-injector`, `test-seo-geo` and `test-worktree-env`. Not measured on a
+  Mac except `test-worktree-env`. Fix: source `tests/lib/with-timeout.sh`, as
+  `test-ensure-dev-server.sh` does. A suite that reads timeout's exit 124 needs
+  care, because the perl fallback's killed command exits 142.
