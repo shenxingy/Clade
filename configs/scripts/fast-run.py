@@ -187,7 +187,8 @@ def other_runs_overlap(common: Path, run_id: str, plan: plans.Plan) -> list[str]
 
 def ledger_overlap(snapshot: dict[str, Any], plan: plans.Plan, own_ids: set[str]) -> tuple[list[str], list[str]]:
     """(refusals, warnings): other tasks in /tasks whose files overlap this plan's."""
-    refusals, warnings = [], []
+    refusals: list[str] = []
+    warnings: list[str] = []
     for task in snapshot.get("tasks", []):
         if task.get("task_id") in own_ids or task.get("state") == "accepted":
             continue
@@ -229,6 +230,7 @@ def prepare_run(plan_path: Path, repo: Path, *, slots: dict[str, int] | None = N
         ledger_plan = run_dir / "ledger-plan.json"
         ledger_plan.write_text(json.dumps(plan.ledger_plan(), indent=1))
         commands = plan.settings.get("commands") or {}
+        ledger: ledgers.LocalLedger | ledgers.TasksLedger
         if ledger_kind == "local":
             ledger = ledgers.LocalLedger(run_dir / "ledger.json", project=plan.plan_id)
             warnings.append("this repository is not bound to /tasks, so the run keeps its own ledger; "

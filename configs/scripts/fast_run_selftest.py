@@ -34,7 +34,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 HERE = Path(__file__).absolute().parent
 if str(HERE) not in sys.path:
@@ -73,7 +73,7 @@ def check(condition: Any, message: str) -> None:
         raise Failure(message)
 
 
-def refused(call: Callable[[], Any], *needles: str, kind: type = Exception) -> str:
+def refused(call: Callable[[], Any], *needles: str, kind: type[BaseException] = Exception) -> str:
     """Run `call`, require it to raise `kind` whose text holds every needle; return the text."""
     try:
         call()
@@ -85,7 +85,7 @@ def refused(call: Callable[[], Any], *needles: str, kind: type = Exception) -> s
     raise Failure(f"expected a refusal naming {needles}; it was accepted")
 
 
-def sh(argv: list[str], cwd: Path | None = None, check_rc: bool = True) -> subprocess.CompletedProcess:
+def sh(argv: Sequence[str | Path], cwd: Path | None = None, check_rc: bool = True) -> subprocess.CompletedProcess:
     out = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True, timeout=120)
     if check_rc and out.returncode:
         raise Failure(f"{' '.join(map(str, argv))} failed: {out.stderr.strip()[-400:]}")
@@ -94,6 +94,8 @@ def sh(argv: list[str], cwd: Path | None = None, check_rc: bool = True) -> subpr
 
 def load_cli() -> Any:
     spec = importlib.util.spec_from_file_location("fast_run_cli", HERE / "fast-run.py")
+    if spec is None or spec.loader is None:
+        raise Failure(f"cannot import {HERE / 'fast-run.py'}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -159,7 +161,7 @@ class World:
 
     def settings(self, **over: Any) -> dict[str, Any]:
         fake = [sys.executable, "-S", str(FAKES)]
-        base = {"poll_seconds": 0.05, "stall_seconds": 30, "backoff_seconds": 0.01, "backoff_cap_seconds": 0.05,
+        base: dict[str, Any] = {"poll_seconds": 0.05, "stall_seconds": 30, "backoff_seconds": 0.01, "backoff_cap_seconds": 0.05,
                 "rate_limit_cooldown_seconds": 60, "memory_floor_gib": 0, "max_attempts": 4,
                 "worktree_root": str(self.dir / "wt"), "slots": {"claude": 2, "codex": 2, "kimi": 1},
                 "commands": {r: [*fake, "agent", "--runtime", r] for r in plans.RUNTIMES}}
@@ -245,7 +247,8 @@ def ledger_task(run_dir: Path, engine: engines.Engine, key: str) -> dict[str, An
 
 def compile_plan() -> Callable[..., Any]:
     helper = ledgers.locate_helper()
-    check(helper is not None, "tasks.py (the /tasks helper) was not found next to this script")
+    if helper is None:
+        raise Failure("tasks.py (the /tasks helper) was not found next to this script")
     return ledgers.load_tasks_module(helper).compile_plan
 
 
@@ -403,7 +406,7 @@ def red_and_flaky_gates_go_back(root: Path) -> None:
 def merge_conflict_goes_back(root: Path) -> None:
     w = World(root, "conflict")
     w.script({"agent": {"a": ["ok", "merge-main"]}})
-    moved = []
+    moved: list[Any] = []
 
     def move_main(engine: engines.Engine) -> None:
         if not moved and engine.state["tasks"]["a"]["phase"] in ("gate_wait", "gating"):
@@ -519,6 +522,7 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
                                "import fcntl, sys; f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
                                "print('held', flush=True); sys.stdin.read()", str(third / "daemon.lock")],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout is not None and holder.stdin is not None  # both are PIPE above
     try:
         check(holder.stdout.readline().strip() == "held", "the lock-holder fixture did not take the lock")
         check(CLI.daemon_alive(third), "a held daemon lock reads as no daemon")
@@ -713,7 +717,7 @@ def ledger_guards(root: Path) -> None:
     ledger = ledgers.LocalLedger(root / "guards.json", project="guards")
     d = ledger.session("fast-run")["session_id"]
     w1, w2 = ledger.session("claude", d)["session_id"], ledger.session("codex", d)["session_id"]
-    plan = {"plan_id": "g1", "tasks": [raw_task("a"), raw_task("b", depends_on=["a"])]}
+    plan: dict[str, Any] = {"plan_id": "g1", "tasks": [raw_task("a"), raw_task("b", depends_on=["a"])]}
     for t in plan["tasks"]:
         t.pop("verify")
     plan_file = root / "guards-plan.json"

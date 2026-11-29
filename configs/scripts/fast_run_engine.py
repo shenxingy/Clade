@@ -1036,7 +1036,7 @@ class Engine:
             # A merge may have landed before the kill: start_lands reads the PR state first.
             self.event(t["key"], "land-interrupted", detail=reason)
             return
-        meaning = LAND_EXIT.get(rc, f"exit {rc}") if state == "exited" else "it was killed"
+        meaning = LAND_EXIT.get(rc, f"exit {rc}") if state == "exited" and rc is not None else "it was killed"
         if rc in (17, 22):
             self.request_changes(t, f"land-pr: {meaning}")
             fix = (f"Merge {self.remote}/{self.base} into your branch (git fetch {self.remote} {self.base} && "

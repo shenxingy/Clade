@@ -322,7 +322,7 @@ def validate(raw: Any, *, compile_plan=None, settings_layers: tuple = ()) -> Pla
                       runtime=t.get("runtime", "any"), kind=t.get("kind", "implement"),
                       effort=t.get("effort"), timeout_minutes=t.get("timeout_minutes", 60))
              for t in tasks]
-    plan = Plan(plan_id=plan_id, goal=goal, tasks=specs, settings=settings, raw=copy.deepcopy(raw))
+    plan = Plan(plan_id=str(plan_id), goal=goal, tasks=specs, settings=settings, raw=copy.deepcopy(raw))
     if compile_plan is not None:
         try:
             compile_plan(plan.ledger_plan(), "fastrun")

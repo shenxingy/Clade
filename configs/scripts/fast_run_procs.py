@@ -168,8 +168,8 @@ def read_status(job: dict[str, Any]) -> int | None:
 def job_state(job: dict[str, Any], popens: dict[int, Any] | None = None) -> tuple[str, int | None]:
     """('running', None) | ('exited', rc) | ('killed', None)."""
     pid = job["pid"]
-    proc = (popens or {}).get(pid)
-    if proc is not None:
+    proc = popens.get(pid) if popens is not None else None
+    if popens is not None and proc is not None:
         if proc.poll() is None:
             return "running", None
         popens.pop(pid, None)
