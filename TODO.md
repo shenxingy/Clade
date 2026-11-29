@@ -4779,11 +4779,22 @@ Code best-practices page.
   worktree: one session start appended a 666-byte rule whose own "Home:" names
   the `CLAUDE.md` section that already holds it. The cheap half: count a rule
   that the scope's `promoted-archive.md` holds verbatim as redundant. The design
-  half is the owner's: in a shared team repository, auto-audit and the
-  correction flow both write tracked files (`CLAUDE.md`,
-  `.claude/corrections/rules.md`) in whatever checkout the session runs in, and
-  one shared checkout on the author's machine held eight uncommitted rule lines
-  that day.
+  half is the owner's. In a team repository, auto-audit and the correction
+  flow write tracked files (`CLAUDE.md`, `.claude/corrections/rules.md`) in
+  whichever checkout the session runs in. `correction-detector.sh` and
+  `learning-to-rule.sh` pick the project scope whenever the checkout has a
+  `CLAUDE.md` (a linked worktree's `.git` is a file, so that test alone
+  decides), and `session-context.sh` runs the project auto-audit wherever
+  `.claude/corrections/` exists. With many sessions this goes wrong three
+  ways. A shared checkout collects lines nobody commits: one on the author's
+  machine held eight that day. A worktree carries them into an unrelated PR,
+  and because `.last-audit` is untracked, every fresh worktree runs the
+  promote pass again. A rule written in one checkout is not seen by sessions
+  in another. Proposed (2026-11-28, awaiting the owner): write project-scope
+  rules to a per-user store outside the tree, keyed by the repository's
+  identity the way `sync-link-projects.sh` keys project memory, inject them
+  from there, and change tracked files only through `/audit` in a branch and
+  a PR.
 
 ## 2026-11-28 CI-speed follow-ups
 

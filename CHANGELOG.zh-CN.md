@@ -9,6 +9,7 @@ semantic versioning。
 
 ### 变更
 
+- NOW 模板写明多个会话如何共用这个文件：每个会话只改自己那条工作线的一行，在自己的分支里改；这里出现合并冲突，说明两个分支改了相邻的行，两边都保留。`docs/how-it-works.md` 给出了实测的合并行为。
 - `check-roadmap-authority.py` 对 `docs/NOW.md` 适用与其他状态文档相同的规则：开头写明角色，不放未勾的 `- [ ]`，所以它不会变成第二份待办清单。NOW 模板新增 "Needs a decision"（待决策）表，本仓库也有了自己的 `docs/NOW.md`。
 - 会话开始时，现在把"当前工作"和过期状态分开。
   - **当前工作。** 仓库可以放一个指针文件 `docs/NOW.md`（或根目录的 `NOW.md`；模板在 `configs/templates/NOW.md`），写正在进行的事。`session-context.sh` 把它注入在 backlog 那一行之前，并标上最后一次提交的日期；超过 14 天没改，会提示会话先跟用户确认。`pre-compact.sh` 在压缩快照里带上它，取代原来的前十条未完成 TODO。在很长的 TODO.md 里，那十条其实是最老的十条，而且在 `pipefail` 下列表末尾常常多出一行错误的 "(none found)"（在本仓库的 TODO.md 上 5 次里有 3 次）。
