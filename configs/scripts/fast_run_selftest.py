@@ -620,8 +620,14 @@ def slots_cap_the_width(root: Path) -> None:
     check(set(phases(e).values()) == {"merged"}, f"phases {phases(e)}")
     check(max(seen) == 2, f"{max(seen)} claude workers at once with 2 slots")
     calls = w.jsonl("agent-calls")
-    check(len(calls) == 4 and all(c["met"] for c in calls),
-          f"workers ran one at a time with 2 slots: {[(c['key'], c['met']) for c in calls]}")
+    # The first two workers start together and each waits for the other, so two met:
+    # they ran as processes at once. Not every worker meets one. A later worker meets a
+    # peer only if another is still running when it starts, and that depends on when
+    # the others end, not on the dispatcher: under load the first two end in different
+    # ticks, and the last worker then starts alone. A dispatcher that ran workers one at
+    # a time leaves every worker alone.
+    check(len(calls) == 4 and sum(1 for c in calls if c["met"]) >= 2,
+          f"no two workers ran at once with 2 slots: {[(c['key'], c['met']) for c in calls]}")
     peak = int((w.dir / "fake" / "running.peak").read_text())
     check(peak == 2, f"{peak} fake workers were alive at once with 2 slots")
 
