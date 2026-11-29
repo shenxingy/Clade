@@ -311,9 +311,9 @@ When the free path genuinely cannot answer something, say so in those words.
 - Use `Explore` for bounded read-heavy discovery and `bounded-implementer` for one low-risk change only when file ownership and a deterministic verifier are explicit.
 - **Hand-rolled fan-out**: at most three agents, for independent read-only
   work. Never run concurrent writers on the same files or edit a delegated
-  file before its owner returns. A planned Workflow run is exempt
-  (`workflowSizeGuideline` sizes it): the three stops an unplanned spray of
-  Agent calls, and as a blanket rule it fought a 166-agent review.
+  file before its owner returns; parallel writes go to `/fast-run`. A planned
+  Workflow run is exempt (`workflowSizeGuideline` sizes it): the three stops
+  an unplanned spray of Agent calls.
 - **Prefer `pipeline()` to `parallel()` whenever the work has stages, and cut
   more units than there are slots.** Over 285 parallel runs (4,038 agents,
   394 h, 2026-09-22 → 10-24, the author's two profiles; `--ledger-summary
@@ -368,7 +368,7 @@ When the free path genuinely cannot answer something, say so in those words.
   `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, harmless to Workflow, which
   orchestrates from the lead. A direct subagent gets one cheap retry at most;
   then the lead resumes with the collected evidence.
-- The lead reviews every returned diff and verifier result before acceptance. Cross-vendor delegation is explicit-only.
+- The lead reviews every returned diff and verifier result before acceptance. Cross-vendor delegation is explicit-only: `快跑` asks for it.
 
 ## Context Management
 - Context window ~80% full → run `/handoff` to save state, then start a new session with `/pickup`

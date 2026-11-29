@@ -162,12 +162,12 @@ lead or one direct subagent.
   Never invent a model alias or assume a cheap tier exists.
 - Use at most three subagents for genuinely independent read-only work. Never
   run concurrent writers on the same files, and do not edit a delegated file
-  until its owner returns.
+  until its owner returns. Parallel writes go to the `fast-run` skill.
 - Subagents must not delegate recursively. Permit one cheap retry at most; then
   the lead resumes with the collected evidence.
 - The lead reviews every returned diff and verifier result before acceptance.
-- Cross-vendor delegation is explicit-only; use `ask-claude` or `ask-codex` only
-  when the user asks for that vendor. Never silently launch another vendor's CLI.
+- Cross-vendor delegation is explicit-only: never launch another vendor's CLI
+  unless the user asks for that vendor (`ask-claude`, `ask-codex`) or says `快跑`.
 
 ### Clade Skills Written for Claude Code
 

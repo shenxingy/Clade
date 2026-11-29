@@ -147,12 +147,13 @@ lead or one direct subagent.
   ownership and a deterministic verifier are explicit.
 - Use at most three subagents for genuinely independent read-only work. Never
   run concurrent writers on the same files, and do not edit a delegated file
-  until its owner returns.
+  until its owner returns. Parallel writes go to `$clade:fast-run`.
 - Subagents must not delegate recursively. Permit one cheap retry at most; then
   the lead resumes with the collected evidence.
 - The lead reviews every returned diff and verifier result before acceptance.
 - Cross-vendor delegation is explicit-only; do not silently launch another
-  vendor's CLI.
+  vendor's CLI. `快跑` asks for it: fast-run's dispatcher starts Claude Code,
+  Codex and Kimi workers.
 
 Use `gpt-5.6-luna` as the default cheap Codex tier — the catalog's own upgrade
 lineage puts Luna, not Terra, in the cheap slot. Luna carries the same tool
