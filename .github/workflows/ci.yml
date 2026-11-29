@@ -329,7 +329,7 @@ jobs:
       - name: Run tests
         run: |
           cd orchestrator
-          python -m pytest tests/ -v
+          python -m pytest tests/ -v --ignore=tests/test_hook_guards_can_fire.py --ignore=tests/test_self_tests_can_fire.py
 
       - name: Run sanitized provider conformance fixtures
         run: |
@@ -416,6 +416,236 @@ jobs:
           cd orchestrator
           python evals/run_hack_eval.py
 
+  # Split from the Tests job (hosted CI run 46194147859, 2026-11-28): the
+  # single pytest step ran 16.6 min, and tests/test_hook_guards_can_fire.py
+  # alone took 6.5 min of it. Split out so it runs in parallel with the rest
+  # of the suite instead of adding to one job's critical path.
+  pytest-hook-guards:
+    name: Tests — hook guard mutations
+    runs-on: ubuntu-latest
+
+    steps:
+      # fetch-depth 2, not the default 1: tests/test_sibling_facts_range.py
+      # ::test_a_resolvable_range_still_reports shells the gate with
+      # `--range HEAD~1..HEAD` and asserts it does NOT print "RANGE NOT
+      # CHECKED". Under a depth-1 checkout HEAD~1 does not exist, the gate
+      # correctly refuses, and the test fails on the runner while passing on
+      # every developer machine. 0c7bf91 fixed this class for the syntax-check
+      # job (`git fetch --deepen=1`, line 210) and missed that the TEST for it
+      # runs here — three consecutive pushes were red on exactly this.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          cd orchestrator
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: |
+          cd orchestrator
+          python -m pytest tests/test_hook_guards_can_fire.py -v
+
+  # Split from the Tests job (hosted CI run 46194147859, 2026-11-28):
+  # tests/test_self_tests_can_fire.py took 5.5 min of the single pytest
+  # step's 16.6 min. Split out for the same reason as pytest-hook-guards
+  # above — parallel, not serial, with the rest of the suite.
+  pytest-self-tests:
+    name: Tests — self-test mutations
+    runs-on: ubuntu-latest
+
+    steps:
+      # fetch-depth 2, not the default 1: tests/test_sibling_facts_range.py
+      # ::test_a_resolvable_range_still_reports shells the gate with
+      # `--range HEAD~1..HEAD` and asserts it does NOT print "RANGE NOT
+      # CHECKED". Under a depth-1 checkout HEAD~1 does not exist, the gate
+      # correctly refuses, and the test fails on the runner while passing on
+      # every developer machine. 0c7bf91 fixed this class for the syntax-check
+      # job (`git fetch --deepen=1`, line 210) and missed that the TEST for it
+      # runs here — three consecutive pushes were red on exactly this.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          cd orchestrator
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: |
+          cd orchestrator
+          python -m pytest tests/test_self_tests_can_fire.py -v
+
+  # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): this one
+  # step alone, isolated so a slow local-CI-runner regression no longer adds
+  # to the other three shell-test jobs' critical path.
+  shell-tests-ci-local:
+    name: Shell Tests — local CI runner
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+
+      # ci-local.py runs THESE workflows on a developer machine, so hosted
+      # minutes are the receipt rather than the gate. The thing it must never
+      # do is execute nothing and exit 0 — a green light for a broken push.
+      # This asserts it goes red on a failing step, stops a job at the first
+      # failure like GitHub does, reports every skip with its reason, and
+      # reports a lane it cannot reproduce as UNPROVEN (PARTIAL), never passed,
+      # and a run in which nothing ran as NOTHING RAN, never passed.
+      - name: Run local-CI runner tests
+        run: bash tests/test-ci-local.sh
+
+  # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the Kimi
+  # and Codex hook-compatibility suites plus the hook-delivery/provenance and
+  # pre-tool-guardian suites they share fixtures with, about 9.6 min together,
+  # run in parallel with the rest instead of serially inside one job.
+  shell-tests-compat:
+    name: Shell Tests — Kimi and Codex compatibility
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+
+      # Hook delivery channels (CC 2.1): SessionEnd shadow cleanup (attribution,
+      # no session_id, missing dir, CP_SHADOW_DIR override), skill-suggest sync
+      # delivery bounded by its in-script `timeout 5`, and the settings wiring
+      # that makes all three reachable
+      - name: Run hook delivery tests
+        run: bash tests/test-hooks.sh
+
+      # Every configs/hooks/*.sh names the incident it exists for and when it
+      # may retire: one well-formed line per hook, cross-checked against the
+      # wiring, no `<…>`/`{…}` placeholder, no zero-fires retirement without an
+      # ablation (a wording table), mutations that must go red
+      # (split out of test-hooks.sh when it would have crossed the 1500-line rule)
+      - name: Run hook provenance tests
+        run: bash tests/test-hook-provenance.sh
+
+      # worker-checkpoint.sh: one shadow commit per agent write, the shadow's
+      # own index untouched by the worker's, and a snapshot holding what
+      # `git add -A` in the worktree would stage — its info/exclude (the
+      # common dir's, on a linked worktree) and core.excludesFile honoured, a
+      # path that became excluded dropped, a tracked forced path kept
+      # (split out of test-hooks.sh when it would have crossed the 1500-line rule)
+      - name: Run worker checkpoint tests
+        run: bash tests/test-worker-checkpoint.sh
+
+      # Kimi 2.6.0 hook protocol through the exact installed TOML commands:
+      # prompt-part arrays, path→file_path, block/context translation, the
+      # correction loop, once-per-session context, and installer migration.
+      - name: Run Kimi hook compatibility tests
+        run: bash tests/test-kimi-hooks.sh
+
+      # uninstall.sh takes out exactly the [[hooks]] entries install.sh appended
+      # to Kimi's config.toml, with a parse check and a mutation per guard.
+      - name: Run Kimi uninstall tests
+        run: bash tests/test-kimi-uninstall.sh
+
+      # Codex 0.169.0 hooks.json append/trust-index preservation and the exact
+      # installed adapter commands: apply_patch fan-out, deny/context schemas,
+      # correction state, Stop continuation, cleanup, sync and guard mutations.
+      - name: Run Codex hook compatibility tests
+        run: bash tests/test-codex-hooks.sh
+
+      # uninstall.sh rewriting settings.json and the shell rc files: a private
+      # candidate beside each, the mode and a link kept, the run going on past a
+      # file jq cannot parse, and no `sed -i`, which BSD sed rejects.
+      - name: Run uninstall tests
+        run: bash tests/test-uninstall.sh
+
+      # pre-tool-guardian is the blast door for rm -rf / force-push / DROP, and
+      # until now it had no suite here at all. It shipped two defects that a
+      # test would have caught the day they landed: per-LINE rm matching blocked
+      # benign temp deletes that merely shared a line with a home path, and the
+      # `~` alternative could never match `~` or `~/…` (so `rm -rf ~` was allowed
+      # outright). Both directions are asserted.
+      - name: Run pre-tool-guardian tests
+        run: bash tests/test-pre-tool-guardian.sh
+
+  # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
+  # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
+  # together, run in parallel with the rest instead of serially inside one job.
+  shell-tests-sync:
+    name: Shell Tests — sync and memory
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+
+      # Sync-store quarantine patterns: generated on setup, healed on push before
+      # the conflict-marker scan, without weakening that scan for ordinary files.
+      - name: Run sync-store ignore tests
+        run: bash tests/test-sync-store.sh
+
+      # Project auto-memory reaches the sync store: a real memory dir is
+      # adopted (verified copy, link back, commit), store entries link at
+      # Claude Code's own slug in ~/.claude, $CLAUDE_CONFIG_DIR and every
+      # ~/.claude-profiles/*/projects, wrong-target links are pruned, private
+      # projects stay local in every pass, conflicts land in a state file that
+      # sync-health.sh prints, a time budget defers the rest, --dry-run
+      # changes nothing. Its last suite mutates one guard at a time and
+      # requires red: the slug's leading "-", the adopt pass, the commit and
+      # committing from the store's status, the clash, owner and
+      # several-candidates checks, the unreachable store, privacy in adopt,
+      # link and prune (two entry kinds), the .git and repository-subdirectory
+      # rules, the dry-run guards on adopt and detach, the stray-symlink
+      # exclusion, copy verification, the adopt ln guard, the late-write copy,
+      # the prune pass, the legacy keep, the dangling-link skip, the pass-3
+      # memory-root check and existing-directory skip, never replacing a link,
+      # following a chained link, the profile dirs, $CLAUDE_CONFIG_DIR, the
+      # budget, conflicts kept across a deferred run, the state file written
+      # and removed, the conflict log and its daily dedup, the .project-path
+      # traversal guard and sync-health.sh's notice; the lock and the
+      # 200-character key cap only where flock and a short TMPDIR exist. Not
+      # mutated: de-duplicating projects dirs by physical path.
+      - name: Run sync-link-projects tests
+        run: bash tests/test-sync-link-projects.sh
+
+      # Multiple checkouts of one origin on one host, one cached discovery index
+      # per run, discovery budget, existing-entry dry-runs and remote/root guards.
+      - name: Run sync-link-projects remote regression tests
+        run: bash tests/test-sync-link-projects-remote.sh
+
+      # sync-health sees a wedged store: unmerged index paths, leftover
+      # autostash, stale/never-synced host commits, trailing REFUSED runs and
+      # fetched upstream divergence; MEMORY.md at 79% vs 80% of either native
+      # cap; bounded git calls, non-repositories and every added guard mutated.
+      - name: Run sync-health tests
+        run: bash tests/test-sync-health.sh
+
+      # Per-host sync circuit breaker: every failure class records a reason and
+      # count outside the store, all write classes are gated, half-open retries
+      # double to a cap, manual recovery always runs, and each guard is mutated.
+      - name: Run memory-sync circuit-breaker tests
+        run: bash tests/test-memory-sync-breaker.sh
+
+      # Auto-memory anchors: paths changed since the memory (or since its
+      # commit baseline), deleted paths and unknown baselines print STALE;
+      # malformed frontmatter is safe, review is age-filtered, git work and the
+      # hook output are bounded, and MEMORY.md is never rewritten.
+      - name: Run memory-staleness tests
+        run: bash tests/test-memory-staleness.sh
+
+      # The watchdog's worker selection had no test and matched none of the
+      # commands worker_provider.py builds, so it freed no memory under
+      # pressure. Pure-function selection, exercised against synthetic
+      # `ps` tables — no processes are spawned or signalled.
+      - name: Run memory-watchdog selection tests
+        run: bash tests/test-memory-watchdog.sh
+
   shell-tests:
     name: Shell Tests
     runs-on: ubuntu-latest
@@ -472,102 +702,8 @@ jobs:
       - name: Run correction-pairing tests
         run: bash tests/test-correction-pairing.sh
 
-      # Sync-store quarantine patterns: generated on setup, healed on push before
-      # the conflict-marker scan, without weakening that scan for ordinary files.
-      - name: Run sync-store ignore tests
-        run: bash tests/test-sync-store.sh
-
       - name: Run session-scorecard tests
         run: bash tests/test-session-scorecard.sh
-
-      # Hook delivery channels (CC 2.1): SessionEnd shadow cleanup (attribution,
-      # no session_id, missing dir, CP_SHADOW_DIR override), skill-suggest sync
-      # delivery bounded by its in-script `timeout 5`, and the settings wiring
-      # that makes all three reachable
-      - name: Run hook delivery tests
-        run: bash tests/test-hooks.sh
-
-      # Every configs/hooks/*.sh names the incident it exists for and when it
-      # may retire: one well-formed line per hook, cross-checked against the
-      # wiring, no `<…>`/`{…}` placeholder, no zero-fires retirement without an
-      # ablation (a wording table), mutations that must go red
-      # (split out of test-hooks.sh when it would have crossed the 1500-line rule)
-      - name: Run hook provenance tests
-        run: bash tests/test-hook-provenance.sh
-
-      # worker-checkpoint.sh: one shadow commit per agent write, the shadow's
-      # own index untouched by the worker's, and a snapshot holding what
-      # `git add -A` in the worktree would stage — its info/exclude (the
-      # common dir's, on a linked worktree) and core.excludesFile honoured, a
-      # path that became excluded dropped, a tracked forced path kept
-      # (split out of test-hooks.sh when it would have crossed the 1500-line rule)
-      - name: Run worker checkpoint tests
-        run: bash tests/test-worker-checkpoint.sh
-
-      # Kimi 2.6.0 hook protocol through the exact installed TOML commands:
-      # prompt-part arrays, path→file_path, block/context translation, the
-      # correction loop, once-per-session context, and installer migration.
-      - name: Run Kimi hook compatibility tests
-        run: bash tests/test-kimi-hooks.sh
-
-      # uninstall.sh takes out exactly the [[hooks]] entries install.sh appended
-      # to Kimi's config.toml, with a parse check and a mutation per guard.
-      - name: Run Kimi uninstall tests
-        run: bash tests/test-kimi-uninstall.sh
-
-      # Codex 0.169.0 hooks.json append/trust-index preservation and the exact
-      # installed adapter commands: apply_patch fan-out, deny/context schemas,
-      # correction state, Stop continuation, cleanup, sync and guard mutations.
-      - name: Run Codex hook compatibility tests
-        run: bash tests/test-codex-hooks.sh
-
-      # uninstall.sh rewriting settings.json and the shell rc files: a private
-      # candidate beside each, the mode and a link kept, the run going on past a
-      # file jq cannot parse, and no `sed -i`, which BSD sed rejects.
-      - name: Run uninstall tests
-        run: bash tests/test-uninstall.sh
-
-      # Project auto-memory reaches the sync store: a real memory dir is
-      # adopted (verified copy, link back, commit), store entries link at
-      # Claude Code's own slug in ~/.claude, $CLAUDE_CONFIG_DIR and every
-      # ~/.claude-profiles/*/projects, wrong-target links are pruned, private
-      # projects stay local in every pass, conflicts land in a state file that
-      # sync-health.sh prints, a time budget defers the rest, --dry-run
-      # changes nothing. Its last suite mutates one guard at a time and
-      # requires red: the slug's leading "-", the adopt pass, the commit and
-      # committing from the store's status, the clash, owner and
-      # several-candidates checks, the unreachable store, privacy in adopt,
-      # link and prune (two entry kinds), the .git and repository-subdirectory
-      # rules, the dry-run guards on adopt and detach, the stray-symlink
-      # exclusion, copy verification, the adopt ln guard, the late-write copy,
-      # the prune pass, the legacy keep, the dangling-link skip, the pass-3
-      # memory-root check and existing-directory skip, never replacing a link,
-      # following a chained link, the profile dirs, $CLAUDE_CONFIG_DIR, the
-      # budget, conflicts kept across a deferred run, the state file written
-      # and removed, the conflict log and its daily dedup, the .project-path
-      # traversal guard and sync-health.sh's notice; the lock and the
-      # 200-character key cap only where flock and a short TMPDIR exist. Not
-      # mutated: de-duplicating projects dirs by physical path.
-      - name: Run sync-link-projects tests
-        run: bash tests/test-sync-link-projects.sh
-
-      # Multiple checkouts of one origin on one host, one cached discovery index
-      # per run, discovery budget, existing-entry dry-runs and remote/root guards.
-      - name: Run sync-link-projects remote regression tests
-        run: bash tests/test-sync-link-projects-remote.sh
-
-      # sync-health sees a wedged store: unmerged index paths, leftover
-      # autostash, stale/never-synced host commits, trailing REFUSED runs and
-      # fetched upstream divergence; MEMORY.md at 79% vs 80% of either native
-      # cap; bounded git calls, non-repositories and every added guard mutated.
-      - name: Run sync-health tests
-        run: bash tests/test-sync-health.sh
-
-      # Per-host sync circuit breaker: every failure class records a reason and
-      # count outside the store, all write classes are gated, half-open retries
-      # double to a cap, manual recovery always runs, and each guard is mutated.
-      - name: Run memory-sync circuit-breaker tests
-        run: bash tests/test-memory-sync-breaker.sh
 
       # post-edit-check: exit-2 asyncRewake findings vs silent success, the per-file mypy scope, errors already
       # in the file's HEAD version, a crashed checker, nested worktrees
@@ -585,13 +721,6 @@ jobs:
       # rule-sentinel re-arm, source guard, staleness guard, silent-when-empty
       - name: Run post-compact-reinject tests
         run: bash tests/test-post-compact-reinject.sh
-
-      # Auto-memory anchors: paths changed since the memory (or since its
-      # commit baseline), deleted paths and unknown baselines print STALE;
-      # malformed frontmatter is safe, review is age-filtered, git work and the
-      # hook output are bounded, and MEMORY.md is never rewritten.
-      - name: Run memory-staleness tests
-        run: bash tests/test-memory-staleness.sh
 
       # Context-budget warning delivery (Round-4 dead-code fix): drain +
       # at-most-once, task-id sanitizer, symlink refusal, no-env/no-file no-ops
@@ -617,15 +746,6 @@ jobs:
       - name: Run scan-health tests
         run: bash tests/test-scan-health.sh
 
-      # pre-tool-guardian is the blast door for rm -rf / force-push / DROP, and
-      # until now it had no suite here at all. It shipped two defects that a
-      # test would have caught the day they landed: per-LINE rm matching blocked
-      # benign temp deletes that merely shared a line with a home path, and the
-      # `~` alternative could never match `~` or `~/…` (so `rm -rf ~` was allowed
-      # outright). Both directions are asserted.
-      - name: Run pre-tool-guardian tests
-        run: bash tests/test-pre-tool-guardian.sh
-
       # ask-while-live refuses AskUserQuestion while a background task is
       # live, because the question parks the session and the task's completion
       # notice cannot wake it (4 of 26 questions, 7 completions unread for
@@ -635,28 +755,11 @@ jobs:
       - name: Run ask-while-live tests
         run: bash tests/test-ask-while-live.sh
 
-      # The watchdog's worker selection had no test and matched none of the
-      # commands worker_provider.py builds, so it freed no memory under
-      # pressure. Pure-function selection, exercised against synthetic
-      # `ps` tables — no processes are spawned or signalled.
-      - name: Run memory-watchdog selection tests
-        run: bash tests/test-memory-watchdog.sh
-
       # Loop argument parsing + planning-budget defaults. The documented
       # `--dry-run goal.md` order used to set GOAL_FILE=--dry-run, and the
       # supervisor budget defaulted to 120s through two separate stuck runs.
       - name: Run loop argument tests
         run: bash tests/test-loop-args.sh
-
-      # ci-local.py runs THESE workflows on a developer machine, so hosted
-      # minutes are the receipt rather than the gate. The thing it must never
-      # do is execute nothing and exit 0 — a green light for a broken push.
-      # This asserts it goes red on a failing step, stops a job at the first
-      # failure like GitHub does, reports every skip with its reason, and
-      # reports a lane it cannot reproduce as UNPROVEN (PARTIAL), never passed,
-      # and a run in which nothing ran as NOTHING RAN, never passed.
-      - name: Run local-CI runner tests
-        run: bash tests/test-ci-local.sh
 
       # The GEO skill described what to score and never said how to obtain it,
       # and its only named integration was a PAID one whose tool names had been
