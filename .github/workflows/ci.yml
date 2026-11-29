@@ -787,6 +787,15 @@ jobs:
       - name: Run wf-reader guard tests
         run: bash tests/test-wf-reader-guard.sh
 
+      # ci-local.py runs a workflow's jobs at once, each in its own copy of
+      # the checkout: the jobs must overlap (one at a time cannot pass), the
+      # copy must hold the checkout's HEAD, branch, remotes and changes and
+      # none of its ignored files, a job's writes must reach neither the
+      # checkout nor the job beside it, and the copies must go, on SIGTERM
+      # too. Here, not beside test-ci-local.sh: that job is the longest.
+      - name: Run local-CI parallel-jobs tests
+        run: bash tests/test-ci-local-parallel.sh
+
   install-test:
     name: Install Test
     runs-on: ubuntu-latest

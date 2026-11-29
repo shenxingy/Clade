@@ -515,6 +515,9 @@ YAML
 
 # A git checkout: whether HEAD carries a tag decides the tag tier.
 TAGS="$SANDBOX/tags"; mkdir -p "$TAGS/.github/workflows"
+# Each job of a run may work in its own copy of the checkout, so a job marks
+# that it ran outside it, where every copy writes and the test reads.
+export TAGS_MARKS="$SANDBOX/tags-marks"; mkdir -p "$TAGS_MARKS"
 cat > "$TAGS/.github/workflows/release.yml" <<'YAML'
 name: Release
 on:
@@ -527,7 +530,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Only on a tag
-        run: touch .tag-release-ran
+        run: touch "$TAGS_MARKS/.tag-release-ran"
 YAML
 cat > "$TAGS/.github/workflows/block.yml" <<'YAML'
 name: Block Tags
@@ -543,7 +546,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Block style
-        run: touch .block-tag-ran
+        run: touch "$TAGS_MARKS/.block-tag-ran"
 YAML
 cat > "$TAGS/.github/workflows/flow.yml" <<'YAML'
 name: Flow Tags
@@ -554,7 +557,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Flow style, tags-ignore
-        run: touch .flow-tag-ran
+        run: touch "$TAGS_MARKS/.flow-tag-ran"
 YAML
 cat > "$TAGS/.github/workflows/branches.yml" <<'YAML'
 name: Branches
@@ -568,7 +571,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: A branch push starts it
-        run: touch .branches-ran
+        run: touch "$TAGS_MARKS/.branches-ran"
 YAML
 cat > "$TAGS/.github/workflows/pr.yml" <<'YAML'
 name: PR
@@ -579,7 +582,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: A pull request starts it
-        run: touch .tags-pr-ran
+        run: touch "$TAGS_MARKS/.tags-pr-ran"
 YAML
 cat > "$TAGS/.github/workflows/called.yml" <<'YAML'
 name: Called
@@ -593,9 +596,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: A caller on any push may start it
-        run: touch .tags-call-ran
+        run: touch "$TAGS_MARKS/.tags-call-ran"
 YAML
-printf '.*-ran\n' > "$TAGS/.gitignore"
 git -C "$TAGS" init -q && git -C "$TAGS" add -A \
   && git -C "$TAGS" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base
 
@@ -876,8 +878,8 @@ fi
 
 # ─── Tag-only tiers ──────────────────────────────────────────────────
 section "a workflow only a tag push starts is a tag tier: skipped on a head with no tag"
-tags_reset() { rm -f "$TAGS"/.*-ran; }
-tag_ran() { [[ -e "$TAGS/.$1-ran" ]]; }
+tags_reset() { rm -f "$TAGS_MARKS"/.*-ran; }
+tag_ran() { [[ -e "$TAGS_MARKS/.$1-ran" ]]; }
 OUT="$(python3 "$RUNNER" --repo "$TAGS" --list 2>&1)"
 tafter() { grep -A1 -F -- "] $1 " <<< "$OUT"; }
 assert_contains "$(tafter 'Tag Release')" 'tag-only tier — push fires on tags: ["v*"] alone' \
@@ -1065,7 +1067,7 @@ ci_local_runner_mutations() {
   # nvm loaded where the step's text does not show it.
   mutation red "a step nvm refused the job's prefix running again (call site)" \
     'rc, elapsed, out, timed_out, refused = runner.attempt_in_prefix(
-            step.run, cwd, env, files, timeout, echo)' \
+            step.run, cwd, env, files, timeout, say if echo else None)' \
     'rc, elapsed, out, timed_out, refused = (*runner.attempt(
             step.run, cwd, {**env, **files.begin_step()}, timeout), "")'
   mutation red "a step nvm refused the job's prefix running again (in the helper)" \
@@ -1080,9 +1082,9 @@ ci_local_runner_mutations() {
     '        why = refused or why
 ' ''
   mutation red "the run again named on the step's line" \
-    '    if echo:
-        print(f"nvm refused' '    if False:
-        print(f"nvm refused'
+    '    if say:
+        say(f"nvm refused' '    if False:
+        say(f"nvm refused'
   mutation red "only nvm's refusal of the job's own prefix counting" \
     'f'"'"'currently set to "{prefix}"'"'"')' ''"'"'currently set to "'"'"')'
   mutation red "no run again after a timeout" \

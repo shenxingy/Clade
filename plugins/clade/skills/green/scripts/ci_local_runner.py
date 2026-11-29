@@ -47,11 +47,17 @@ Stdlib only, like ci-local.py.
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shlex
+import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -720,7 +726,7 @@ def step_tail(note: str, output: str, lines: int) -> str:
 
 
 def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFiles,
-                      timeout: int, echo: bool) -> tuple[int, float, str, bool, str]:
+                      timeout: int, say=None) -> tuple[int, float, str, bool, str]:
     """Run one step on the job's runner files: (exit code, seconds, output,
     timed out, why), why being NVM_REFUSED's text when it ran again and ""
     otherwise. nvm, loaded where the step's text does not show it (a script,
@@ -730,15 +736,16 @@ def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFil
     discarded attempt's $GITHUB_ENV and $GITHUB_PATH writes are dropped;
     nothing else it did is undone. The prefix leaves `env` itself, so a flake
     rerun after it runs without it too. Not after a timeout, like the flake
-    rerun, and not a rerun: --no-rerun leaves it alone."""
+    rerun, and not a rerun: --no-rerun leaves it alone. `say`, when given,
+    is where the line saying it ran again goes."""
     rc, elapsed, out, timed_out = attempt(script, cwd, {**env, **files.begin_step()}, timeout)
     if timed_out or not nvm_refused(out, files.npm_prefix):
         return rc, elapsed, out, timed_out, ""
     env.pop("NPM_CONFIG_PREFIX", None)
     why = NVM_REFUSED.format(rc)
-    if echo:
-        print(f"nvm refused the job's npm prefix (exit {rc}), running it again "
-              "without it … ", end="", flush=True)
+    if say:
+        say(f"nvm refused the job's npm prefix (exit {rc}), running it again "
+            "without it … ", end="")
     rc, redo, out, timed_out = attempt(script, cwd, {**env, **files.begin_step()}, timeout)
     return rc, elapsed + redo, out, timed_out, why
 
@@ -771,3 +778,289 @@ def host_load() -> tuple[float | None, int | None]:
     except (AttributeError, OSError):
         load1 = None
     return load1, os.cpu_count()
+
+
+# ─── Emulating actions/setup-python ──────────────────────────────────────────
+# A hosted runner's `actions/setup-python` hands the job an ISOLATED Python, so
+# `pip install` in a later step just works. A developer machine usually has a
+# distribution-managed Python that refuses it outright (PEP 668,
+# "externally-managed-environment"), which made two of this repository's five
+# jobs fail locally for a reason that has nothing to do with the code.
+#
+# Reporting that as a build failure would be wrong, and skipping the job would
+# hide real coverage. So provide what the action provides: a venv, created once
+# per repository, reused across runs, kept OUT of the working tree so it can
+# never be committed or confuse a `git status`. A job in a copy of the checkout
+# (Workspaces, below) gets one of its own, beside the copy, removed with it:
+# two jobs' `pip install` into one venv at once would race.
+
+def venv_for(repo: Path) -> Path:
+    import hashlib
+
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    digest = hashlib.sha256(str(repo).encode()).hexdigest()[:10]
+    return cache / "clade" / "ci-local" / f"{repo.name}-{digest}" / "venv"
+
+
+def ensure_python_env(venv: Path, say=None) -> Path | None:
+    """Create/reuse the venv that stands in for actions/setup-python; `say`,
+    when given, is where its one line goes."""
+    bindir = venv / ("Scripts" if platform.system() == "Windows" else "bin")
+    if (bindir / "python").exists() or (bindir / "python.exe").exists():
+        return bindir
+    if say:
+        say(f"    · creating the python env actions/setup-python would give ({venv})")
+    venv.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [sys.executable, "-m", "venv", str(venv)],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        if say:
+            say(f"      could not create it: {proc.stderr.strip()[:120]}")
+        return None
+    return bindir
+
+
+# ─── The tree a record judges ────────────────────────────────────────────────
+
+def checkout_state(repo: Path) -> tuple[str | None, bool | None]:
+    """(HEAD sha, whether the tree differs from it) at the start of a run; (None, None) outside git.
+
+    A record that names a commit it did not test alone certifies nothing, so an
+    uncommitted edit or an untracked file (ignored files excepted) marks it dirty.
+    """
+    try:
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, timeout=30)
+        if head.returncode != 0:
+            return None, None
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    if status.returncode != 0:
+        return head.stdout.strip(), None
+    return head.stdout.strip(), bool(status.stdout.strip())
+
+
+# ─── Jobs at once ────────────────────────────────────────────────────────────
+# A hosted run starts every job at once, each on a machine of its own with a
+# fresh checkout, so it takes as long as its longest job. ci-local.py ran its
+# jobs one after another in the developer's checkout, so it took their SUM. To
+# run them at once each job needs what a runner gives it, a checkout of its
+# own: in a shared tree, a job that edits files in place (this repository's
+# self-test mutations rewrite a script, run it and put it back) would show
+# its edits to every job beside it.
+
+def say_now(text: str = "", end: str = "\n") -> None:
+    """A job's line, printed as it happens: the one-at-a-time `say`."""
+    print(text, end=end, flush=True)
+
+
+def positive_int(text: str) -> int:
+    """argparse type for --jobs: a whole number of at least 1."""
+    value = int(text)
+    if value < 1:
+        raise ValueError(text)
+    return value
+
+
+def default_jobs(runnable: int, cpus: int | None) -> int:
+    """Jobs to run at once without --jobs: every runnable job, up to half the
+    CPUs, at least one. Each job is a tree of subprocesses that want CPUs too."""
+    return max(1, min(runnable, (cpus or 2) // 2))
+
+
+def copy_blocker(repo: Path) -> str:
+    """Why a per-job copy of `repo` would not hold what its jobs need ("" when it would)."""
+    try:
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "git did not answer"
+    if top.returncode != 0:
+        return "not a git checkout"
+    if Path(top.stdout.strip()).resolve() != repo.resolve():
+        return "not the top level of its git checkout"
+    if (repo / ".gitmodules").exists():
+        return "it has submodules, which a copy would not carry"
+    attrs = repo / ".gitattributes"
+    if attrs.is_file() and "filter=lfs" in attrs.read_text(encoding="utf-8", errors="replace"):
+        return "it uses Git LFS, which a copy would not carry"
+    return ""
+
+
+def _git(args: list[str], cwd: Path, data: bytes = b"") -> bytes:
+    """git's stdout; RuntimeError naming the command and its stderr when it fails.
+    git reads `data` on its stdin, and with none an empty one: never the terminal."""
+    try:
+        proc = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, timeout=600)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git {args[0]} timed out") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {args[0]}: {proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return proc.stdout
+
+
+def _git_out(args: list[str], cwd: Path) -> str:
+    """git's stdout, stripped, or "" when it fails (an unset config key, a detached HEAD)."""
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def snapshot_checkout(repo: Path, dest: Path) -> None:
+    """Make `dest` a checkout of what `repo` holds now, the way a fresh checkout
+    on a runner would see it: the same HEAD on the same branch name (with its
+    upstream), the same remotes and remote-tracking refs, the tracked changes,
+    staged or not, and the untracked files git does not ignore. Not the ignored
+    files: a runner's checkout has no build output, venv or node_modules either.
+    Objects are shared with `repo` (git clone --shared), so this costs a
+    checkout, not a clone. RuntimeError or OSError when it cannot."""
+    _git(["clone", "--quiet", "--shared", "--no-checkout", str(repo), str(dest)], repo)
+    head = _git(["rev-parse", "HEAD"], repo).decode().strip()
+    branch = _git_out(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)
+    # The clone calls repo's own branches origin/*: give it repo's remotes instead.
+    for name in _git(["remote"], dest).decode().split():
+        _git(["remote", "remove", name], dest)
+    for name in _git(["remote"], repo).decode().split():
+        _git(["remote", "add", name, _git(["remote", "get-url", name], repo).decode().strip()], dest)
+    _git(["fetch", "--quiet", "--no-tags", str(repo), "+refs/remotes/*:refs/remotes/*"], dest)
+    _git(["checkout", "--quiet", *(["-B", branch] if branch else ["--detach"]), head], dest)
+    for other in _git(["for-each-ref", "--format=%(refname)", "refs/heads/"], dest).decode().split():
+        if other != f"refs/heads/{branch}":
+            _git(["update-ref", "-d", other], dest)
+    for key in ("remote", "merge") if branch else ():
+        value = _git_out(["config", f"branch.{branch}.{key}"], repo)
+        if value:
+            _git(["config", f"branch.{branch}.{key}", value], dest)
+    diff = _git(["diff", "--binary", "HEAD"], repo)
+    if diff:
+        _git(["apply", "--binary", "--whitespace=nowarn"], dest, diff)
+    for raw in _git(["ls-files", "-z", "--others", "--exclude-standard"], repo).split(b"\0"):
+        if raw:
+            rel = os.fsdecode(raw)
+            src, dst = repo / rel, dest / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir() and not src.is_symlink():
+                shutil.copytree(src, dst, symlinks=True)
+            else:
+                shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def remove_tree(path: Path) -> None:
+    """Remove `path`, including what a job left read-only (a test's chmod 0500 dir)."""
+    def retry(func, target, _exc) -> None:
+        try:
+            os.chmod(os.path.dirname(target), 0o700)
+            os.chmod(target, 0o700)
+            func(target)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
+
+
+class Workspaces:
+    """Where each job of one run works, and with what.
+
+    Several jobs at once: under one temporary root, job i gets job-i/<repo
+    name> (a snapshot_checkout copy), job-i/venv and job-i/home, all removed by
+    close(). One at a time, or when a copy cannot hold what a job needs (`why`
+    says which): the checkout itself, the venv kept for it between runs, and
+    one --clean-home HOME for every job, as before. `stop` is set when the run
+    is interrupted."""
+
+    def __init__(self, repo: Path, count: int, at_once: int) -> None:
+        self.repo = repo
+        self.root: Path | None = None
+        self._home: Path | None = None
+        self.stop = threading.Event()
+        if count <= 1 or at_once <= 1:
+            self.why = "one job to run" if count <= 1 else "one job at a time"
+        else:
+            self.why = copy_blocker(repo) or self._copy(count)
+        self.kind = "in place" if self.why else "clone"
+        self.at_once = 1 if self.why else min(at_once, count)
+
+    def _copy(self, count: int) -> str:
+        """Copy the checkout once per job: "" when done, else why it could not."""
+        root = Path(tempfile.mkdtemp(prefix="ci-local-ws-"))
+        try:
+            first = root / "job-0" / self.repo.name
+            first.parent.mkdir()
+            snapshot_checkout(self.repo, first)
+            for i in range(1, count):
+                (root / f"job-{i}").mkdir()
+                shutil.copytree(first, root / f"job-{i}" / self.repo.name, symlinks=True)
+        except (RuntimeError, OSError) as exc:
+            remove_tree(root)
+            return f"the checkout could not be copied: {exc}"
+        self.root = root
+        return ""
+
+    def checkout(self, i: int) -> Path:
+        return self.root / f"job-{i}" / self.repo.name if self.root else self.repo
+
+    def venv(self, i: int) -> Path:
+        return self.root / f"job-{i}" / "venv" if self.root else venv_for(self.repo)
+
+    def home(self, i: int) -> Path:
+        """Job i's --clean-home HOME: its own when jobs run at once, else one for all."""
+        if self.root:
+            home = self.root / f"job-{i}" / "home"
+        else:
+            if self._home is None:
+                self._home = Path(tempfile.mkdtemp(prefix="ci-local-home-"))
+            home = self._home
+        (home / ".claude").mkdir(parents=True, exist_ok=True)
+        return home
+
+    def home_note(self) -> str:
+        return f"{self.root}/job-*/home, one per job" if self.root else str(self.home(0))
+
+    def note(self) -> str:
+        if self.root:
+            return f"{self.at_once} at once, each in its own copy of the checkout under {self.root}"
+        return f"one at a time, in the checkout itself ({self.why})"
+
+    def close(self) -> None:
+        if self.root:
+            remove_tree(self.root)
+
+
+def run_each(items: list, spaces: Workspaces, echo: bool, fn) -> list:
+    """fn(i, item, say) for each item, spaces.at_once at a time, results in item
+    order. One at a time, `say` prints as it goes. Several at once, an item's
+    lines are held and printed together when it ends, so two jobs' steps never
+    interleave, and Ctrl-C or SIGTERM sets spaces.stop: no step starts after it,
+    and the run waits for the steps already running."""
+    if spaces.at_once <= 1:
+        return [fn(i, item, say_now) for i, item in enumerate(items)]
+    lock = threading.Lock()
+
+    def one(i: int, item):
+        held: list[str] = []
+        try:
+            return fn(i, item, lambda text="", end="\n": held.append(text + end))
+        finally:
+            if echo and held:
+                with lock:
+                    print("".join(held), end="", flush=True)
+
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    pool = ThreadPoolExecutor(max_workers=spaces.at_once)
+    try:
+        futures = [pool.submit(one, i, item) for i, item in enumerate(items)]
+        return [f.result() for f in futures]
+    except BaseException:
+        spaces.stop.set()
+        raise
+    finally:
+        pool.shutdown(wait=True)
+        signal.signal(signal.SIGTERM, previous)

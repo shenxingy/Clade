@@ -34,6 +34,7 @@ Usage
     ci-local.py --no-strict     exit 0, not 2, when nothing failed but the run is
                                 not green (see below)
     ci-local.py --no-rerun      a failed step is a failure at once, never rerun
+    ci-local.py --jobs 1        one job at a time, in the checkout itself (see below)
     ci-local.py --allow-host-mutation   on a throwaway VM: run skipped-unsafe steps
 
 A skipped job is reported, never silently dropped: "nothing ran" and
@@ -101,6 +102,21 @@ that loads nvm where its text does not show it (`run: ./ci/build.sh`, which
 sources nvm.sh) and is not safe to run twice fails here and passes on a
 runner: what its first attempt did before nvm refused (a `mkdir out`) is still
 there, so the second run fails on it, and so does the flake rerun.
+
+Jobs run at once, each in a copy of the checkout, as a hosted run starts each
+on a fresh machine: with a slot for every job, the run takes about as long as
+its longest job rather than the sum. The copy holds HEAD on the same branch name, the remotes and
+their tracking refs, and the tracked and untracked changes; ignored files
+(build output, a venv, node_modules) stay behind, as on a runner. In a shared
+tree a job that edits files in place would show its edits to every job
+beside it. Each copied job gets its own python env and, under --clean-home,
+its own HOME, all removed at the end, and its lines print together when it
+ends. --jobs N caps how many run at once (default: every job, up to half the
+CPUs); --jobs 1 runs them one after another in the checkout itself, as
+before, and so does a checkout a copy cannot hold (not git, not its top
+level, submodules, Git LFS). The JSON names the choice (`jobs_at_once`,
+`workspace`, `workspace_why`) and each job's time (`job_seconds`); `seconds`
+is the run's wall clock.
 
 Exit 1 when a job that ran failed. Otherwise any unproven lane makes the
 summary read PARTIAL, a step that passed only on rerun makes it read FLAKY,
@@ -873,46 +889,6 @@ def skip_reason(job: Job, on_block: str, include_conditional: bool,
     return None
 
 
-# ─── Emulating actions/setup-python ──────────────────────────────────────────
-# A hosted runner's `actions/setup-python` hands the job an ISOLATED Python, so
-# `pip install` in a later step just works. A developer machine usually has a
-# distribution-managed Python that refuses it outright (PEP 668,
-# "externally-managed-environment"), which made two of this repository's five
-# jobs fail locally for a reason that has nothing to do with the code.
-#
-# Reporting that as a build failure would be wrong, and skipping the job would
-# hide real coverage. So provide what the action provides: a venv, created once
-# per repository, reused across runs, kept OUT of the working tree so it can
-# never be committed or confuse a `git status`.
-
-def _venv_for(repo: Path) -> Path:
-    import hashlib
-
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    digest = hashlib.sha256(str(repo).encode()).hexdigest()[:10]
-    return cache / "clade" / "ci-local" / f"{repo.name}-{digest}" / "venv"
-
-
-def ensure_python_env(repo: Path, echo: bool) -> Path | None:
-    """Create/reuse the venv that stands in for actions/setup-python."""
-    venv = _venv_for(repo)
-    bindir = venv / ("Scripts" if platform.system() == "Windows" else "bin")
-    if (bindir / "python").exists() or (bindir / "python.exe").exists():
-        return bindir
-    if echo:
-        print(f"    · creating the python env actions/setup-python would give ({venv})")
-    venv.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [sys.executable, "-m", "venv", str(venv)],
-        capture_output=True, text=True, stdin=subprocess.DEVNULL,
-    )
-    if proc.returncode != 0:
-        if echo:
-            print(f"      could not create it: {proc.stderr.strip()[:120]}")
-        return None
-    return bindir
-
-
 def job_needs_python(job: Job) -> bool:
     return any(s.uses and "actions/setup-python" in s.uses for s in job.steps)
 
@@ -962,13 +938,19 @@ class JobResult:
 
 
 def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
-            rerun: bool = True) -> JobResult:
+            rerun: bool = True, home: Path | None = None, venv: Path | None = None,
+            say=runner.say_now, stop=None) -> JobResult:
+    """One job in `repo`, its checkout: `home` is its --clean-home HOME, `venv`
+    its python env, `say` where its lines go, and `stop`, once set by an
+    interrupt, fails it before its next step and keeps a failed step from a rerun."""
     result = JobResult(job=job, status="pass")
     started = time.time()
+    if echo:
+        say(f"  {job.display}")
 
     extra_path: str | None = None
     if job_needs_python(job):
-        bindir = ensure_python_env(repo, echo)
+        bindir = runner.ensure_python_env(venv or runner.venv_for(repo), say if echo else None)
         if bindir is not None:
             extra_path = str(bindir)
     # RUNNER_TEMP and the command files, per job: a step's $GITHUB_ENV and
@@ -976,6 +958,10 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
     files = runner.JobFiles(repo)
 
     for step in job.steps:
+        if stop is not None and stop.is_set():
+            result.steps.append(StepResult(step.display, "fail", 0.0, 130, reason="interrupted"))
+            result.status = "fail"
+            break
         plan = plan_step(step)
         if not plan.run:
             if step.run or step.uses:
@@ -988,7 +974,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
 
         cwd = repo / step.working_directory if step.working_directory else repo
         env = dict(os.environ)
-        if _CLEAN_HOME:
+        if home:
             # A hosted runner has no ~/.claude, no installed skills, no agents,
             # no shell history. A test that passes here because THIS machine has
             # that state is the one class a local runner cannot otherwise see —
@@ -996,9 +982,9 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             # hosted, on a test that found an agent only because install.sh had
             # run. Not a substitute for the clean-machine property, but it
             # catches the cheap half of it.
-            env["HOME"] = str(_CLEAN_HOME)
-            env["CLAUDE_CONFIG_DIR"] = str(_CLEAN_HOME / ".claude")
-            env["XDG_CACHE_HOME"] = str(_CLEAN_HOME / ".cache")
+            env["HOME"] = str(home)
+            env["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
+            env["XDG_CACHE_HOME"] = str(home / ".cache")
         # The runner's order: workflow and job env < $GITHUB_ENV < the step's own env.
         env.update(files.env)
         for key, value in step.env.items():
@@ -1018,7 +1004,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
         why = runner.isolate_npm_global(env, files.npm_prefix, [
             *files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], step.run)
         if why and echo:
-            print(f'    ci-local: step "{step.display}" {why}')
+            say(f'    ci-local: step "{step.display}" {why}')
         if extra_path:
             env["PATH"] = extra_path + os.pathsep + env.get("PATH", "")
             env["VIRTUAL_ENV"] = str(Path(extra_path).parent)
@@ -1029,21 +1015,23 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             env["PATH"] = os.pathsep.join(files.path + [env.get("PATH", "")])
 
         if echo:
-            print(f"    · {step.display} … ", end="", flush=True)
+            say(f"    · {step.display} … ", end="")
         rc, elapsed, out, timed_out, refused = runner.attempt_in_prefix(
-            step.run, cwd, env, files, timeout, echo)
+            step.run, cwd, env, files, timeout, say if echo else None)
         why = refused or why
         note = f'ci-local: step "{step.display}" {why}' if why else ""
         tail = runner.step_tail(note, out, tail_lines)
         first_exit: int | None = None
         first_tail = ""
+        if stop is not None and stop.is_set():
+            rerun = False  # the interrupt failed it: a rerun would only be waited out
         # One rerun of a failed step, same command, env and cwd: green the
         # second time is FLAKY, never pass. A step that hit the step timeout
         # is NOT rerun — a hang is not a flake signal, and a second wait would
         # double a cost that is already the whole step timeout.
         if rc != 0 and not timed_out and rerun:
             if echo:
-                print(f"FAILED ({elapsed:.0f}s, exit {rc}), rerunning once … ", end="", flush=True)
+                say(f"FAILED ({elapsed:.0f}s, exit {rc}), rerunning once … ", end="")
             first_exit, first_tail = rc, tail
             rc, again, out, timed_out = runner.attempt(step.run, cwd, {**env, **files.begin_step()},
                                                        timeout)
@@ -1056,7 +1044,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
 
         if timed_out:
             if echo:
-                print(f"TIMED OUT ({elapsed:.0f}s)")
+                say(f"TIMED OUT ({elapsed:.0f}s)")
             result.steps.append(
                 StepResult(
                     step.display, "fail", elapsed, 124,
@@ -1072,7 +1060,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
         if rc == 0:
             flaky = first_exit is not None
             if echo:
-                print(f"ok ({elapsed:.0f}s)" + (": FLAKY, it failed first" if flaky else ""))
+                say(f"ok ({elapsed:.0f}s)" + (": FLAKY, it failed first" if flaky else ""))
             result.steps.append(
                 StepResult(step.display, "flaky" if flaky else "pass", elapsed,
                            command=step.run, reason=plan.reason, unproven=plan.unproven,
@@ -1082,7 +1070,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             continue
 
         if echo:
-            print(f"FAILED ({elapsed:.0f}s, exit {rc})")
+            say(f"FAILED ({elapsed:.0f}s, exit {rc})")
         result.steps.append(
             StepResult(
                 step.display, "fail", elapsed, rc,
@@ -1168,29 +1156,6 @@ def print_plan(repo: Path, plan: list[tuple[Job, Skip | None]]) -> None:
               + ", ".join(lanes))
 
 
-_CLEAN_HOME: Path | None = None
-
-
-def checkout_state(repo: Path) -> tuple[str | None, bool | None]:
-    """(HEAD sha, whether the tree differs from it) at the start of a run; (None, None) outside git.
-
-    A record that names a commit it did not test alone certifies nothing, so an
-    uncommitted edit or an untracked file (ignored files excepted) marks it dirty.
-    """
-    try:
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
-                              capture_output=True, text=True, timeout=30)
-        if head.returncode != 0:
-            return None, None
-        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
-                                capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return None, None
-    if status.returncode != 0:
-        return head.stdout.strip(), None
-    return head.stdout.strip(), bool(status.stdout.strip())
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Run this repository's GitHub Actions gates locally.",
@@ -1223,6 +1188,10 @@ def main() -> int:
                          "non-zero runs once more with the same command, env and "
                          "directory; a pass then is reported FLAKY, never green. A step "
                          "that hit --timeout is never rerun.")
+    ap.add_argument("--jobs", type=runner.positive_int, default=None, metavar="N",
+                    help="Run up to N jobs at once, each in its own copy of the checkout "
+                         "(default: every job, up to half the CPUs). 1 runs them one "
+                         "at a time in the checkout itself.")
     ap.add_argument("--allow-host-mutation", action="store_true",
                     help="Run the steps that change this host (sudo, docker prune, rm -rf "
                          "outside the checkout, apt-get remove), skipped-unsafe by "
@@ -1241,7 +1210,7 @@ def main() -> int:
         print(f"ci-local: no .github/workflows under {repo}")
         return 1
 
-    head, dirty = checkout_state(repo)
+    head, dirty = runner.checkout_state(repo)
     # Tags at HEAD: a tag-only tier runs on such a head, as its tag push would.
     tags = runner.head_tags(repo)
 
@@ -1278,13 +1247,6 @@ def main() -> int:
                 print(f"  · {job.display}   ({job.workflow})")
             print("  Some conditional tiers spend money or touch the network.\n")
 
-    global _CLEAN_HOME
-    if args.clean_home:
-        _CLEAN_HOME = Path(tempfile.mkdtemp(prefix="ci-local-home-"))
-        (_CLEAN_HOME / ".claude").mkdir(parents=True, exist_ok=True)
-        # stderr: under --json, stdout is the record and nothing else.
-        print(f"clean HOME: {_CLEAN_HOME}  (no ~/.claude, no installed skills)", file=sys.stderr)
-
     if args.list:
         print_plan(repo, plan)
         return 0
@@ -1297,19 +1259,28 @@ def main() -> int:
         step_timeout, timeout_why = args.timeout, "--timeout"
     else:
         step_timeout, timeout_why = runner.default_step_timeout(*runner.host_load())
+    runnable = [job for job, skip in plan if skip is None]
+    spaces = runner.Workspaces(repo, len(runnable),
+                               args.jobs or runner.default_jobs(len(runnable), os.cpu_count()))
+    if args.clean_home:
+        # stderr: under --json, stdout is the record and nothing else.
+        print(f"clean HOME: {spaces.home_note()}  (no ~/.claude, no installed skills)", file=sys.stderr)
     if not args.json:
         print(f"step timeout {step_timeout} s ({timeout_why}; --timeout N sets it)")
+        print(f"jobs: {spaces.note()}")
 
-    results: list[JobResult] = []
-    for job, skip in plan:
-        if skip is not None:
-            results.append(JobResult(job=job, status="skip", reason=skip.reason,
-                                     unproven=skip.unproven))
-            continue
-        if not args.json:
-            print(f"  {job.display}")
-        results.append(run_job(job, repo, args.tail, echo=not args.json, timeout=step_timeout,
-                               rerun=not args.no_rerun))
+    started = time.time()
+    try:
+        done = iter(runner.run_each(runnable, spaces, not args.json, lambda i, job, say: run_job(
+            job, spaces.checkout(i), args.tail, echo=not args.json, timeout=step_timeout,
+            home=spaces.home(i) if args.clean_home else None, venv=spaces.venv(i), say=say,
+            stop=spaces.stop, rerun=not args.no_rerun)))
+    finally:
+        spaces.close()
+    wall = time.time() - started
+    results: list[JobResult] = [
+        JobResult(job=job, status="skip", reason=skip.reason, unproven=skip.unproven)
+        if skip is not None else next(done) for job, skip in plan]
 
     ran = [r for r in results if r.status != "skip"]
     failed = [r for r in ran if r.status == "fail"]
@@ -1353,7 +1324,15 @@ def main() -> int:
                 "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 # /green's report contract asks how long the whole thing took.
                 # A stated field with no way to obtain it gets omitted or invented.
-                "seconds": round(sum(r.seconds for r in ran), 1),
+                # The wall clock: with jobs at once it is not their sum.
+                "seconds": round(wall, 1),
+                "job_seconds": [{"job": r.job.display, "workflow": r.job.workflow,
+                                 "seconds": round(r.seconds, 1)} for r in ran],
+                # How many ran at once, and where: "clone" (each its own copy)
+                # or "in place", with workspace_why saying why.
+                "jobs_at_once": spaces.at_once,
+                "workspace": spaces.kind,
+                "workspace_why": spaces.why,
                 # Each step's limit: --timeout, or the load-scaled default.
                 "step_timeout": step_timeout,
                 # Jobs that ran with no step failing — as before. Those that
@@ -1435,10 +1414,10 @@ def main() -> int:
             print(f"  | {line}")
         print()
 
-    total_seconds = sum((r.seconds for r in ran), 0.0)
     summary = (
-        f"{len(ran) - len(failed)}/{len(ran)} job(s) passed in {total_seconds:.0f}s"
-        + ("  [clean HOME]" if _CLEAN_HOME else "")
+        f"{len(ran) - len(failed)}/{len(ran)} job(s) passed in {wall:.0f}s"
+        + (f", {spaces.at_once} at once" if spaces.at_once > 1 else "")
+        + ("  [clean HOME]" if args.clean_home else "")
         + (f", {len(failed)} failed" if failed else "")
     )
     if lanes:
