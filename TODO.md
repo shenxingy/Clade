@@ -4899,6 +4899,13 @@ Left out of it on purpose:
   that time a run would have started workers but verified nothing. Decide
   whether a hold that has lasted long enough admits one job at a time, moves the
   gate to another host, or only tells the owner.
+- [ ] 🟡 **Two macOS self-test failures that did not come back.** On
+  2026-11-28, on macOS 26.7.3 with Python 3.14.2, `red_and_flaky_gates_go_back`
+  failed once, and `git_paths_and_env_links` failed in every run of one batch of
+  10. Neither failed again in the six full runs after them, and neither cause
+  was found. A failed run deletes its scratch directory, so if either comes back,
+  rerun it with `--only <scenario> --keep` and read the run's state and logs
+  before changing anything.
 - [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
   rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
   `kimi-usage`, the Claude Code statusline data) before a launch would move work
