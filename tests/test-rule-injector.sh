@@ -1016,7 +1016,7 @@ mutation red settings "the PostToolUse Bash wiring" \
   '"id": "rule-injector-off",
             "description": "Same hook as'
 
-# Bounded parallelism; bash 3.2 has no `wait -n`, so wait oldest-first.
+# Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 RI_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$RI_JOBS" =~ ^[0-9]+$ && "$RI_JOBS" -ge 1 ]] || RI_JOBS=2
 [[ "$RI_JOBS" -gt 16 ]] && RI_JOBS=16
@@ -1035,22 +1035,9 @@ run_mutant() {
   fi
 }
 
-MUT_PIDS=(); MUT_RCS=()
-RI_NEXT=0
-RI_I=0
-while [[ "$RI_I" -lt "$NMUT" ]]; do
-  if [[ $((RI_I - RI_NEXT)) -ge "$RI_JOBS" ]]; then
-    wait "${MUT_PIDS[$RI_NEXT]}"; MUT_RCS[RI_NEXT]=$?
-    RI_NEXT=$((RI_NEXT + 1))
-  fi
-  run_mutant "$RI_I" &
-  MUT_PIDS[RI_I]=$!
-  RI_I=$((RI_I + 1))
-done
-while [[ "$RI_NEXT" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$RI_NEXT]}"; MUT_RCS[RI_NEXT]=$?
-  RI_NEXT=$((RI_NEXT + 1))
-done
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$RI_JOBS"
 
 RI_I=0
 while [[ "$RI_I" -lt "$NMUT" ]]; do

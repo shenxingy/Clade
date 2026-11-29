@@ -598,26 +598,17 @@ mutation red "task-eta: the line loads no model" task-eta.py \
   "model_for_json(config_dir(), time.time()) if '--json' in argv else None" \
   'model_for_json(config_dir(), time.time())'
 
-# Bounded parallelism; bash 3.2 has no `wait -n`, so wait oldest-first.
+# Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 SE_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$SE_JOBS" =~ ^[0-9]+$ && "$SE_JOBS" -ge 1 ]] || SE_JOBS=2
 [[ "$SE_JOBS" -gt 8 ]] && SE_JOBS=8
 SELF="$REPO_ROOT/tests/test-statusline-eta.sh"
-MUT_PIDS=(); MUT_RCS=()
-next=0; i=0
-while [[ "$i" -lt "$NMUT" ]]; do
-  if [[ $((i - next)) -ge "$SE_JOBS" ]]; then
-    wait "${MUT_PIDS[$next]}"; MUT_RCS[next]=$?
-    next=$((next + 1))
-  fi
-  env SE_MUTANT=1 SE_SRC="$SRC" "${MUT_ENV[$i]}" bash "$SELF" > "$MUT_DIR/m$i.log" 2>&1 &
-  MUT_PIDS[i]=$!
-  i=$((i + 1))
-done
-while [[ "$next" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$next]}"; MUT_RCS[next]=$?
-  next=$((next + 1))
-done
+run_mutant() {
+  env SE_MUTANT=1 SE_SRC="$SRC" "${MUT_ENV[$1]}" bash "$SELF" > "$MUT_DIR/m$1.log" 2>&1
+}
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$SE_JOBS"
 
 i=0
 while [[ "$i" -lt "$NMUT" ]]; do

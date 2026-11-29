@@ -428,20 +428,9 @@ run_mutant() {
       bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
   fi
 }
-MUT_PIDS=(); MUT_RCS=(); CL_NEXT=0; CL_I=0
-while [[ "$CL_I" -lt "$NMUT" ]]; do
-  if [[ $((CL_I - CL_NEXT)) -ge "$CL_JOBS" ]]; then
-    wait "${MUT_PIDS[$CL_NEXT]}"; MUT_RCS[CL_NEXT]=$?
-    CL_NEXT=$((CL_NEXT + 1))
-  fi
-  run_mutant "$CL_I" &
-  MUT_PIDS[CL_I]=$!
-  CL_I=$((CL_I + 1))
-done
-while [[ "$CL_NEXT" -lt "$NMUT" ]]; do
-  wait "${MUT_PIDS[$CL_NEXT]}"; MUT_RCS[CL_NEXT]=$?
-  CL_NEXT=$((CL_NEXT + 1))
-done
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$CL_JOBS"
 CL_I=0
 while [[ "$CL_I" -lt "$NMUT" ]]; do
   CL_RC="${MUT_RCS[$CL_I]}"
