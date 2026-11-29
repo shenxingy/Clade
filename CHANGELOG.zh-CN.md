@@ -143,6 +143,10 @@ semantic versioning。
 
 ### 修复
 
+- `run-tasks-parallel.sh` 在每次 `git worktree add` 前后持有的那把本次运行独有的锁（#308），现在是一个以 O_EXCL 方式创建的文件（bash noclobber），而不是 `mkdir`。uutils 0.11.0 之前，`mkdir` 在创建目录的竞态中落败时仍然以 0 退出（uutils #13970），而 0.10.0 正是托管 runner 所用的 Ubuntu 26.04 镜像里默认的 `mkdir`。所以两个任务可能同时拿到这把锁、同时 add。#315 和 #316 的最终 head 在托管 CI 上运行时，`tests/test-worktree-env.sh` 都这样失败过；GNU 和 BSD 的 `mkdir` 不会这样输掉竞态。没有 `flock` 时用的三把后备锁原来也都是 `mkdir`，现在改用同样的锁：`run-tasks-parallel.sh` 的进度文件、`tmux-dispatch.sh` 各 worker 的任务计数器，以及 `ensure-dev-server.sh`。`tests/lib/lock-fixtures.sh` 为测试套件提供一个会这样输掉竞态的 `mkdir`，以及一个去掉某个命令的 PATH：
+  - `tests/test-worktree-env.sh` 检查任意两个 add 不重叠，这条检查现在在任何主机上都能抓到旧锁：3 次运行中 3 次三个任务同时持有锁。换成新锁后 3 次全部通过。
+  - `tests/test-ensure-dev-server.sh` 在隐藏 `flock` 的情况下再跑一遍四个调用方的竞态：旧的后备锁让四个调用方都启动了服务器，新锁只让一个启动。它的清理步骤现在按端口结束所有玩具服务器，因为锁失效时启动的服务器不一定记录在状态文件里。
+  - 新增 `tests/test-tmux-dispatch.sh`：用脚本里的模板同时跑四个 `tmux-dispatch.sh` worker，分别在有和没有 `flock` 的情况下运行，要求每个任务恰好执行一次。旧的后备锁 6 次运行中 6 次都把任务执行了两遍。在脚本副本里换回旧锁，或去掉释放锁的那一步，都会让套件变红；不改变行为的对照保持绿色。
 - `run-tasks-parallel.sh` 不再因为同一批的兄弟任务而丢任务。各任务同时创建自己的 worktree，git 在这一步有两个竞态。`git worktree add` 会读取所有其他 worktree 的记录，读到兄弟任务的 add 还没写完的记录时就会失败（`fatal: failed to read .git/worktrees/task-2/commondir: Success`）。每个任务开始时跑的 `git worktree prune`，则会删掉 add 已经建好、但还没加锁的记录。丢掉的任务报 "Could not create worktree"，白白用掉它的目标项被搁置前仅有的三次尝试之一。2026-11-27 实测，8 到 16 份 `tests/test-loop-goal.sh` 钉在一到两个核上：
   - 修复前 56 次失败 3 次；
   - 只挪走 prune 时 288 次失败 10 次，可见单挪 prune 修不好这个测试；从失败运行里抓到的唯一一条 git 报错是 add 与 add 的竞态。托管 CI 也这样失败过一次："its landing sibling keeps running every iteration (got 3)"；

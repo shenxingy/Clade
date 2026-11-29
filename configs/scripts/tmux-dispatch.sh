@@ -140,9 +140,10 @@ while true; do
             if command -v flock &>/dev/null; then
                 flock -x 9
             else
-                # macOS fallback: mkdir-based atomic lock
-                while ! mkdir "${COUNTER_FILE}.lockdir" 2>/dev/null; do sleep 0.05; done
-                trap 'rmdir "${COUNTER_FILE}.lockdir" 2>/dev/null' EXIT
+                # No flock (macOS): spin on an O_EXCL create. Not a mkdir: before
+                # uutils 0.11.0 a mkdir that loses a race still exits 0.
+                until ( set -C; : > "${COUNTER_FILE}.held" ) 2>/dev/null; do sleep 0.05; done
+                trap 'rm -f "${COUNTER_FILE}.held"' EXIT
             fi
             current=$(cat "$COUNTER_FILE")
             if [[ "$current" -gt "$TOTAL" ]]; then

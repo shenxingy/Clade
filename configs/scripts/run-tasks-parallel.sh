@@ -222,15 +222,15 @@ detect_conflicts() {
 
 update_progress() {
   local status="$1" current="${2:-0}" total="${3:-0}" success="${4:-0}" failed="${5:-0}"
-  local _lock_dir="$PROGRESS_FILE.lockdir"
+  local _lock_file="$PROGRESS_FILE.held"
   (
     # Cross-platform file locking
     if command -v flock &>/dev/null; then
       flock -x 200
     else
-      # macOS fallback: simple retry-based lock using mkdir (atomic)
-      while ! mkdir "$_lock_dir" 2>/dev/null; do sleep 0.1; done
-      trap "rmdir '$_lock_dir' 2>/dev/null" EXIT
+      # No flock (macOS): spin on an O_EXCL create (see the worktree lock).
+      until ( set -C; : > "$_lock_file" ) 2>/dev/null; do sleep 0.1; done
+      trap "rm -f '$_lock_file'" EXIT
     fi
     cat > "$PROGRESS_FILE" <<EOF
 TIMESTAMP=$TIMESTAMP
@@ -351,15 +351,19 @@ run_task_in_worktree() {
   # 10 of 288 runs on it. The lock lives in this run's own RESULTS_DIR, so a run
   # killed while holding it cannot block the next one. No `git worktree prune`
   # here either: the one prune runs before any task starts (see the launch).
+  # The lock is a file created O_EXCL (bash noclobber), not a mkdir: before
+  # uutils 0.11.0, the default mkdir on Ubuntu 26.04 (0.10.0, the hosted CI
+  # runner), a mkdir that loses a race to create the directory still exits 0
+  # (uutils #13970), so two tasks both took this lock and added at once.
   local add_lock="$RESULTS_DIR/worktree-add.lock" add_err add_rc=0
-  until mkdir "$add_lock" 2>/dev/null; do sleep 0.1; done
+  until ( set -C; : > "$add_lock" ) 2>/dev/null; do sleep 0.1; done
   if [[ -d "$wt_dir" ]]; then
     git worktree remove "$wt_dir" --force 2>/dev/null || rm -rf "$wt_dir"
   fi
   git branch -D "$branch_name" 2>/dev/null || true
   git branch "$branch_name" "$MAIN_BRANCH" 2>/dev/null
   add_err=$(git worktree add "$wt_dir" "$branch_name" 2>&1 >/dev/null) || add_rc=$?
-  rmdir "$add_lock"
+  rm -f "$add_lock"
   if [[ $add_rc -ne 0 ]]; then
     echo "[$task_idx] FAILED: Could not create worktree: ${add_err//$'\n'/ }"
     return 1

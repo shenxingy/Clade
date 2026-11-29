@@ -226,6 +226,13 @@ fi
 exec "$REAL_GIT" "\$@"
 EOF
 chmod +x "$TMP/gitshim/git"
+# And a mkdir that loses a race the way the hosted runner's does (see
+# tests/lib/lock-fixtures.sh). The runner's lock was a mkdir, so there two
+# tasks could both take it: this case failed on a hosted run with two adds open
+# at once, and never on GNU or BSD mkdir.
+# shellcheck source=lib/lock-fixtures.sh
+. "$REPO_ROOT/tests/lib/lock-fixtures.sh"
+racy_mkdir "$TMP/gitshim"
 TASKS3="$TMP/tasks3.txt"
 for n in 1 2 3; do
   printf '===TASK===\nmodel: haiku\ntimeout: 60\nretries: 0\n---\nRecord worktree env state %s\n' "$n"

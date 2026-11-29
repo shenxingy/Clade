@@ -31,7 +31,7 @@ mkdir -p "$CLAUDE_DIR"
 
 STATE_FILE="$CLAUDE_DIR/dev-server.json"
 LOCK_FILE="$CLAUDE_DIR/dev-server.lock"
-LOCK_DIR="$CLAUDE_DIR/dev-server.lockdir"
+LOCK_HELD="$CLAUDE_DIR/dev-server.held"
 
 # ─── Port resolution ────────────────────────────────────────────────
 PORT="${1:-}"
@@ -141,9 +141,10 @@ _ensure_locked() {
   if command -v flock &>/dev/null; then
     flock -x 200
   else
-    # macOS-without-flock fallback: portable atomic mkdir spin-lock.
-    while ! mkdir "$LOCK_DIR" 2>/dev/null; do sleep 0.1; done
-    trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT
+    # macOS-without-flock fallback: spin on an O_EXCL create. Not a mkdir:
+    # before uutils 0.11.0 a mkdir that loses a race still exits 0.
+    until ( set -C; : > "$LOCK_HELD" ) 2>/dev/null; do sleep 0.1; done
+    trap 'rm -f "$LOCK_HELD"' EXIT
   fi
   _ensure_locked
 ) 200>"$LOCK_FILE"
