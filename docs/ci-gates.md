@@ -461,7 +461,8 @@ bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*
 #     which starts the next mutant as soon as any one ends;
 #     tests/test-mutant-dispatch.sh pins it. Three suites test a lock where
 #     mkdir is not one, through tests/lib/lock-fixtures.sh: worktree-env,
-#     ensure-dev-server and tmux-dispatch.
+#     ensure-dev-server and tmux-dispatch. ensure-dev-server bounds each call
+#     with tests/lib/with-timeout.sh, a timeout that a stock Mac has.
 for t in loop checks commit-archeology skill-routing pr-scope-policy audit worktree-env \
          rule-injector mailbox-drain correction-pairing sync-store hooks hook-provenance \
          worker-checkpoint \
