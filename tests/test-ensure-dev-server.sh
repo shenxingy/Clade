@@ -70,23 +70,24 @@ case "$SANDBOX" in
   *) echo "FATAL: sandbox '$SANDBOX' not under /tmp — aborting"; exit 1 ;;
 esac
 _SPAWNED_PIDS=()
-_TOY_PORTS=()
 cleanup() {
   for p in "${_SPAWNED_PIDS[@]:-}"; do
     [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null
     [[ -n "$p" ]] && kill -9 -- "-$p" 2>/dev/null  # process group too
   done
-  # A broken lock lets several callers each start a server, and they share one
-  # pid file, so the state file can name a server that already exited while
-  # the one serving the port runs on. End every toy server by its port. A
+  # The pid in a state file is not always enough. A broken lock lets several
+  # callers each start a server, and they share one pid file, so the state file
+  # can name a server that already exited while the one serving the port runs
+  # on. And a server started without setsid leads no process group, so the
+  # group kill above misses its children. End every toy server by its port. A
   # fixed-string match: as a pattern, `PORT||` matches any process.
   local port pid
-  for port in "${_TOY_PORTS[@]:-}"; do
+  while read -r port; do
     [[ "$port" =~ ^[0-9]+$ ]] || continue
     for pid in $(ps -eo pid=,args= | grep -F "listen(process.env.PORT||$port)" | awk '{print $1}'); do
       kill -9 "$pid" 2>/dev/null
     done
-  done
+  done < <(cat "$SANDBOX/toy-ports" 2>/dev/null)
   rm -rf "$SANDBOX"
 }
 trap cleanup EXIT
@@ -97,7 +98,10 @@ trap cleanup EXIT
 toy_project() {
   # $1 = subdir name, $2 = port
   local dir="$SANDBOX/$1"
-  _TOY_PORTS+=("$2")
+  # Callers take the dir from $(toy_project ...), a subshell, so an array this
+  # appended to never reached cleanup, and until 2026-11-28 the cleanup by port
+  # ended nothing. A file outlives the subshell.
+  echo "$2" >> "$SANDBOX/toy-ports"
   mkdir -p "$dir/.claude"
   cat > "$dir/package.json" <<EOF
 {"name":"toy","scripts":{"dev":"node -e \\"require('http').createServer((req,res)=>res.end('ok')).listen(process.env.PORT||$2)\\""}}
