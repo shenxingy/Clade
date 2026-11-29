@@ -9,6 +9,7 @@ versioning for the `clade-mcp` Python package and tagged public releases.
 
 ### Changed
 
+- `.claude/pre-commit.sh`, which `committer` runs, checks a sixth generated surface: `mcp-package/skills/`, the copy of the skills `mcp-package/skills.list` names. It regenerates the copy into a scratch directory and compares, as the `Syntax Check` job's drift gate does. That takes a few seconds, so a commit runs it only when it stages `configs/skills/`, the list or the copy; with nothing staged, as in `merge-check.sh` or a run by hand, it always runs. A stale copy failed 1 of the 100 failed hosted runs from 2026-08-15 to 2026-11-28, and on 2026-11-28 a local gate, 8 minutes in.
 - The NOW template says how concurrent sessions share the file: each changes only its own workstream's line, in its own branch, and a merge conflict there means two branches changed neighbouring lines, so both are kept. `docs/how-it-works.md` gives the measured merge behaviour.
 - `check-roadmap-authority.py` holds `docs/NOW.md` to the rules of the other state documents: it states its role and carries no unchecked `- [ ]`, so it cannot become a second list of open work. The NOW template gains a "Needs a decision" table, and this repository keeps its own `docs/NOW.md`.
 - Session start now separates current work from stale state.

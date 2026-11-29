@@ -10,8 +10,9 @@
 # took tests/test-kimi-hooks.sh to 1,577; and a byte ceiling on
 # configs/CLAUDE.md, measured on one PR's base, was already 80 bytes short of
 # what another PR had just merged. Each PR's gate tested its own head, so none
-# could see it. The five drift gates are here for the same reason: two PRs that
-# each regenerated a surface can merge into a tree neither regenerated.
+# could see it. The drift gates are here for the same reason, all six of them,
+# since nothing is staged here: two PRs that each regenerated a surface can merge
+# into a tree neither regenerated.
 #
 # It must stay seconds (about 3 s on aries): it runs once per merge, and it is
 # not a second gate — ci-local.py on the PR head is the gate.
