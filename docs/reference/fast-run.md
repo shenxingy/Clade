@@ -137,6 +137,9 @@ at most one every 30 seconds, never a land job, and the last job only below half
 the floor. Each worker, prepare and verify job runs in its own `systemd-run
 --user` scope with `MemoryMax=worker_memory_max_gib` and `MemorySwapMax=0` where a
 user manager works; `CLADE_FAST_RUN_SCOPES=0` turns scopes off.
+`CLADE_FAST_RUN_FIXED_HOST`, a JSON object with `mem_available` and `cgroup_room`
+in bytes and `load_per_cpu`, replaces what the daemon measures; the self-test
+sets it, and the daemon's log names it when it is set.
 
 ## Effort
 
@@ -206,7 +209,9 @@ other repository gets the local ledger, which applies the same guards.
 `python3 configs/scripts/fast-run.py --self-test` runs every end-to-end scenario
 and unit group at once, in seconds: real git, worktrees, ledger, jobs and
 liveness, with `fast_run_fakes.py` standing in for the agent CLIs, gh,
-`land-pr.py` and `ci-local.py`. `orchestrator/tests/can_fire/fast_run.py`
+`land-pr.py` and `ci-local.py`. Every dispatcher in it, the detached daemon
+`unblock` starts included, measures a fixed host, so it passes on a busy host
+and under a 4 GiB cgroup cap. `orchestrator/tests/can_fire/fast_run.py`
 removes the dispatcher's guards one at a time and requires the self-test to go
 red for each, beside no-op edits that must keep it green.
 `orchestrator/tests/test_fast_run.py` checks that the real `land-pr.py`,

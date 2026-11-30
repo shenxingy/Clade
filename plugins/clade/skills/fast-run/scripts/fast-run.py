@@ -320,7 +320,15 @@ def run_daemon(run_dir: Path) -> int:
     # gate need the caller's PATH and credentials (an nvm node outside it broke a gate once).
     os.environ.update(env)
     # CLADE_FAST_RUN_SCOPES=0 runs jobs without systemd scopes (a host whose user manager misbehaves).
-    engine = fast_run_engine.Engine(run_dir, env=env, scopes=os.environ.get("CLADE_FAST_RUN_SCOPES", "1") != "0")
+    # CLADE_FAST_RUN_FIXED_HOST, a JSON object, replaces this host's memory and load in every
+    # admission. The self-test sets it, so the daemon `unblock` starts there never waits on the
+    # host that runs the test.
+    fixed = os.environ.get("CLADE_FAST_RUN_FIXED_HOST")
+    host = json.loads(fixed) if fixed else None
+    if host is not None and not isinstance(host, dict):
+        raise SystemExit("fast-run: CLADE_FAST_RUN_FIXED_HOST must be a JSON object")
+    engine = fast_run_engine.Engine(run_dir, env=env, scopes=os.environ.get("CLADE_FAST_RUN_SCOPES", "1") != "0",
+                                    probe=None if host is None else host.copy)
 
     def request_stop(signum: int, _frame: Any) -> None:
         engine.stopping = True
@@ -328,6 +336,9 @@ def run_daemon(run_dir: Path) -> int:
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
     print(f"[{time.strftime('%H:%M:%S')}] dispatcher {os.getpid()} runs {run_dir.name}", flush=True)
+    if host is not None:
+        print(f"[{time.strftime('%H:%M:%S')}] memory and load come from CLADE_FAST_RUN_FIXED_HOST, "
+              f"not this host: {fixed}", flush=True)
     return engine.run()
 
 

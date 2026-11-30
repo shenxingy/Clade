@@ -11,9 +11,10 @@ fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
 ci-local.py. Scenarios run at once; the first failure stops the others (they
 report SKIP), so a broken guard turns red in seconds. Nothing touches the
 network, the owner's git config, ~/.clade, or systemd (the daemon scenario runs
-it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's load:
-the plans set max_load_per_cpu to its maximum, and the load gate is checked
-against a fixed host instead.
+it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's memory or
+load: every dispatcher measures a fixed host instead (the daemon `unblock`
+starts gets one through CLADE_FAST_RUN_FIXED_HOST), and the admission gates are
+checked against fixed hosts of their own.
 
     python3 fast-run.py <the self-test flag> [--only NAME,NAME] [--keep]
 
@@ -53,6 +54,13 @@ FAKES = HERE / "fast_run_fakes.py"
 GIB = 1024 ** 3
 ABORT = threading.Event()
 HOST = {"mem_available": 64 * GIB, "cgroup_room": None, "load_per_cpu": 0.1}
+# What the daemon `unblock` starts measures instead of this host (CLADE_FAST_RUN_FIXED_HOST).
+# It measured this host until 2026-11-30, and the host twice held its verify past the
+# scenario's 45 s: a load of 3.4 to 4.1 per CPU (2026-11-28, a 32-core host), then a cgroup
+# cap of 4 GiB (`systemd-run -p MemoryMax=4G`, 2026-11-30), under which a verify job,
+# estimated at 4 GiB, never fits. No host this runs on has 4096 GiB available, so a status
+# that shows it proves the daemon measured this dict.
+DAEMON_HOST = dict(HOST, mem_available=4096 * GIB)
 SCENARIOS: list[Callable[[Path], None]] = []
 CLI: Any = None
 
@@ -114,6 +122,7 @@ def configure_env(root: Path) -> None:
     os.environ.update({"GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
                        "CLADE_FAST_RUN_CONFIG": str(root / "no-private-config.json"),
                        "CLADE_FAST_RUN_SCOPES": "0",
+                       "CLADE_FAST_RUN_FIXED_HOST": json.dumps(DAEMON_HOST),
                        # A worker must never inherit this: a nested `claude -p` refuses to start.
                        "CLAUDECODE": "1"})
 
@@ -163,13 +172,8 @@ class World:
 
     def settings(self, **over: Any) -> dict[str, Any]:
         fake = [sys.executable, "-S", str(FAKES)]
-        # max_load_per_cpu at its maximum: the daemon `unblock` starts measures this host, and
-        # verify and gate jobs wait while its load per CPU is above the setting. At 3.4 to 4.1
-        # per CPU (2026-11-28, a 32-core host) the default 3.0 held that scenario's verify past
-        # its 45 s. The gate itself is checked against a fixed host, in
-        # load_holds_verify_and_gate_never_workers and admission_shedding_and_unknown_writes.
         base: dict[str, Any] = {"poll_seconds": 0.05, "stall_seconds": 30, "backoff_seconds": 0.01, "backoff_cap_seconds": 0.05,
-                "rate_limit_cooldown_seconds": 60, "memory_floor_gib": 0, "max_load_per_cpu": 1000, "max_attempts": 4,
+                "rate_limit_cooldown_seconds": 60, "memory_floor_gib": 0, "max_attempts": 4,
                 "worktree_root": str(self.dir / "wt"), "slots": {"claude": 2, "codex": 2, "kimi": 1},
                 "commands": {r: [*fake, "agent", "--runtime", r] for r in plans.RUNTIMES}}
         base["commands"].update({"gh": [*fake, "gh"], "land": [*fake, "land"], "ci_local": [*fake, "ci"]})
@@ -503,6 +507,10 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
         if pid and CLI.daemon_alive(run_dir):
             os.kill(pid, signal.SIGTERM)
         raise Aborted()
+    # On a roomy, idle host the daemon finishes either way; only its status shows which host it measured.
+    measured = json.loads((run_dir / "status.json").read_text())["host"]
+    check((measured.get("mem_available_gib") or 0) > 4000,
+          f"the daemon measured the host this runs on, not CLADE_FAST_RUN_FIXED_HOST: {measured}")
     second = w.prompts("b")[1]
     check("## Note from the owner" in second and note in second, "the unblock note never reached the worker")
     check(w.remote_file("c.txt") == "good\n", "c did not run once b merged")
