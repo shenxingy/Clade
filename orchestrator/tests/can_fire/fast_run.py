@@ -79,9 +79,10 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("an admission reserves the memory it admitted for the rest of the tick",
          '        if avail is not None:\n            self.host["mem_available"] = avail - need',
          '        if False:\n            self.host["mem_available"] = avail - need'),
-        # The load gate, and which jobs pass through it. The self-test's plans raise
-        # max_load_per_cpu to its maximum, so only load_holds_verify_and_gate_never_workers
-        # (and the admission unit check, for the first) can see these.
+        # The load gate, and which jobs pass through it. Every dispatcher in the self-test
+        # measures a fixed host at a load of 0.1 per CPU, so only
+        # load_holds_verify_and_gate_never_workers (and the admission unit check, for the
+        # first) can see these.
         ("a load above max_load_per_cpu holds a job",
          '        if load_matters and load is not None and load > float(self.settings["max_load_per_cpu"]):',
          "        if False:"),
@@ -189,6 +190,11 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("one dispatcher per run",
          "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    except OSError:\n        lock.close()",
          "        pass\n    except OSError:\n        lock.close()"),
+        # Without it the self-test's daemon waits on the host that runs it: a 4 GiB cgroup cap
+        # held its verify for good (2026-11-30). The log line stays, so only the status shows it.
+        ("the daemon measures the fixed host CLADE_FAST_RUN_FIXED_HOST names",
+         "                                    probe=None if host is None else host.copy)",
+         "                                    probe=None)"),
     ],
 }
 
