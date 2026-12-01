@@ -39,10 +39,12 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 HERE = Path(__file__).absolute().parent
 if str(HERE) not in sys.path:
@@ -686,7 +688,7 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     check(summary[2] == "**1 of 3 tasks merged; 1 need you and 1 wait on them.**", f"summary opens with {summary[:3]}")
     # The owner answers: `unblock` starts a real daemon process, as it would for them.
     CLI.cmd_unblock(SimpleNamespace(repo=str(w.repo), run="st-blocked", task="b", note=note,
-                                    reset_attempts=False, clear_runtimes=False, no_systemd=True))
+                                    reset_attempts=False, clear_runtimes=False, own=[], no_systemd=True))
     deadline = time.time() + hang_guard(45)
     state: dict[str, Any] = {}
     while time.time() < deadline:
@@ -716,6 +718,67 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     second = w.prompts("b")[1]
     check("## Note from the owner" in second and note in second, "the unblock note never reached the worker")
     check(w.remote_file("c.txt") == "good\n", "c did not run once b merged")
+
+
+@contextmanager
+def daemon_lock_held(run_dir: Path) -> Iterator[None]:
+    """Another process holds the run's daemon lock, as a live dispatcher does, so the CLI's
+    `unblock` only queues its command and starts no daemon of its own."""
+    holder = subprocess.Popen([sys.executable, "-S", "-c",
+                               "import fcntl, sys; f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+                               "print('held', flush=True); sys.stdin.read()", str(run_dir / "daemon.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout is not None and holder.stdin is not None  # both are PIPE above
+    try:
+        check(holder.stdout.readline().strip() == "held", "the lock-holder fixture did not take the lock")
+        yield
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+
+
+@scenario
+def unblock_adds_a_file_to_a_task(root: Path) -> None:
+    """A worker that needs a file outside its task reports BLOCKED, and `unblock --own` lets it in.
+
+    Until 2026-12-01 nothing could: the scope check reads the whole branch, so a file the owner
+    committed for the task went back as out of scope, and a follow-up run for the file was
+    refused while the blocked task held the rest. That day a worker stopped at a count of
+    scripts that docs/facts.json states, a file its task did not own.
+    """
+    w = World(root, "own")
+    w.script({"agent": {"a": ["blocked:other.txt is outside my files", "outside"], "b": ["blocked:needs a key"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b"}, {"key": "c", "depends_on": ["a"]}]))
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked", "b": "blocked", "c": "waiting"}, f"phases {phases(e)}")
+    # Refused, with nothing queued: a path b holds (nothing orders a and b), the root, a path
+    # outside the repository, and a path an unfinished task of another run holds.
+    w.start(w.plan([{"key": "x", "owns": ["held.txt"]}], plan_id="st-own-2"))
+    for paths, needles in ((["b.txt"], ("task b (blocked)", "b.txt")), (["."], ("repository root",)),
+                           (["../up.txt"], ("parent traversal",)), (["held.txt"], ("run st-own-2", "held.txt"))):
+        refused(partial(CLI.queue_unblock, run_dir, "a", own=paths), *needles, kind=CLI.Refused)
+    check(not list((run_dir / "commands").glob("*")), "a refused unblock --own queued a command")
+    # Accepted through the command line: other.txt, and c.txt, which c owns but c waits for a.
+    # a.txt is a's already and adds nothing.
+    with daemon_lock_held(run_dir):
+        rc = CLI.main(["unblock", "--repo", str(w.repo), "--run", "st-own", "--task", "a", "--note",
+                       "other.txt is yours now", "--own", "other.txt", "--own", "c.txt", "--own", "a.txt"])
+    check(rc == 0, f"unblock --own exited {rc}")
+    queued = [json.loads(p.read_text()) for p in (run_dir / "commands").glob("*.json")]
+    check([q.get("own") for q in queued] == [["c.txt", "other.txt"]], f"queued {queued}")
+    # The run holds other.txt from the moment the owner asks, not from the daemon's next tick.
+    refused(lambda: w.start(w.plan([{"key": "y", "owns": ["other.txt"]}], plan_id="st-own-3")),
+            "run st-own task a", "other.txt", kind=CLI.Refused)
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "merged", "b": "blocked", "c": "merged"}, f"after unblock --own: phases {phases(e)}")
+    check(w.remote_file("other.txt") == "not mine\n", "the file the owner added did not reach main")
+    check(e.state["tasks"]["a"]["owns_added"] == ["c.txt", "other.txt"],
+          f"owns_added {e.state['tasks']['a']['owns_added']}")
+    check("  - other.txt" in w.prompts("a")[1], "the brief after unblock --own does not list the added file")
+    body = (run_dir / "pr" / "a.md").read_text()
+    check("`other.txt`" in body and "added by the owner" in body, f"the PR body hides the added files: {body[:700]}")
+    check(any(x["event"] == "owns-added" and "other.txt" in x.get("detail", "") for x in events(run_dir)),
+          "no owns-added event")
 
 
 @scenario
@@ -757,6 +820,10 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
             "st-overlap-1", "a.txt", kind=CLI.Refused)
     check(not (first.parent / "st-overlap-2").exists(), "a refused start left a run directory")
     w.start(w.plan([{"key": "y", "owns": ["b.txt"]}], plan_id="st-overlap-3"))
+    # A path an `unblock --own` added is held as the plan's own paths are, until the task merges.
+    (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "blocked", "owns_added": ["more.txt"]}}}))
+    refused(lambda: w.start(w.plan([{"key": "m", "owns": ["more.txt"]}], plan_id="st-overlap-7")),
+            "st-overlap-1", "more.txt", kind=CLI.Refused)
     (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "merged"}}}))
     w.start(w.plan([{"key": "x", "owns": ["a.txt"]}], plan_id="st-overlap-4"))
     refused(lambda: w.start(w.plan([{"key": "a"}], plan_id="st-overlap-1")), "already exists", kind=CLI.Refused)

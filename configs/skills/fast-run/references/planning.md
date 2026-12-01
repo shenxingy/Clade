@@ -26,7 +26,7 @@ one task, however many files it touches.
 | `title` | A Conventional Commit subject; it becomes the pull request's title. |
 | `description` | The worker's whole brief: it sees this, the repository and its agent instructions, nothing else. Say what to change and where, the edge cases, and what not to touch. |
 | `acceptance` | What is true when the task is done, in one or two lines. |
-| `owns` | Literal paths relative to the repository root; a directory covers what is inside it. Include the task's tests and any file it regenerates. |
+| `owns` | Literal paths relative to the repository root; a directory covers what is inside it. Include the task's tests, any file it regenerates, and any file that states a fact the task changes, such as a count of files that a docs check derives. |
 | `depends_on` | Only real dependencies: this task needs another's merged code or output. |
 | `verify` | A shell command that exits 0 only when this task is done: its own tests, a targeted check. It runs in the task's worktree after the `Env bootstrap:` line, with `.venv` and `node_modules` linked from the main checkout. The full gate runs anyway. |
 | `kind` | `implement` (default), `fix`, `review`, `docs`, `verify`, `collect`, `inventory`, `classify`. |
