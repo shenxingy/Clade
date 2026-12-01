@@ -111,8 +111,10 @@ branch rule that admits merges only at certain times) is landed again with the
 same gate record, after `backoff_seconds` doubling up to `backoff_cap_seconds`,
 and runs no worker, verify or gate. It blocks only once the forge has kept
 refusing for `land_refused_minutes`, and the reason quotes the forge's last
-answer; 0 blocks on the first refusal. Refusals do not use up the three tries of
-19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
+answer; 0 blocks on the first refusal. Each refusal is a `land-refused` event in
+`events.jsonl` that carries the numbers that decided it (`refusal`, `elapsed`,
+`delay`, `window`, `retry`), the one that blocks too. Refusals do not use up the
+three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
 other exit blocks.
 
 ## How it keeps going

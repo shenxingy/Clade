@@ -14,7 +14,11 @@ network, the owner's git config, ~/.clade, or systemd (the daemon scenario runs
 it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's memory or
 load: every dispatcher measures a fixed host instead (the daemon `unblock`
 starts gets one through CLADE_FAST_RUN_FIXED_HOST), and the admission gates are
-checked against fixed hosts of their own.
+checked against fixed hosts of their own. Nor does a check time this host: it
+reads the dispatcher's own record. The waits left on this host's clock allow far
+more than a busy host needs: a limit on a whole run only catches a hang and
+stretches on a loaded host (hang_guard), a TERM has 3 s to stop a job that the
+KILL would stop at 10, and two workers have 10 s to meet.
 
     python3 fast-run.py <the self-test flag> [--only NAME,NAME] [--keep]
 
@@ -35,6 +39,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Sequence
@@ -81,6 +86,23 @@ def scenario(fn: Callable[[Path], None]) -> Callable[[Path], None]:
 def check(condition: Any, message: str) -> None:
     if not condition:
         raise Failure(message)
+
+
+def hang_guard(seconds: float) -> float:
+    """A limit that only catches a hang: `seconds`, stretched up to 3 times on a loaded host.
+
+    Every scenario runs at once, beside whatever else the host runs, and no check may time the
+    host instead of the dispatcher. Measured 2026-12-01 on a 32-core host: with eight
+    self-tests at once, the slowest scenario took 30 s at 3.3 to 4.6 per CPU, and about 50 s
+    at 4.4 to 5.7, past 45 s; fixed limits of 15 s had already failed correct runs. The
+    stretch starts at 2 per CPU, and a hang still fails within 135 s, inside the 180 s that
+    test_self_tests_can_fire.py gives a whole self-test.
+    """
+    try:
+        per_cpu = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (AttributeError, OSError):   # no load average on this platform, or none readable
+        per_cpu = 0.0
+    return seconds * min(3.0, max(1.0, per_cpu / 2))
 
 
 def refused(call: Callable[[], Any], *needles: str, kind: type[BaseException] = Exception) -> str:
@@ -211,13 +233,14 @@ class World:
         return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick,
                               probe=probe or (lambda: dict(HOST)))
 
-    def run(self, run_dir: Path, *, seconds: float = 45, on_tick=None,
+    def run(self, run_dir: Path, *, on_tick=None,
             probe: Callable[[], dict[str, Any]] | None = None) -> engines.Engine:
         engine = self.engine(run_dir, on_tick, probe)
+        seconds = hang_guard(45)
         rc = engine.run(deadline=time.time() + seconds)
         if ABORT.is_set():
             raise Aborted()
-        check(rc == 0, f"the run did not finish within {seconds:g} s; phases {phases(engine)}; "
+        check(rc == 0, f"the run did not finish within {seconds:.0f} s; phases {phases(engine)}; "
                        f"waiting for {waits(engine.state)}; "
                        f"last events {[e['event'] for e in events(run_dir)[-8:]]}")
         failures = self.jsonl("git-failures")
@@ -240,6 +263,13 @@ class World:
     def gh(self) -> dict[str, Any]:
         path = self.dir / "fake" / "gh.json"
         return json.loads(path.read_text()) if path.is_file() else {"prs": {}}
+
+    def release(self, key: str) -> None:
+        """Let task `key`'s worker scripted `hold:N` go on (fast_run_fakes.py)."""
+        path = self.dir / "fake" / f"release-{key}"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
 
 
 def phases(engine: engines.Engine) -> dict[str, str]:
@@ -375,15 +405,20 @@ def red_verify_goes_back_with_its_output(root: Path) -> None:
 
 @scenario
 def stalled_worker_is_stopped_and_continued(root: Path) -> None:
+    """A worker silent for stall_seconds (1 s) is stopped by the stall check, not by its 9 s timeout.
+
+    The kill reason is the proof: had the timeout come first, it would have named itself. Until
+    2026-12-01 the scenario also had to end within 8 s of this host's clock, both attempts,
+    verify, gate and land; a loaded host took 14.3 s, on an unchanged base too. That timed the
+    host. Stopping a job on TERM, not on the KILL ten seconds later, is job_lifecycle's check.
+    """
     w = World(root, "stall")
     w.script({"agent": {"a": ["stall:60", "ok"]}})
-    started = time.time()
     e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}], stall_seconds=1.0)))
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
     first = e.state["tasks"]["a"]["history"][0]
     check((first.get("kill") or "").startswith("stall:"), f"attempt 1 ended by {first.get('kill')}, not the stall check")
     check("was stopped (stall:" in w.prompts("a")[1], "attempt 2 was not told why attempt 1 stopped")
-    check(time.time() - started < 8, f"a 1 s stall took {time.time() - started:.1f} s to clear")
 
 
 @scenario
@@ -425,7 +460,11 @@ def rate_limit_moves_to_another_runtime_free(root: Path) -> None:
     check([h["runtime"] for h in t["history"]] == ["claude", "codex"], f"runtimes {[h['runtime'] for h in t['history']]}")
     check(t["history"][0]["outcome"] == "rate-limited", f"attempt 1 outcome {t['history'][0]['outcome']}")
     check(t["attempt"] == 1, f"a rate limit spent an attempt: {t['attempt']} counted")
-    check(e.state["runtimes"]["claude"]["cooldown_until"] > time.time() + 30, "claude was not cooled down")
+    # Counted from when the dispatcher saw the limit, not from the end of the scenario, which a
+    # loaded host can reach more than 30 s later (2026-12-01).
+    seen = datetime.fromisoformat(t["history"][0]["ended"]).timestamp()
+    cooled = e.state["runtimes"]["claude"]["cooldown_until"] - seen
+    check(cooled >= 59, f"claude was cooled down for {cooled:.0f} s after its rate limit, not the 60 s set")
     handoff = ledger_task(run_dir, e, "a")["metadata"].get("clade_handoff") or {}
     check(handoff.get("from", "").startswith("claude-") and handoff.get("to", "").startswith("codex-"),
           f"the ledger shows no claude → codex handoff: {handoff}")
@@ -532,37 +571,59 @@ def refused_merge_is_landed_again_without_a_new_gate(root: Path) -> None:
     # not given yet, a merge window (2026-11-30: four tasks of one run blocked at once on it while
     # they waited for a release slot). The dispatcher lands again with the same gate record after
     # a growing delay, and blocks with the forge's last answer only after land_refused_minutes.
-    # Runtimes are pinned because the fakes count calls per runtime.
-    w = World(root, "refused")
+    # Runtimes are pinned because the fakes count calls per runtime. No check here times the host:
+    # task a gets the default hour, so its two retries never race the window, and b's window is
+    # read back from the dispatcher's own land-refused records.
     refusal = f"exit:18:{FORGE_SAID}"
-    w.script({"land": {"a": [refusal, refusal, "merge"], "b": [refusal]}})
-    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"}],
-                             land_refused_minutes=0.05))
-    e = w.run(run_dir, seconds=25)
-    check(phases(e) == {"a": "merged", "b": "blocked"},
-          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
-    seen = events(run_dir)
 
-    def lands(key: str) -> list[dict[str, Any]]:
+    def lands(w: World, key: str) -> list[dict[str, Any]]:
         return [c for c in w.jsonl("land-calls") if c["key"] == key]
 
-    def gates(key: str) -> list[str]:
+    def gates(w: World, key: str) -> list[str]:
         return [c["head"] for c in w.jsonl("ci-calls") if c["key"] == key]
 
-    for key in "ab":
-        check(len(gates(key)) == 1 and len(w.prompts(key)) == 1,
-              f"{key}'s refused merge ran a new gate or worker: gates on {gates(key)}, "
+    def landed_once_gated_once(w: World, key: str) -> None:
+        check(len(gates(w, key)) == 1 and len(w.prompts(key)) == 1,
+              f"{key}'s refused merge ran a new gate or worker: gates on {gates(w, key)}, "
               f"{len(w.prompts(key))} briefs")
-        heads = {c["argv"][c["argv"].index("--record") + 1] for c in lands(key)}
-        check(len(heads) == 1, f"{key} landed with more than one gate record: {heads}")
-    check(len(lands("a")) == 3, f"a was landed {len(lands('a'))} times, not 3")
-    refused_events = [x for x in seen if x.get("task") == "a" and x.get("event") == "land-refused"]
-    check(len(refused_events) == 2 and FORGE_SAID in refused_events[-1].get("detail", ""),
-          f"a's refusals were not logged with the forge's answer: {refused_events}")
+        records = {c["argv"][c["argv"].index("--record") + 1] for c in lands(w, key)}
+        check(len(records) == 1, f"{key} landed with more than one gate record: {records}")
+
+    def refusals(run_dir: Path, key: str, since: int = 0) -> list[dict[str, Any]]:
+        return [x for x in events(run_dir)[since:] if x.get("task") == key and x.get("event") == "land-refused"]
+
+    wa = World(root, "refused")
+    wa.script({"land": {"a": [refusal, refusal, "merge"]}})
+    run_a = wa.start(wa.plan([{"key": "a", "runtime": "claude"}]))
+    e = wa.run(run_a)
+    check(phases(e) == {"a": "merged"}, f"phases {phases(e)}; reason {e.state['tasks']['a']['reason']}")
+    landed_once_gated_once(wa, "a")
+    check(len(lands(wa, "a")) == 3, f"a was landed {len(lands(wa, 'a'))} times, not 3")
+    seen_a = refusals(run_a, "a")
+    check(len(seen_a) == 2 and all(x.get("retry") for x in seen_a) and FORGE_SAID in seen_a[-1].get("detail", ""),
+          f"a's refusals were not logged, retried, with the forge's answer: {seen_a}")
+
+    w = World(root, "refused-window")
+    w.script({"land": {"b": [refusal]}})
+    run_dir = w.start(w.plan([{"key": "b", "runtime": "codex"}], land_refused_minutes=0.05))
+    e = w.run(run_dir)
+    check(phases(e) == {"b": "blocked"}, f"phases {phases(e)}; reason {e.state['tasks']['b']['reason']}")
+    landed_once_gated_once(w, "b")
     b = e.state["tasks"]["b"]
     reason = b["reason"] or ""
-    count = len(lands("b"))
-    check(count >= 3 and f"refused to merge PR #{b['pr']} {count} time(s)" in reason and FORGE_SAID in reason,
+    count = len(lands(w, "b"))
+    seen = refusals(run_dir, "b")
+    # The first refusal always fits the window (its delay is shorter), so b is landed at least twice
+    # however slow the host is; every land is one record, and only the last one stops retrying.
+    check(count >= 2 and [x.get("refusal") for x in seen] == list(range(1, count + 1)),
+          f"b was landed {count} times with refusal records {[x.get('refusal') for x in seen]}")
+    early = [x for x in seen[:-1]
+             if not (x["retry"] and x["window"] == 3.0 and x["elapsed"] + x["delay"] <= x["window"])]
+    check(not early, f"b blocked or retried against its window before it had passed: {early}")
+    last = seen[-1]
+    check(not last["retry"] and last["elapsed"] + last["delay"] > last["window"],
+          f"b's last refusal did not end its window: {last}")
+    check(f"refused to merge PR #{b['pr']} {count} time(s)" in reason and FORGE_SAID in reason,
           f"b blocked after {count} lands with {reason!r}")
     check(b["resume_phase"] == "landing", f"b resumes in {b['resume_phase']}, not landing")
 
@@ -572,25 +633,26 @@ def refused_merge_is_landed_again_without_a_new_gate(root: Path) -> None:
     (run_dir / "commands" / "1-unblock-b.json").write_text(json.dumps(
         {"op": "unblock", "task": "b", "note": "the build check is required again", "reset_attempts": False,
          "clear_runtimes": False}))
-    e = w.run(run_dir, seconds=25)
-    after = events(run_dir)[len(seen):]
-    check(e.state["tasks"]["b"]["phase"] == "merged" and len(lands("b")) == count + 2,
+    before = len(events(run_dir))
+    e = w.run(run_dir)
+    after = events(run_dir)[before:]
+    check(e.state["tasks"]["b"]["phase"] == "merged" and len(lands(w, "b")) == count + 2,
           f"after unblock: b is {e.state['tasks']['b']['phase']} ({e.state['tasks']['b']['reason']}) "
-          f"after {len(lands('b')) - count} more lands")
-    check(any(x.get("task") == "b" and x.get("event") == "land-refused" for x in after)
+          f"after {len(lands(w, 'b')) - count} more lands")
+    again = refusals(run_dir, "b", before)
+    check([(x.get("refusal"), x.get("retry")) for x in again] == [(1, True)]
           and not any(x.get("task") == "b" and x.get("event") == "blocked" for x in after),
-          f"b's refusal after the unblock was not retried: {[x['event'] for x in after if x.get('task') == 'b']}")
-    check(len(gates("b")) == 1 and len(w.prompts("b")) == 1,
-          f"the unblock re-gated or re-briefed b: gates on {gates('b')}, {len(w.prompts('b'))} briefs")
+          f"b's refusal after the unblock was not retried on a fresh clock: {again}")
+    landed_once_gated_once(w, "b")
 
     # Refused lands are counted apart: a git or gh failure after two refusals is still retried.
-    t = e.state["tasks"]["a"]
+    t = e.state["tasks"]["b"]
     log = w.dir / "land-20.log"
     log.write_text("land: gh failed\n")
     for refused_tries, retried in ((2, True), (0, False)):
         probe = dict(t, phase="landing", land_tries=3, land_refused_tries=refused_tries, not_before=0.0,
                      waiting_for=None)
-        e.state["tasks"]["a"] = probe
+        e.state["tasks"]["b"] = probe
         e.after_land(probe, {"log": str(log)}, "exited", 20, time.time())
         check((probe["phase"] == "landing" and probe["not_before"] > 0) == retried,
               f"exit 20 on the third land with {refused_tries} refused: {probe['phase']} "
@@ -601,7 +663,7 @@ def refused_merge_is_landed_again_without_a_new_gate(root: Path) -> None:
 def refused_merge_blocks_at_once_without_a_window(root: Path) -> None:
     w = World(root, "refused0")
     w.script({"land": {"a": [f"exit:18:{FORGE_SAID}", "merge"]}})
-    e = w.run(w.start(w.plan([{"key": "a", "runtime": "claude"}], land_refused_minutes=0)), seconds=25)
+    e = w.run(w.start(w.plan([{"key": "a", "runtime": "claude"}], land_refused_minutes=0)))
     reason = e.state["tasks"]["a"]["reason"] or ""
     lands = [c for c in w.jsonl("land-calls") if c["key"] == "a"]
     check(phases(e) == {"a": "blocked"} and len(lands) == 1 and "1 time(s)" in reason and FORGE_SAID in reason,
@@ -625,7 +687,7 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     # The owner answers: `unblock` starts a real daemon process, as it would for them.
     CLI.cmd_unblock(SimpleNamespace(repo=str(w.repo), run="st-blocked", task="b", note=note,
                                     reset_attempts=False, clear_runtimes=False, no_systemd=True))
-    deadline = time.time() + 45
+    deadline = time.time() + hang_guard(45)
     state: dict[str, Any] = {}
     while time.time() < deadline:
         state = json.loads((run_dir / "state.json").read_text())
@@ -661,7 +723,7 @@ def attempts_run_out(root: Path) -> None:
     w = World(root, "exhausted")
     w.script({"agent": {"a": ["nocommit"]}})
     run_dir = w.start(w.plan([{"key": "a"}], max_attempts=2))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "failed"}, f"phases {phases(e)}")
     check(len(w.jsonl("agent-calls")) == 2, f"{len(w.jsonl('agent-calls'))} attempts with max_attempts 2")
     summary = (run_dir / "summary.md").read_text().splitlines()
@@ -676,7 +738,7 @@ def attempts_run_out(root: Path) -> None:
     (run_dir / "commands").mkdir(exist_ok=True)
     (run_dir / "commands" / "1-unblock-a.json").write_text(json.dumps(
         {"op": "unblock", "task": "a", "note": "fixed", "reset_attempts": False, "clear_runtimes": False}))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "merged"}, f"after unblock: phases {phases(e)}")
     t = e.state["tasks"]["a"]
     check(t["attempt"] == 1, f"an unblocked failed task restarts its count; attempt {t['attempt']}")
@@ -728,8 +790,14 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
 
 @scenario
 def restarted_dispatcher_adopts_its_worker(root: Path) -> None:
+    """A dispatcher that restarts while its worker runs adopts it and launches no second one.
+
+    The worker holds until the restarted dispatcher has ticked once, so it is still running
+    when that dispatcher starts. Until 2026-12-01 it slept 1.5 s, and on a loaded host it
+    had ended before the restart came up: no `adopted` event, on an unchanged base too.
+    """
     w = World(root, "restart")
-    w.script({"agent": {"a": ["slow:1.5"]}})
+    w.script({"agent": {"a": ["hold:30"]}})
     run_dir = w.start(w.plan([{"key": "a"}]))
 
     class Crash(Exception):
@@ -741,15 +809,17 @@ def restarted_dispatcher_adopts_its_worker(root: Path) -> None:
 
     first = w.engine(run_dir, crash)
     try:
-        first.run(deadline=time.time() + 30)
-        if ABORT.is_set():
-            raise Aborted()
-        raise Failure("the first dispatcher never crashed")
-    except Crash:
-        pass
-    try:
-        e = w.run(run_dir)
+        try:
+            first.run(deadline=time.time() + hang_guard(30))
+            if ABORT.is_set():
+                raise Aborted()
+            raise Failure("the first dispatcher never crashed")
+        except Crash:
+            pass
+        # A dispatcher adopts its jobs before its first tick, so the release comes after that.
+        e = w.run(run_dir, on_tick=lambda engine: w.release("a"))
     finally:
+        w.release("a")   # a failure above must not leave the held worker waiting out its 30 s
         for proc in first.popens.values():
             proc.wait(timeout=30)
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
@@ -801,7 +871,7 @@ def logged_out_runtime_blocks_with_a_reason(root: Path) -> None:
     w = World(root, "auth")
     w.script({"agent": {"a": ["auth"]}})
     run_dir = w.start(w.plan([{"key": "a"}], slots={"claude": 1, "codex": 0, "kimi": 0}))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check(len(w.jsonl("agent-calls")) == 1, "a logged-out runtime was launched again")
     blockers = (run_dir / "blockers.md").read_text()
@@ -813,7 +883,7 @@ def partial_gate_blocks_without_opt_in(root: Path) -> None:
     w = World(root, "partial")
     w.script({"ci": {"a": ["partial"]}})
     run_dir = w.start(w.plan([{"key": "a"}]))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check("macOS" in (e.state["tasks"]["a"]["reason"] or ""), f"reason {e.state['tasks']['a']['reason']}")
     check(not w.jsonl("land-calls"), "a PARTIAL gate reached land-pr")
@@ -999,15 +1069,22 @@ def job_lifecycle(root: Path) -> None:
           "status_file": str(folder / "done.status")}
     check(procs.job_state(me) == ("exited", 0), "a job whose status file exists still reads as running")
     if procs.systemd_user_ok():
-        scoped = procs.launch(["sleep", "1"], cwd=folder, env=dict(os.environ), log=folder / "scoped.log",
-                              status_file=folder / "scoped.status", wrapper=wrapper, scope=True, memory_max_gib=1,
-                              popens=popens)
-        usage = None
-        for _ in range(40):
-            usage = procs.job_usage(scoped)
-            if usage and scoped.get("cgroup"):
-                break
-            time.sleep(0.02)
+        # The job runs until its cgroup has been read. It was `sleep 1` until 2026-12-01, and on a
+        # loaded host it could end first: an ended scope's path reads "... (deleted)", so no
+        # cgroup was found.
+        go = folder / "scoped.go"
+        wait = 'n=0; while [ ! -e "$1" ] && [ "$n" -lt 1500 ]; do sleep 0.02; n=$((n + 1)); done'
+        scoped = procs.launch(["sh", "-c", wait, "sh", str(go)], cwd=folder, env=dict(os.environ),
+                              log=folder / "scoped.log", status_file=folder / "scoped.status", wrapper=wrapper,
+                              scope=True, memory_max_gib=1, popens=popens)
+        try:
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if procs.job_usage(scoped) and scoped.get("cgroup"):
+                    break
+                time.sleep(0.02)
+        finally:
+            go.touch()
         check(scoped["scoped"] and (scoped.get("cgroup") or "").endswith(".scope"), f"scoped job {scoped}")
         check(settle(scoped, popens) == ("exited", 0), "a scoped job did not exit 0")
 

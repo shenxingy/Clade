@@ -13,6 +13,10 @@
 #     and links, and no ignored file;
 #   - a job's writes reach neither the checkout nor the job beside it, and
 #     under --clean-home each job has its own HOME and every job its own venv;
+#   - a job whose setup-python names a minor version gets a venv made by that
+#     pythonX.Y, and one this host lacks is named in the record (other_python);
+#   - a copy of a partial clone carries its promisor settings, in both forms,
+#     and fetches into its own store an object the checkout never fetched;
 #   - each job's lines print together, the record names the choice and the
 #     wall clock, and the copies are removed, on SIGTERM too, after which no
 #     step starts;
@@ -243,6 +247,104 @@ fi
 assert_eq "$(find "$XDG_CACHE_HOME" -name venv -type d 2>/dev/null | wc -l | tr -d ' ')" "0" \
   "no copied job's venv landed in the cache kept for a checkout"
 
+# ─── The Python setup-python names ───────────────────────────────────
+section "a job gets the python its setup-python names, and the record names one it could not"
+# python3.97 on PATH stands in for a second installed Python: it notes each
+# call, then is this one. Nothing provides python3.98.
+PYBIN="$SANDBOX/pybin"; mkdir -p "$PYBIN"
+printf '#!/bin/sh\necho called >> "%s/calls"\nexec "%s" "$@"\n' "$PYBIN" "$(command -v python3)" > "$PYBIN/python3.97"
+chmod +x "$PYBIN/python3.97"
+PYV="$SANDBOX/pyver"; mkdir -p "$PYV/.github/workflows"
+cat > "$PYV/.github/workflows/ci.yml" <<'YAML'
+name: CI
+on: [push]
+jobs:
+  named:
+    name: Named
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.97"
+      - name: Name its python
+        run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/named-prefix"
+  absent:
+    name: Absent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.98'
+      - name: Name its python
+        run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/absent-prefix"
+YAML
+git -C "$PYV" init -q && git -C "$PYV" add -A && gitc -C "$PYV" commit -q -m base
+marks_reset
+OUT="$(PATH="$PYBIN:$PATH" python3 "$RUNNER" --repo "$PYV" --jobs 2 --no-rerun --json 2>/dev/null)"; RC=$?
+assert_eq "$RC" "0" "both jobs pass: a Python this host lacks is a note in the record, not a failure"
+NAMED="$(cat "$PAR_MARKS/named-prefix" 2>/dev/null)"; ABSENT="$(cat "$PAR_MARKS/absent-prefix" 2>/dev/null)"
+if [[ "$NAMED" == */venv-3.97 && -s "$PYBIN/calls" ]]; then
+  pass "python-version 3.97 ran in a venv made by python3.97"
+else
+  fail "python-version 3.97 ran in a venv made by python3.97" "prefix '$NAMED', python3.97 called: $([[ -s "$PYBIN/calls" ]] && echo yes || echo no)"
+fi
+if [[ "$ABSENT" == */venv ]]; then
+  pass "python-version 3.98, which nothing provides, ran in the default venv"
+else
+  fail "python-version 3.98, which nothing provides, ran in the default venv" "prefix '$ABSENT'"
+fi
+CHECK="$(check_json "$OUT" "
+other = d.get('other_python')
+if [(o.get('job'), '3.98' in o.get('why', '')) for o in other or []] != [('Absent', True)]:
+    problems.append('other_python=%r' % other)
+if d.get('verdict') != 'pass':
+    problems.append('verdict=%r' % d.get('verdict'))
+")"
+assert_eq "$CHECK" "ok" "other_python names the job that ran on another Python, and the verdict stays pass"
+
+# ─── A partial clone ─────────────────────────────────────────────────
+section "a copy of a partial clone fetches what it lacks, as the checkout does"
+# A blobless clone holds the blobs of the commit it checked out and fetches any
+# other from its promisor remote when something reads it. A copy shares only
+# the objects the checkout holds: without the checkout's promisor settings it
+# called the rest missing, and a job that read history failed in a copy and
+# passed in the checkout. The filter is checked first: the first fetch of a
+# missing object writes blob:none into the copy's config itself.
+PC_UP="$SANDBOX/pc-up.git"; PC_SEED="$SANDBOX/pc-seed"; PC="$SANDBOX/partial"
+git init -q --bare "$PC_UP" && git -C "$PC_UP" config uploadpack.allowFilter true
+mkdir -p "$PC_SEED/.github/workflows"
+printf '%s\n' 'name: CI' 'on: [push]' 'jobs:' \
+  '  history:' '    name: History' '    runs-on: ubuntu-latest' '    steps:' \
+  '      - name: See the filter' '        run: test "$(git config remote.origin.partialclonefilter)" = "$PC_FILTER"' \
+  '      - name: Read the file as the commit before held it' '        run: test "$(git cat-file -p HEAD~1:f.txt)" = old' \
+  '  other:' '    name: Other' '    runs-on: ubuntu-latest' '    steps:' '      - name: Pass' '        run: "true"' \
+  > "$PC_SEED/.github/workflows/ci.yml"
+printf 'old\n' > "$PC_SEED/f.txt"
+git -C "$PC_SEED" init -q && git -C "$PC_SEED" checkout -q -b main && git -C "$PC_SEED" add -A \
+  && gitc -C "$PC_SEED" commit -q -m old && printf 'new\n' > "$PC_SEED/f.txt" \
+  && gitc -C "$PC_SEED" commit -q -am new && git -C "$PC_SEED" push -q "$PC_UP" main \
+  && git -C "$PC_UP" symbolic-ref HEAD refs/heads/main && git clone -q --filter=blob:none "file://$PC_UP" "$PC" 2>/dev/null
+# Counts without fetching: --missing=print never asks the remote.
+pc_missing() { git -C "$PC" rev-list --objects --missing=print HEAD 2>/dev/null | grep -c '^?'; }
+assert_eq "$(pc_missing)" "1" "the fixture: the clone lacks the older blob (a full clone would test nothing)"
+pc_run() {  # FILTER MESSAGE — FILTER is what the copy's remote.origin.partialclonefilter must be
+  local json; json="$(PC_FILTER="$1" python3 "$RUNNER" --repo "$PC" --jobs 2 --clean-home --no-rerun --json 2>/dev/null)"
+  assert_eq "$(check_json "$json" "
+if d.get('verdict') != 'pass':
+    problems.append('verdict=%r %r' % (d.get('verdict'), [(f.get('step'), (f.get('output_tail') or '')[-100:]) for f in d.get('failed') or []]))
+if d.get('workspace') != 'clone': problems.append('workspace=%r' % d.get('workspace'))
+")" "ok" "$2"
+  assert_eq "$(pc_missing)" "1" "the copy fetched into its own store: the checkout still lacks the blob"
+}
+pc_run blob:none "a copy keeps the clone's filter and reads a file its checkout lacks"
+# Git before 2.24 named the promisor in extensions.partialclone. A filter key alone
+# also makes its remote a promisor, so the older form has neither remote.* key.
+git -C "$PC" config --unset remote.origin.promisor && git -C "$PC" config --unset remote.origin.partialclonefilter \
+  && git -C "$PC" config extensions.partialclone origin
+assert_eq "$(pc_missing)" "1" "the fixture: the older form still lacks the blob"
+pc_run "" "the same, where the clone names its promisor the older way, in extensions.partialclone"
+assert_eq "$(leftovers)" "0" "no copy of the partial clone was left behind"
+
 # ─── In place, one at a time ─────────────────────────────────────────
 section "a checkout a copy cannot hold, or one job to run, runs in place"
 # A two-job workflow that passes anywhere.
@@ -383,6 +485,16 @@ mutation red "each copied job its own HOME" \
   'home = self.root / f"job-{i}" / "home"' 'home = self.root / "home"'
 mutation red "each copied job its own venv" \
   'return self.root / f"job-{i}" / "venv" if self.root else venv_for(self.repo)' 'return venv_for(self.repo)'
+mutation red "the Python setup-python names, looked up on PATH" 'found = shutil.which(name)' 'found = None'
+mutation red "python-version read from a step's with:" \
+  'step.with_[with_match.group(1)] = _scalar(with_match.group(2))' 'pass'
+mutation red "a venv of its own for each Python" \
+  '        venv = venv.with_name(f"{venv.name}-{suffix}")' '        pass'
+mutation red "the venv made by that Python" \
+  '[python, "-m", "venv", str(venv)],' '[sys.executable, "-m", "venv", str(venv)],'
+mutation red "the note for a Python this host lacks" \
+  'return sys.executable, "", f"setup-python asks for' 'return sys.executable, "", "" and f"setup-python asks for'
+mutation red "other_python in the record" 'for r in ran if r.python_note],' 'for r in ran if False],'
 mutation red "the copies removed" \
   '        if self.root:
             remove_tree(self.root)' '        if False:
@@ -400,6 +512,12 @@ mutation red "SIGTERM handled" \
 mutation red "the wall clock in the record" \
   '"seconds": round(wall, 1),' '"seconds": round(sum(r.seconds for r in ran), 1),'
 mutation red "jobs_at_once in the record" '"jobs_at_once": spaces.at_once,' '"jobs_at_once": 2,'
+mutation red "a partial clone's promisor settings carried into a copy" \
+  '        _git(["config", key, value], dest)' '        pass'
+mutation red "the promisor named the older way carried too" \
+  'r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"' 'r"^(remote\..*\.(promisor|partialclonefilter))$"'
+mutation red "the partial clone's filter carried too" \
+  '(promisor|partialclonefilter))$"' '(promisor))$"'
 mutation red "submodules run in place" 'if (repo / ".gitmodules").exists():' 'if False:'
 mutation red "Git LFS runs in place" \
   'if attrs.is_file() and "filter=lfs"' 'if False and attrs.is_file() and "filter=lfs"'

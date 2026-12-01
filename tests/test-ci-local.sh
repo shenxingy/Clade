@@ -1175,6 +1175,9 @@ assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 # 8k. A failed step's tail ends with the failure lines above it.
 # shellcheck source=lib/ci-local-failure-lines.sh
 . "$REPO_ROOT/tests/lib/ci-local-failure-lines.sh"
+# 8l. A run: > block runs as YAML folds it, not as the redirect `>-`.
+# shellcheck source=lib/ci-local-folded.sh
+. "$REPO_ROOT/tests/lib/ci-local-folded.sh"
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
@@ -1433,6 +1436,7 @@ ci_local_host_mutation_mutations   # tests/lib/ci-local-host-mutation.sh
 ci_local_record_mutations          # tests/lib/ci-local-record.sh
 ci_local_strict_mutations          # tests/lib/ci-local-strict.sh
 ci_local_failure_lines_mutations   # tests/lib/ci-local-failure-lines.sh
+ci_local_folded_mutations          # tests/lib/ci-local-folded.sh
 
 # A shared host and a 4-core hosted runner both run this: at most 4 at once.
 CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)

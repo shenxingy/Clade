@@ -1094,13 +1094,19 @@ class Engine:
         delay = min(float(self.settings["backoff_seconds"]) * 2 ** (refusals - 1),
                     float(self.settings["backoff_cap_seconds"]))
         said = short(tail[-600:], 600) or "(no output)"
-        if now + delay <= t["land_refused_since"] + window:   # 0 minutes: no delay fits
+        elapsed = now - t["land_refused_since"]
+        retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits
+        # Every refusal is recorded with the numbers that decided it, the last one too, so a reader
+        # (and the self-test) can check the window from this record instead of timing the host.
+        self.event(t["key"], "land-refused", refusal=refusals, elapsed=elapsed, delay=delay,
+                   window=window, retry=retry,
+                   detail=f"refusal {refusals}, " + (f"again in {delay:g} s" if retry else "blocking") + f": {said}")
+        if retry:
             t["not_before"] = now + delay
             t["waiting_for"] = (f"the forge refused to merge PR #{t['pr']} (refusal {refusals}); "
                                 f"landing again at {iso(now + delay)}")
-            self.event(t["key"], "land-refused", detail=f"refusal {refusals}, again in {delay:g} s: {said}")
             return
-        minutes = (now - t["land_refused_since"]) / 60
+        minutes = elapsed / 60
         self.block(t, f"the forge refused to merge PR #{t['pr']} {refusals} time(s) over {minutes:.1f} minutes "
                       f"(land_refused_minutes is {self.settings.get('land_refused_minutes', 60):g}); its last "
                       f"answer: {said}", resume="landing")
