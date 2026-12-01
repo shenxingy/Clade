@@ -8,6 +8,9 @@
 # This script forces explicit file specification, preventing cross-agent contamination.
 #
 # Convention: conventional commit format required (feat/fix/refactor/test/chore/docs/perf)
+# In progress: while a merge, cherry-pick, revert or rebase is stopped, the index
+#   holds its result, so committer keeps it and adds the named files to it;
+#   git refuses the commit while a path is still unmerged.
 # Push: on by default, and ONLY to the remote branch with the same name as the
 #   local branch (see "Push" at the bottom for the four cases). A branch that
 #   tracks a differently named branch — `git worktree add -b X <path>
@@ -124,8 +127,25 @@ export GIT_AUTHOR_EMAIL="$PINNED_GIT_EMAIL"
 export GIT_COMMITTER_NAME="$PINNED_GIT_NAME"
 export GIT_COMMITTER_EMAIL="$PINNED_GIT_EMAIL"
 
+# A merge, cherry-pick, revert or rebase in progress has staged its own result,
+# and the index is the only place it lives. Resetting it committed the named
+# files alone, and git still made a merge commit with both parents: on
+# 2026-11-30 a merge of main committed this way kept the branch's side of every
+# file, so the branch would have reverted the pull request it merged in. Keep
+# that index, add the named files to it, and let git refuse the commit while a
+# path is still unmerged.
+IN_PROGRESS=""
+for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do
+  if git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
+    IN_PROGRESS="$ref"
+    break
+  fi
+done
+
 # Reset staging area — clear any previously staged files from other agents
-git restore --staged :/ 2>/dev/null || true
+if [[ -z "$IN_PROGRESS" ]]; then
+  git restore --staged :/ 2>/dev/null || true
+fi
 
 # Stage only the explicitly specified files
 git add -- "$@"
@@ -133,12 +153,17 @@ git add -- "$@"
 # Pre-commit gate (fail-closed): staged-secret scan + shellcheck on staged .sh.
 # Escape hatches: CLADE_ALLOW_SECRETS=1 / CLADE_SKIP_SHELLCHECK=1 (see checks.sh)
 if [[ -n "$CHECKS_SH" ]] && ! bash "$CHECKS_SH" staged "$MSG"; then
-  git restore --staged :/ 2>/dev/null || true
+  if [[ -z "$IN_PROGRESS" ]]; then
+    git restore --staged :/ 2>/dev/null || true
+  fi
   echo "Aborted: pre-commit checks failed — nothing committed." >&2
   exit 1
 fi
 
 # Show exactly what will be committed
+if [[ -n "$IN_PROGRESS" ]]; then
+  echo "$IN_PROGRESS is set: committing the index the operation staged, with the named files added."
+fi
 echo "Staged changes:"
 git --no-pager diff --cached --stat
 echo ""
