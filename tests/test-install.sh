@@ -34,6 +34,14 @@ fail() {
   [[ -n "${2:-}" ]] && echo -e "    ${RED}→ $2${NC}"
 }
 
+TESTS_SKIPPED=0
+# A skip is not a pass: counted apart, and named in the summary.
+skip() {
+  TESTS_SKIPPED=$((TESTS_SKIPPED + 1))
+  echo -e "  ${YELLOW}○ SKIP${NC} $1"
+  [[ -n "${2:-}" ]] && echo -e "    ${YELLOW}→ $2${NC}"
+}
+
 section() { echo ""; echo -e "${YELLOW}━━━ $1 ━━━${NC}"; }
 
 # ─── Sandbox setup ───────────────────────────────────────────────────
@@ -802,9 +810,23 @@ fi
 printf '#!/usr/bin/env bash\necho orphan\n' > "$CLAUDE_DIR/hooks/zz-orphan.sh"
 printf '#!/usr/bin/env bash\necho orphan\n' > "$CLAUDE_DIR/scripts/zz-orphan.sh"
 printf 'not even a shell script\n' > "$CLAUDE_DIR/scripts/zz-orphan-noext"
+# Sorts between loop-runner.sh and loop_args.sh in C order but not under
+# en_US.UTF-8 — the orphan that made the report name every installed loop_*.
+printf '#!/usr/bin/env bash\n' > "$CLAUDE_DIR/scripts/loop-runner.sh.bak-test"
+
+# Run this install under a locale that collates `_` before `-`, as a Mac
+# user's shell does. CI's C.UTF-8 collates like C and cannot show the defect.
+COLLATE_LOCALE=""
+for _loc in en_US.UTF-8 en_US.utf8 en_GB.UTF-8; do
+  if [[ "$(printf 'loop-b\nloop_a\n' | LC_ALL="$_loc" sort 2>/dev/null | head -1)" == "loop_a" ]]; then
+    COLLATE_LOCALE="$_loc"
+    break
+  fi
+done
 
 install_log4="$SANDBOX/install-4.log"
-if bash "$SRC/install.sh" </dev/null >"$install_log4" 2>&1; then
+if env ${COLLATE_LOCALE:+LC_ALL=$COLLATE_LOCALE} bash "$SRC/install.sh" \
+     </dev/null >"$install_log4" 2>&1; then
   pass "install.sh still exits 0 when unowned files are present"
 else
   fail "install.sh still exits 0 when unowned files are present" "see $install_log4"
@@ -829,7 +851,8 @@ else
     "see $install_log4"
 fi
 
-for expected in "hooks/zz-orphan.sh" "scripts/zz-orphan.sh" "scripts/zz-orphan-noext"; do
+for expected in "hooks/zz-orphan.sh" "scripts/zz-orphan.sh" "scripts/zz-orphan-noext" \
+                "scripts/loop-runner.sh.bak-test"; do
   if grep -qF "$expected" <<<"$orphan_block"; then
     pass "report names $expected"
   else
@@ -849,6 +872,26 @@ if grep -qF "mcp_server.py" <<<"$orphan_block"; then
     "the expected set was derived from configs/ instead of from what installs"
 else
   pass "installed-but-not-in-configs mcp_server.py is not reported as unowned"
+fi
+
+# The property, whatever the caller's locale: nothing install.sh deploys from
+# configs/ is ever reported as unowned.
+falsely_unowned=""
+for _f in "$SRC/configs/hooks/"*.sh; do
+  grep -qxF "  hooks/${_f##*/}" <<<"$orphan_block" && falsely_unowned+=" hooks/${_f##*/}"
+done
+for _f in "$SRC/configs/scripts/"*.sh "$SRC/configs/scripts/"*.py; do
+  grep -qxF "  scripts/${_f##*/}" <<<"$orphan_block" && falsely_unowned+=" scripts/${_f##*/}"
+done
+if [[ -z "$falsely_unowned" ]]; then
+  pass "no file install.sh deploys is reported as unowned (locale: ${COLLATE_LOCALE:-inherited})"
+else
+  fail "no file install.sh deploys is reported as unowned (locale: ${COLLATE_LOCALE:-inherited})" \
+    "reported:$falsely_unowned — comm must collate like the sorts that fed it"
+fi
+if [[ -z "$COLLATE_LOCALE" ]]; then
+  skip "unowned report under a non-C collation" \
+    "no en_US/en_GB UTF-8 locale here sorts _ before -; the case above ran under C order only"
 fi
 
 # Subdirectories are not files: hooks/lib and scripts/ads must never appear.
@@ -1116,6 +1159,7 @@ if [[ $TESTS_FAILED -eq 0 ]]; then
 else
   echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $TESTS_RUN total"
 fi
+[[ $TESTS_SKIPPED -gt 0 ]] && echo -e "  ${YELLOW}$TESTS_SKIPPED SKIPPED${NC} (not counted as passed)"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 exit "$TESTS_FAILED"
