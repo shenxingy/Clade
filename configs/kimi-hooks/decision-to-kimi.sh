@@ -30,11 +30,14 @@ if [[ "${1:-}" == "--once-per-session" ]]; then
   shift
 fi
 
+# Failing open still reads the payload. An adapter that exits with stdin unread
+# closes the pipe its writer is still writing, and the writer takes SIGPIPE: a
+# caller under `set -o pipefail` saw 141, not this exit 0.
 WRAPPED="${1:-}"
-if [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]]; then
+if [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]] || ! command -v jq >/dev/null 2>&1; then
+  cat >/dev/null 2>&1
   exit 0
 fi
-command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=$(cat)
 NORMALIZED=$(printf '%s' "$INPUT" | jq -c '
@@ -72,7 +75,11 @@ fi
 
 ERR_FILE=$(mktemp 2>/dev/null) || exit 0
 trap 'rm -f "$ERR_FILE" 2>/dev/null || true' EXIT
-OUTPUT=$(printf '%s' "$NORMALIZED" | "$WRAPPED" 2>"$ERR_FILE")
+# The wrapped hook's own exit status, not the pipeline's. A hook that answers
+# without reading its stdin closes the pipe printf is writing, and a payload
+# larger than the pipe buffer always meets it: under pipefail printf's 141 read
+# as a failed hook, and a deny the hook printed was dropped.
+OUTPUT=$(printf '%s' "$NORMALIZED" | "$WRAPPED" 2>"$ERR_FILE"; exit "${PIPESTATUS[1]}")
 WRAPPED_RC=$?
 
 if [[ "$WRAPPED_RC" == 2 ]]; then

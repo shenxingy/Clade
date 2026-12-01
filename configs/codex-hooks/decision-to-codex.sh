@@ -22,11 +22,14 @@
 
 set -uo pipefail
 
+# Failing open still reads the payload. An adapter that exits with stdin unread
+# closes the pipe its writer is still writing, and the writer takes SIGPIPE: a
+# caller under `set -o pipefail` saw 141, not this exit 0.
 WRAPPED="${1:-}"
-if [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]]; then
+if [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]] || ! command -v jq >/dev/null 2>&1; then
+  cat >/dev/null 2>&1
   exit 0
 fi
-command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=$(cat)
 NORMALIZED=$(printf '%s' "$INPUT" | jq -c '
@@ -46,8 +49,12 @@ RUN_OUTPUT=""
 RUN_RC=0
 RUN_ERROR=""
 
+# The wrapped hook's own exit status, not the pipeline's. A hook that answers
+# without reading its stdin closes the pipe printf is writing, and a payload
+# larger than the pipe buffer always meets it: under pipefail printf's 141 read
+# as a failed hook, and a deny the hook printed was dropped.
 run_wrapped() {
-  RUN_OUTPUT=$(printf '%s' "$1" | CLAUDE_PROJECT_DIR="$PROJECT_DIR" "$WRAPPED" 2>"$ERR_FILE")
+  RUN_OUTPUT=$(printf '%s' "$1" | CLAUDE_PROJECT_DIR="$PROJECT_DIR" "$WRAPPED" 2>"$ERR_FILE"; exit "${PIPESTATUS[1]}")
   RUN_RC=$?
   RUN_ERROR=$(cat "$ERR_FILE" 2>/dev/null || true)
 }

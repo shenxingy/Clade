@@ -103,6 +103,10 @@ sources nvm.sh) and is not safe to run twice fails here and passes on a
 runner: what its first attempt did before nvm refused (a `mkdir out`) is still
 there, so the second run fails on it, and so does the flake rerun.
 
+A job's actions/setup-python gets a venv made by the pythonX.Y on PATH its
+`python-version` names; with none here the job runs on this interpreter, and
+the JSON names it under `other_python` (the verdict does not change).
+
 Jobs run at once, each in a copy of the checkout, as a hosted run starts each
 on a fresh machine: with a slot for every job, the run takes about as long as
 its longest job rather than the sum. The copy holds HEAD on the same branch name, the remotes and
@@ -224,6 +228,8 @@ class Step:
     working_directory: str | None = None
     condition: str = ""
     env: dict[str, str] = field(default_factory=dict)
+    # An action's `with:` inputs, literal pairs only: setup-python's python-version.
+    with_: dict[str, str] = field(default_factory=dict)
     # Keys of `env` the step did not declare itself: they came from the job or
     # the workflow. A `${{ }}` declared ON a step says that step reads it; one
     # inherited from above says nothing about whether this step does. (A
@@ -273,14 +279,6 @@ class Job:
     @property
     def display(self) -> str:
         return self.name or self.id
-
-
-def _dedent(lines: list[str]) -> str:
-    body = [ln for ln in lines if ln.strip()]
-    if not body:
-        return ""
-    pad = min(len(ln) - len(ln.lstrip()) for ln in body)
-    return "\n".join(ln[pad:] if ln.strip() else "" for ln in lines).strip("\n")
 
 
 def _scalar(value: str) -> str:
@@ -397,6 +395,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
     step: Step | None = None
     collecting: list[str] | None = None
     collect_indent = 0
+    folding = False                     # the block being collected is `>`, not `|`
     # Which top-level key we are under. Only two-space keys UNDER `jobs:` are
     # jobs — without this the trigger names in the `on:` block (push,
     # pull_request, schedule…) parse as jobs and the plan lists four phantom
@@ -424,7 +423,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
         nonlocal step, collecting
         if step is not None and current is not None:
             if collecting is not None:
-                step.run = _dedent(collecting)
+                step.run = runner.block_text(collecting, folding)
             current.steps.append(step)
         step = None
         collecting = None
@@ -432,12 +431,14 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
     def step_key(key: str, value: str) -> None:
         """One `key: value` of the open step, whether it opened the step
         (`- name: …`) or sat under it."""
-        nonlocal collecting, collect_indent, step_block
+        nonlocal collecting, collect_indent, folding, step_block
         assert step is not None and current is not None
         step_block = key
         if key == "run":
-            if value == "|" or value.startswith("|"):
+            # `|` and `>` alike: read as a plain value, `run: >-` ran as a redirect.
+            if _is_block_scalar(value):
                 collecting, collect_indent = [], dash + 2
+                folding = _scalar(value).startswith(">")
             else:
                 step.run = value
         elif key == "uses":
@@ -459,7 +460,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             if not raw.strip() or (len(raw) - len(raw.lstrip())) > collect_indent:
                 collecting.append(raw)
                 continue
-            close_step_run = _dedent(collecting)
+            close_step_run = runner.block_text(collecting, folding)
             collecting = None
             if step is not None:
                 step.run = close_step_run
@@ -541,13 +542,18 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 if sk:
                     step_key(sk.group(1), sk.group(2).strip())
                     continue
-                # `env:` children sit deeper; capture simple literal pairs only.
+                # `env:` and `with:` children sit deeper; capture simple literal pairs only.
                 env_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", raw)
                 if env_match:
                     if step_block == "env":
                         if _is_block_scalar(env_match.group(2)):
                             current.unmodelled.append("a step env block scalar")
                         step.env[env_match.group(1)] = _scalar(env_match.group(2))
+                        continue
+                with_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", raw)
+                if with_match:
+                    if step_block == "with":
+                        step.with_[with_match.group(1)] = _scalar(with_match.group(2))
                     continue
 
         if job_block == "env":
@@ -892,10 +898,6 @@ def skip_reason(job: Job, on_block: str, include_conditional: bool,
     return None
 
 
-def job_needs_python(job: Job) -> bool:
-    return any(s.uses and "actions/setup-python" in s.uses for s in job.steps)
-
-
 # ─── Execution ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -925,6 +927,8 @@ class JobResult:
     seconds: float = 0.0
     steps: list[StepResult] = field(default_factory=list)
     unproven: bool = False   # a skipped job of the fifth class
+    # Why its setup-python got another Python than it names; "" when it did not.
+    python_note: str = ""
 
     @property
     def failed_step(self) -> StepResult | None:
@@ -953,11 +957,9 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
     if echo:
         say(f"  {job.display}")
 
-    extra_path: str | None = None
-    if job_needs_python(job):
-        bindir = runner.ensure_python_env(venv or runner.venv_for(repo), say if echo else None)
-        if bindir is not None:
-            extra_path = str(bindir)
+    bindir, result.python_note = runner.setup_python_env(job.steps, venv or runner.venv_for(repo),
+                                                         say if echo else None)
+    extra_path = str(bindir) if bindir is not None else None
     # RUNNER_TEMP and the command files, per job: a step's $GITHUB_ENV and
     # $GITHUB_PATH writes reach the later steps of this job and no other.
     files = runner.JobFiles(repo)
@@ -1377,6 +1379,10 @@ def main() -> int:
                      "first_exit": s.first_exit, "first_output_tail": s.first_output_tail}
                     for r, s in flaky
                 ],
+                # Jobs whose setup-python names a Python this host lacks: they
+                # ran on this one, which can fail or pass for that alone.
+                "other_python": [{"job": r.job.display, "workflow": r.job.workflow, "why": r.python_note}
+                                 for r in ran if r.python_note],
                 # Steps that ran without the job's npm prefix: they use nvm.
                 "no_npm_prefix": [{"job": r.job.display, "workflow": r.job.workflow,
                                    "step": s.name, "why": s.npm_note}

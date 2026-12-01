@@ -103,6 +103,33 @@ def flow_names(text: str) -> list[str]:
     return [name for name, _ in flow_items(text)]
 
 
+def block_text(lines: list[str], folded: bool = False) -> str:
+    """The value of a `|` or `>` block scalar, from the raw lines under its key.
+
+    Dedented, and for `>` folded as YAML folds it: the break between two lines
+    that start without a space becomes one space, a break before blank lines is
+    dropped and each blank line stays a newline, and a more-indented line keeps
+    the breaks on both sides. ci-local.py ran a `run: >-` step as the bare
+    redirect `>-`, which exits 0, so the step passed without running."""
+    body = [ln for ln in lines if ln.strip()]
+    if not body:
+        return ""
+    pad = min(_indent(ln) for ln in body)
+    text = "\n".join(ln[pad:] if ln.strip() else "" for ln in lines).strip("\n")
+    if not folded:
+        return text
+    out, gap, last = "", "", ""
+    for line in text.split("\n"):
+        if not line:
+            gap += "\n"
+            continue
+        if out:
+            plain = not last[:1].isspace() and not line[:1].isspace()
+            out += (gap or " ") if plain else "\n" + gap
+        out, gap, last = out + line, "", line
+    return out
+
+
 # ─── 1. Runner labels ────────────────────────────────────────────────────────
 # A label names an OS when it holds one of these words, whatever its case:
 # the self-hosted OS labels (macOS, Linux, Windows), the hosted images
@@ -888,9 +915,46 @@ def venv_for(repo: Path) -> Path:
     return cache / "clade" / "ci-local" / f"{repo.name}-{digest}" / "venv"
 
 
-def ensure_python_env(venv: Path, say=None) -> Path | None:
-    """Create/reuse the venv that stands in for actions/setup-python; `say`,
-    when given, is where its one line goes."""
+# The action installs the version its `python-version` names; a venv of this
+# interpreter alone ran every job on it, so a package declaring
+# requires-python <3.12 failed to install on a 3.12 host and read as a red gate.
+# An exact minor version is looked up as pythonX.Y on PATH, and each gets a venv
+# of its own beside the default one. One this host lacks: the job runs on this
+# interpreter, and the record says so (other_python).
+
+def python_for(version: str) -> tuple[str, str, str]:
+    """(interpreter, venv suffix, note) for a setup-python `python-version`.
+    "3.11", "3.11.9" and "3.11.x" name a minor version; anything else (none,
+    "3.x", a range, pypy, an expression) is served by this interpreter."""
+    m = re.fullmatch(r"\s*(\d+)\.(\d+)(?:\.[0-9x*]+)?\s*", version or "")
+    if not m or (int(m.group(1)), int(m.group(2))) == sys.version_info[:2]:
+        return sys.executable, "", ""
+    name = f"python{m.group(1)}.{m.group(2)}"
+    found = shutil.which(name)
+    if found:
+        return found, f"{m.group(1)}.{m.group(2)}", ""
+    have = "%d.%d" % sys.version_info[:2]
+    return sys.executable, "", f"setup-python asks for {version.strip()}; no {name} on PATH, so this job ran on {have}"
+
+
+def setup_python_env(steps, venv: Path, say=None) -> tuple[Path | None, str]:
+    """What a job's first actions/setup-python step gives its later steps:
+    (the venv's bin dir, None without such a step or a venv; the note when this
+    host lacks the Python it names, else ""). `steps` are ci-local.py's Steps."""
+    action = next((s for s in steps if s.uses and "actions/setup-python" in s.uses), None)
+    if action is None:
+        return None, ""
+    python, suffix, note = python_for(action.with_.get("python-version", ""))
+    if note and say:
+        say(f"    · {note}")
+    if suffix:
+        venv = venv.with_name(f"{venv.name}-{suffix}")
+    return ensure_python_env(venv, say, python), note
+
+
+def ensure_python_env(venv: Path, say=None, python: str = sys.executable) -> Path | None:
+    """Create/reuse the venv that stands in for actions/setup-python, made by
+    `python`; `say`, when given, is where its one line goes."""
     bindir = venv / ("Scripts" if platform.system() == "Windows" else "bin")
     if (bindir / "python").exists() or (bindir / "python.exe").exists():
         return bindir
@@ -898,7 +962,7 @@ def ensure_python_env(venv: Path, say=None) -> Path | None:
         say(f"    · creating the python env actions/setup-python would give ({venv})")
     venv.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [sys.executable, "-m", "venv", str(venv)],
+        [python, "-m", "venv", str(venv)],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )
     if proc.returncode != 0:
@@ -999,11 +1063,12 @@ def _git_out(args: list[str], cwd: Path) -> str:
 def snapshot_checkout(repo: Path, dest: Path) -> None:
     """Make `dest` a checkout of what `repo` holds now, the way a fresh checkout
     on a runner would see it: the same HEAD on the same branch name (with its
-    upstream), the same remotes and remote-tracking refs, the tracked changes,
-    staged or not, and the untracked files git does not ignore. Not the ignored
-    files: a runner's checkout has no build output, venv or node_modules either.
-    Objects are shared with `repo` (git clone --shared), so this costs a
-    checkout, not a clone. RuntimeError or OSError when it cannot."""
+    upstream), the same remotes and remote-tracking refs, a partial clone's
+    promisor settings, the tracked changes, staged or not, and the untracked
+    files git does not ignore. Not the ignored files: a runner's checkout has
+    no build output, venv or node_modules either. Objects are shared with
+    `repo` (git clone --shared), so this costs a checkout, not a clone.
+    RuntimeError or OSError when it cannot."""
     _git(["clone", "--quiet", "--shared", "--no-checkout", str(repo), str(dest)], repo)
     head = _git(["rev-parse", "HEAD"], repo).decode().strip()
     branch = _git_out(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)
@@ -1012,6 +1077,15 @@ def snapshot_checkout(repo: Path, dest: Path) -> None:
         _git(["remote", "remove", name], dest)
     for name in _git(["remote"], repo).decode().split():
         _git(["remote", "add", name, _git(["remote", "get-url", name], repo).decode().strip()], dest)
+    # A partial clone (`--filter=blob:none`) fetches an object it lacks from its
+    # promisor remote when something reads it. The copy shares only the objects
+    # repo holds, and without repo's promisor settings it calls the rest missing:
+    # a test that read history failed in the copy and passed in the checkout.
+    promisor = _git_out(["config", "--local", "--get-regexp",
+                         r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"], repo)
+    for line in promisor.splitlines():
+        key, _, value = line.partition(" ")
+        _git(["config", key, value], dest)
     _git(["fetch", "--quiet", "--no-tags", str(repo), "+refs/remotes/*:refs/remotes/*"], dest)
     _git(["checkout", "--quiet", *(["-B", branch] if branch else ["--detach"]), head], dest)
     for other in _git(["for-each-ref", "--format=%(refname)", "refs/heads/"], dest).decode().split():
