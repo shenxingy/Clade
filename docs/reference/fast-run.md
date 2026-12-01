@@ -80,7 +80,7 @@ these phases:
 | `working` | A headless worker runs the brief: `claude -p`, `codex exec` or `kimi -p`. |
 | `verifying` | The dispatcher checks the tree, then runs `verify`. |
 | `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
-| `landing` | `land-pr.py` merges the pull request into the current default branch. |
+| `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18) waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
 | `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
 | `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
 | `failed` | `max_attempts` attempts did not pass. |
@@ -102,6 +102,18 @@ resolution is a new head and gets a new gate, and nothing is re-gated because
 main moved. Nor is a head tested again after it failed: an attempt that commits
 nothing after a failed verify, gate or merge is not verified, gated or landed a
 second time.
+
+`land-pr.py`'s exit decides what follows a land that did not merge. A conflict
+(17) or a failed merge check (22) goes back to a worker. A git or gh failure (20)
+or a merge the forge never confirmed (19) is retried until three lands have run. A merge
+the forge refused (18: a required check still running, a review not yet given, a
+branch rule that admits merges only at certain times) is landed again with the
+same gate record, after `backoff_seconds` doubling up to `backoff_cap_seconds`,
+and runs no worker, verify or gate. It blocks only once the forge has kept
+refusing for `land_refused_minutes`, and the reason quotes the forge's last
+answer; 0 blocks on the first refusal. Refusals do not use up the three tries of
+19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
+other exit blocks.
 
 ## How it keeps going
 
@@ -190,6 +202,7 @@ models, a gate command), so they stay out of the repository.
 | `verify_timeout_minutes` | 30 | Cap of one verify run. |
 | `gate_timeout_minutes` | 180 | Cap of one gate run. |
 | `land_timeout_minutes` | 30 | Cap of one `land-pr.py` run. |
+| `land_refused_minutes` | 60 | How long a merge the forge refuses (`land-pr.py` exit 18) is landed again before the task blocks; 0 blocks at once. |
 | `worktree_root` | `<repo>-fast-run` beside the repository | Where task worktrees go. |
 | `models` | none | A model per runtime, passed as its `--model`/`-m`. |
 | `commands` | none | Command overrides: `claude`, `codex`, `kimi`, `tasks_helper`, `gh`, `land`, `ci_local`, `git`. |

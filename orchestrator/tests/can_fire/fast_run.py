@@ -21,6 +21,10 @@ fake exits on TERM), the heartbeat cadence (five minutes, longer than any
 scenario), the crash-loop breaker (five unclean starts in 30 minutes), and
 `gh pr create` and land-pr.py themselves, which the fakes replace: the CLI
 contract to land-pr.py is pinned by orchestrator/tests/test_fast_run.py.
+Nor is the reset of the refusal clock when a new gate sends a task to landing:
+seeing it needs a refusal, then a worker round, then a refusal again, and
+whether the old clock has run out by then depends on how fast the host ran
+that round, so a scenario for it would be a timing test.
 """
 
 from __future__ import annotations
@@ -94,6 +98,26 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("an unblock lets the same commit run again",
          '            t["failed_at"] = None   # the owner says something changed: the same commit may run again',
          "            pass"),
+        # A merge the forge refuses (land-pr exit 18) is landed again with the same gate record,
+        # waiting longer each time, and blocks with the forge's answer only after the window.
+        ("a refused merge is retried, not blocked at once",
+         '        if state == "exited" and rc == 18:',
+         "        if False:"),
+        ("the refusal window ends",
+         '        if now + delay <= t["land_refused_since"] + window:   # 0 minutes: no delay fits',
+         "        if True:"),
+        ("a refused merge waits in landing, not in front of a new gate",
+         '            t["not_before"] = now + delay\n',
+         '            self.setphase(t, "gate_wait", not_before=now + delay)\n'),
+        ("the refusal block quotes the forge's last answer",
+         'f"answer: {said}", resume="landing")',
+         'f"answer: (none)", resume="landing")'),
+        ("an unblock resets the refusal clock",
+         '            t["land_refused_since"], t["land_refusals"] = None, 0   # and a refused merge gets a full window',
+         "            pass"),
+        ("refused lands do not use up the git or gh retries",
+         '        tries = t["land_tries"] - int(t.get("land_refused_tries") or 0)',
+         '        tries = t["land_tries"]'),
         # The rest of the engine.
         ("the worker's environment goes through worker_env",
          "        env = agents.worker_env(self.child_env(t, drop=False),",

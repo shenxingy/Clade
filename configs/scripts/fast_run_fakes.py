@@ -312,8 +312,10 @@ def land(argv: list[str]) -> int:
     act = behaviour("land", key, default="merge")
     record("land-calls", {"key": key, "pr": number, "act": act, "argv": argv})
     if act.startswith("exit:"):
-        print(f"land: scripted exit {act[5:]}")
-        return int(act[5:])
+        # "exit:N" or "exit:N:what the forge said", printed as land-pr's last line.
+        code, _, said = act[5:].partition(":")
+        print(f"land: {said}" if said else f"land: scripted exit {code}")
+        return int(code)
     with Forge() as forge:
         pr = forge["prs"].get(number)
         if pr is None or pr["state"] != "OPEN":

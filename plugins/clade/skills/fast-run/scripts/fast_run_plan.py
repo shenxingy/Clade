@@ -77,6 +77,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "verify_timeout_minutes": 30,
     "gate_timeout_minutes": 180,
     "land_timeout_minutes": 30,
+    "land_refused_minutes": 60,    # a merge the forge refuses (land-pr exit 18) is retried this long; 0 = block at once
     "worktree_root": None,         # default: <repo parent>/<repo name>-fast-run
     "models": {"claude": None, "codex": None, "kimi": None},
     # Executables and argv templates. Real runs leave these empty; the self-test
@@ -91,6 +92,7 @@ NUMERIC_RANGES: dict[str, tuple[float, float]] = {
     "worker_memory_max_gib": (0, 4096), "max_load_per_cpu": (0.1, 1000),
     "verify_timeout_minutes": (0.01, 1440), "gate_timeout_minutes": (0.01, 1440),
     "land_timeout_minutes": (0.01, 1440), "rate_limit_cooldown_seconds": (0.01, 86400),
+    "land_refused_minutes": (0, 1440),
 }
 COMMAND_KEYS = ("claude", "codex", "kimi", "tasks_helper", "gh", "land", "ci_local", "git")
 
