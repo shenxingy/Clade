@@ -80,6 +80,9 @@ is a `git clone --shared` of the checkout on the same branch name, with its
 upstream, the checkout's remotes and their tracking refs, the tracked
 changes, staged or not, and the untracked files git does not ignore; ignored
 files (build output, a venv, `node_modules`) stay behind, as on a runner.
+A partial clone's promisor settings (`remote.<name>.promisor`,
+`remote.<name>.partialclonefilter`, `extensions.partialclone`) come too, so an
+object the checkout never fetched is fetched into the copy when a job reads it.
 Each copied job gets its own python env and, under `--clean-home`, its own
 HOME, all removed when the run ends or is stopped, and its lines print
 together when it ends. A SIGTERM or Ctrl-C stops the run: no step starts

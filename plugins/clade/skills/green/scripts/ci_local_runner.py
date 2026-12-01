@@ -1063,11 +1063,12 @@ def _git_out(args: list[str], cwd: Path) -> str:
 def snapshot_checkout(repo: Path, dest: Path) -> None:
     """Make `dest` a checkout of what `repo` holds now, the way a fresh checkout
     on a runner would see it: the same HEAD on the same branch name (with its
-    upstream), the same remotes and remote-tracking refs, the tracked changes,
-    staged or not, and the untracked files git does not ignore. Not the ignored
-    files: a runner's checkout has no build output, venv or node_modules either.
-    Objects are shared with `repo` (git clone --shared), so this costs a
-    checkout, not a clone. RuntimeError or OSError when it cannot."""
+    upstream), the same remotes and remote-tracking refs, a partial clone's
+    promisor settings, the tracked changes, staged or not, and the untracked
+    files git does not ignore. Not the ignored files: a runner's checkout has
+    no build output, venv or node_modules either. Objects are shared with
+    `repo` (git clone --shared), so this costs a checkout, not a clone.
+    RuntimeError or OSError when it cannot."""
     _git(["clone", "--quiet", "--shared", "--no-checkout", str(repo), str(dest)], repo)
     head = _git(["rev-parse", "HEAD"], repo).decode().strip()
     branch = _git_out(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)
@@ -1076,6 +1077,15 @@ def snapshot_checkout(repo: Path, dest: Path) -> None:
         _git(["remote", "remove", name], dest)
     for name in _git(["remote"], repo).decode().split():
         _git(["remote", "add", name, _git(["remote", "get-url", name], repo).decode().strip()], dest)
+    # A partial clone (`--filter=blob:none`) fetches an object it lacks from its
+    # promisor remote when something reads it. The copy shares only the objects
+    # repo holds, and without repo's promisor settings it calls the rest missing:
+    # a test that read history failed in the copy and passed in the checkout.
+    promisor = _git_out(["config", "--local", "--get-regexp",
+                         r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"], repo)
+    for line in promisor.splitlines():
+        key, _, value = line.partition(" ")
+        _git(["config", key, value], dest)
     _git(["fetch", "--quiet", "--no-tags", str(repo), "+refs/remotes/*:refs/remotes/*"], dest)
     _git(["checkout", "--quiet", *(["-B", branch] if branch else ["--detach"]), head], dest)
     for other in _git(["for-each-ref", "--format=%(refname)", "refs/heads/"], dest).decode().split():
