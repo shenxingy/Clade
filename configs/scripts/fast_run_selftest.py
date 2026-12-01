@@ -683,6 +683,35 @@ def refused_merge_blocks_at_once_without_a_window(root: Path) -> None:
           f"land_refused_minutes 0: a is {phases(e)['a']} after {len(lands)} lands, reason {reason!r}")
 
 
+BAD_GATEWAY = "gh pr merge refused: non-200 OK status code: 502 Bad Gateway"
+
+
+@scenario
+def merge_seen_late_still_starts_its_dependents(root: Path) -> None:
+    # 2026-12-01, a run in a private repository: `gh pr merge` answered 502 though the forge went
+    # on to merge the pull request, so the land counted as refused and start_lands, not the land
+    # job, was the first to read the pull request merged. That came after the tick's
+    # release_ready, and the run judged itself finished with a task whose every dependency had
+    # merged still waiting. Here a's land merges and still exits 18, which takes the same path.
+    w = World(root, "late-merge")
+    w.script({"land": {"a": [f"merge-then-exit:18:{BAD_GATEWAY}"]}})
+    early: list[dict[str, str]] = []
+
+    def finished_while_b_waits(engine: engines.Engine) -> None:
+        if engine.finished() and engine.state["tasks"]["b"]["phase"] == "waiting":
+            early.append(phases(engine))
+
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
+    e = w.run(run_dir, on_tick=finished_while_b_waits)
+    seen = [(x["event"], x.get("detail", "")) for x in events(run_dir) if x["task"] == "a"]
+    check(any(kind == "land-refused" and BAD_GATEWAY in said for kind, said in seen)
+          and ("merged", f"PR #{e.state['tasks']['a']['pr']} was already merged") in seen,
+          f"a's merge was not first read by start_lands after a refused land: {seen[-3:]}")
+    check(not early, f"the run judged itself finished while b waited on a merged a: {early[:1]}")
+    check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
+          f"b never ran after a merged: phases {phases(e)}")
+
+
 @scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")

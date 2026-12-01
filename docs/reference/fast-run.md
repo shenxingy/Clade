@@ -120,7 +120,9 @@ answer; 0 blocks on the first refusal. Each refusal is a `land-refused` event in
 `events.jsonl` that carries the numbers that decided it (`refusal`, `elapsed`,
 `delay`, `window`, `retry`), the one that blocks too. Refusals do not use up the
 three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
-other exit blocks.
+other exit blocks. Each land first reads the pull request, and one the forge has merged
+anyway (`gh pr merge` answered 502, say, and later lands were refused) is accepted then;
+its dependents are queued in the same tick, so the run never finishes with them waiting.
 
 ## A red base
 
