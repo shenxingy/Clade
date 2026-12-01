@@ -1043,6 +1043,19 @@ def _cases():
             yield pytest.param(script, name, old, new, only.get(name, ()), id=f"{Path(script).stem}:{name[:40]}")
 
 
+def _drop_bytecode(target: Path) -> None:
+    """A self-test may import the file under test as a module (fast-run's suite imports
+    fast_run_engine), and Python reuses a cached .pyc whose recorded source mtime, in whole
+    seconds, and size both match. So a mutated run that ends within the second can leave the next
+    mutation of the file, if that one leaves it the same size, running the previous one's code.
+    On 2026-12-01 a gate saw "the slots cap how many workers run at once" pass alone that way: the
+    mutation before it leaves fast_run_engine.py at the same 81,124 bytes. A mutated run therefore
+    starts with the file's cached bytecode deleted and writes none, which also keeps a mutated
+    .pyc from being read by a later run of the restored file."""
+    for pyc in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
+        pyc.unlink(missing_ok=True)
+
+
 def _run_mutated(script, name, old, new, args=(), repo: Path = REPO, journal: Path = JOURNAL):
     target = repo / script
     source = target.read_text(encoding="utf-8")
@@ -1056,8 +1069,10 @@ def _run_mutated(script, name, old, new, args=(), repo: Path = REPO, journal: Pa
     orig.write_bytes(target.read_bytes())
     try:
         target.write_text(source.replace(old, new, 1), encoding="utf-8")
+        _drop_bytecode(target)
         result = subprocess.run([sys.executable, str(target), "--self-test", *args],
-                                capture_output=True, text=True, timeout=180)
+                                capture_output=True, text=True, timeout=180,
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     finally:
         target.write_bytes(orig.read_bytes())
         orig.unlink()
@@ -1266,6 +1281,39 @@ def test_a_script_that_names_scenarios_names_one_for_every_mutation():
     assert not missing, (
         f"these mutations name no scenario in their can_fire file's ONLY: {missing}. Apply one, run the "
         f"script's --self-test, and name a scenario it prints FAIL for.")
+
+
+# A self-test that imports its own file as a module, as fast-run's suite imports fast_run_engine,
+# after pinning that file's mtime: whatever second the harness wrote it in, a cached .pyc recorded
+# for a file of the same size and that mtime then matches it.
+_SELF_IMPORTING = '''import os
+import sys
+GUARD = "intact"
+NOTE = "aaaaa"
+if __name__ == "__main__":
+    os.utime(__file__, (1700000000, 1700000000))
+    import selfimport
+    print(f"{'PASS' if selfimport.GUARD == 'intact' else 'FAIL'} first (0.0 s)")
+    sys.exit(0 if selfimport.GUARD == "intact" else 1)
+'''
+
+
+def test_a_mutated_run_never_runs_cached_bytecode(tmp_path, monkeypatch):
+    import py_compile
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)   # the harness must not need it set
+    target = tmp_path / "selfimport.py"
+    # The previous mutation's bytecode, as a run that ended within the second leaves it: compiled
+    # from a file of the same size, at the mtime the next run's file will have.
+    target.write_text(_SELF_IMPORTING.replace('GUARD = "intact"', 'GUARD = "broken"'))
+    os.utime(target, (1700000000, 1700000000))
+    py_compile.compile(str(target), cfile=importlib.util.cache_from_source(str(target)), doraise=True)
+    target.write_text(_SELF_IMPORTING)
+    result = _run_mutated("selfimport.py", "a note", 'NOTE = "aaaaa"', 'NOTE = "bbbbb"',
+                          repo=tmp_path, journal=tmp_path / "journal")
+    assert result.returncode == 0, f"the mutated run ran another version's cached bytecode:\n{result.stdout}"
+    assert not list((tmp_path / "__pycache__").glob("selfimport.*.pyc")), (
+        "a mutated run left bytecode that a later run of the restored file could take for its own")
+    assert target.read_text() == _SELF_IMPORTING
 
 
 def test_the_journal_is_ignored_by_git():
