@@ -1134,6 +1134,23 @@ if [[ "$DRY_RUN" -eq 1 && "$DRY_NEW" != $'\n' ]]; then
               done <<< "$DRY_NEW"; } | sort)
 fi
 
+# Named entries first (a .project-remote or .project-path, including one a dry run
+# would create), then legacy basename entries, each in glob order. A basename
+# entry only guesses its project from a directory name; a named one records it.
+# In glob order alone, `clade` sorts before repo-github-com-shenxingy-Clade, so on
+# a Mac whose ~/projects/clade links to the checkout the stale basename copy took
+# the unlinked slug and the entry recording that checkout reported a conflict
+# (2026-12-01). The basename entry now finds the slug taken, which is a note.
+NAMED_ENTRIES=(); LEGACY_ENTRIES=()
+for entry in "${LINK_ENTRIES[@]}"; do
+  if [[ -n "$(read_project_remote "${entry%/}")$(read_project_path "${entry%/}")" ]]; then
+    NAMED_ENTRIES[${#NAMED_ENTRIES[@]}]=$entry
+  else
+    LEGACY_ENTRIES[${#LEGACY_ENTRIES[@]}]=$entry
+  fi
+done
+LINK_ENTRIES=(${NAMED_ENTRIES[@]+"${NAMED_ENTRIES[@]}"} ${LEGACY_ENTRIES[@]+"${LEGACY_ENTRIES[@]}"})
+
 for entry in "${LINK_ENTRIES[@]}"; do
   entry=${entry%/}
   key=${entry##*/}
