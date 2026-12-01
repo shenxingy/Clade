@@ -301,6 +301,10 @@ class Engine(basecheck.BaseCheck):
         self.start_base_gates(now)
         self.start_gates(now)
         self.start_lands(now)
+        # start_lands accepts a pull request the forge merged though its land failed or was stopped
+        # (a 502, a restart), after the release above: queue its dependents now, or run() finds
+        # nothing active and finishes with them still waiting.
+        self.release_ready()
         self.write_status()
 
     def finished(self) -> bool:
