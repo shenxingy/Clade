@@ -13,6 +13,8 @@
 #     and links, and no ignored file;
 #   - a job's writes reach neither the checkout nor the job beside it, and
 #     under --clean-home each job has its own HOME and every job its own venv;
+#   - a job whose setup-python names a minor version gets a venv made by that
+#     pythonX.Y, and one this host lacks is named in the record (other_python);
 #   - each job's lines print together, the record names the choice and the
 #     wall clock, and the copies are removed, on SIGTERM too, after which no
 #     step starts;
@@ -243,6 +245,61 @@ fi
 assert_eq "$(find "$XDG_CACHE_HOME" -name venv -type d 2>/dev/null | wc -l | tr -d ' ')" "0" \
   "no copied job's venv landed in the cache kept for a checkout"
 
+# ─── The Python setup-python names ───────────────────────────────────
+section "a job gets the python its setup-python names, and the record names one it could not"
+# python3.97 on PATH stands in for a second installed Python: it notes each
+# call, then is this one. Nothing provides python3.98.
+PYBIN="$SANDBOX/pybin"; mkdir -p "$PYBIN"
+printf '#!/bin/sh\necho called >> "%s/calls"\nexec "%s" "$@"\n' "$PYBIN" "$(command -v python3)" > "$PYBIN/python3.97"
+chmod +x "$PYBIN/python3.97"
+PYV="$SANDBOX/pyver"; mkdir -p "$PYV/.github/workflows"
+cat > "$PYV/.github/workflows/ci.yml" <<'YAML'
+name: CI
+on: [push]
+jobs:
+  named:
+    name: Named
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.97"
+      - name: Name its python
+        run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/named-prefix"
+  absent:
+    name: Absent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.98'
+      - name: Name its python
+        run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/absent-prefix"
+YAML
+git -C "$PYV" init -q && git -C "$PYV" add -A && gitc -C "$PYV" commit -q -m base
+marks_reset
+OUT="$(PATH="$PYBIN:$PATH" python3 "$RUNNER" --repo "$PYV" --jobs 2 --no-rerun --json 2>/dev/null)"; RC=$?
+assert_eq "$RC" "0" "both jobs pass: a Python this host lacks is a note in the record, not a failure"
+NAMED="$(cat "$PAR_MARKS/named-prefix" 2>/dev/null)"; ABSENT="$(cat "$PAR_MARKS/absent-prefix" 2>/dev/null)"
+if [[ "$NAMED" == */venv-3.97 && -s "$PYBIN/calls" ]]; then
+  pass "python-version 3.97 ran in a venv made by python3.97"
+else
+  fail "python-version 3.97 ran in a venv made by python3.97" "prefix '$NAMED', python3.97 called: $([[ -s "$PYBIN/calls" ]] && echo yes || echo no)"
+fi
+if [[ "$ABSENT" == */venv ]]; then
+  pass "python-version 3.98, which nothing provides, ran in the default venv"
+else
+  fail "python-version 3.98, which nothing provides, ran in the default venv" "prefix '$ABSENT'"
+fi
+CHECK="$(check_json "$OUT" "
+other = d.get('other_python')
+if [(o.get('job'), '3.98' in o.get('why', '')) for o in other or []] != [('Absent', True)]:
+    problems.append('other_python=%r' % other)
+if d.get('verdict') != 'pass':
+    problems.append('verdict=%r' % d.get('verdict'))
+")"
+assert_eq "$CHECK" "ok" "other_python names the job that ran on another Python, and the verdict stays pass"
+
 # ─── In place, one at a time ─────────────────────────────────────────
 section "a checkout a copy cannot hold, or one job to run, runs in place"
 # A two-job workflow that passes anywhere.
@@ -383,6 +440,16 @@ mutation red "each copied job its own HOME" \
   'home = self.root / f"job-{i}" / "home"' 'home = self.root / "home"'
 mutation red "each copied job its own venv" \
   'return self.root / f"job-{i}" / "venv" if self.root else venv_for(self.repo)' 'return venv_for(self.repo)'
+mutation red "the Python setup-python names, looked up on PATH" 'found = shutil.which(name)' 'found = None'
+mutation red "python-version read from a step's with:" \
+  'step.with_[with_match.group(1)] = _scalar(with_match.group(2))' 'pass'
+mutation red "a venv of its own for each Python" \
+  '        venv = venv.with_name(f"{venv.name}-{suffix}")' '        pass'
+mutation red "the venv made by that Python" \
+  '[python, "-m", "venv", str(venv)],' '[sys.executable, "-m", "venv", str(venv)],'
+mutation red "the note for a Python this host lacks" \
+  'return sys.executable, "", f"setup-python asks for' 'return sys.executable, "", "" and f"setup-python asks for'
+mutation red "other_python in the record" 'for r in ran if r.python_note],' 'for r in ran if False],'
 mutation red "the copies removed" \
   '        if self.root:
             remove_tree(self.root)' '        if False:
