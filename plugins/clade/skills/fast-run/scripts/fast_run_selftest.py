@@ -1176,6 +1176,15 @@ def job_lifecycle(root: Path) -> None:
     me = {"pid": os.getpid(), "identity": procs.process_identity(os.getpid()), "boot": procs.boot_id(),
           "status_file": str(folder / "done.status")}
     check(procs.job_state(me) == ("exited", 0), "a job whose status file exists still reads as running")
+    # A scoped job's pid starts in the dispatcher's own cgroup, and is measured there until it
+    # moves into its scope. Read before the move, that cgroup must not become the job's: from a
+    # terminal it is a ".scope" too, and the dispatcher would measure itself as the worker. A job
+    # record whose pid is this process stands in for one read before the move, on any Linux.
+    mine = procs.job_cgroup(os.getpid())
+    if mine:
+        early = {"scoped": True, "pid": os.getpid(), "cgroup": None}
+        procs.job_usage(early)
+        check(early["cgroup"] is None, f"the dispatcher's own cgroup {mine} was taken as a scoped job's")
     if procs.systemd_user_ok():
         # The job runs until its cgroup has been read. It was `sleep 1` until 2026-12-01, and on a
         # loaded host it could end first: an ended scope's path reads "... (deleted)", so no
@@ -1193,7 +1202,8 @@ def job_lifecycle(root: Path) -> None:
                 time.sleep(0.02)
         finally:
             go.touch()
-        check(scoped["scoped"] and (scoped.get("cgroup") or "").endswith(".scope"), f"scoped job {scoped}")
+        check(scoped["scoped"] and (scoped.get("cgroup") or "").endswith(".scope")
+              and scoped["cgroup"] != mine, f"scoped job {scoped}; this process is in {mine}")
         check(settle(scoped, popens) == ("exited", 0), "a scoped job did not exit 0")
 
 
