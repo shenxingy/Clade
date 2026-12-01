@@ -562,6 +562,114 @@ def unchanged_head_is_not_tested_twice(root: Path) -> None:
     check("testRelaunch is fixed on main" in w.prompts("a")[2], "the unblock note did not reach the worker")
 
 
+FORGE_SAID = "Required status check \"build\" is expected; merging is blocked"
+
+
+@scenario
+def refused_merge_is_landed_again_without_a_new_gate(root: Path) -> None:
+    # land-pr exit 18 is the forge refusing the merge: a required check still running, a review
+    # not given yet, a merge window (2026-11-30: four tasks of one run blocked at once on it while
+    # they waited for a release slot). The dispatcher lands again with the same gate record after
+    # a growing delay, and blocks with the forge's last answer only after land_refused_minutes.
+    # Runtimes are pinned because the fakes count calls per runtime. No check here times the host:
+    # task a gets the default hour, so its two retries never race the window, and b's window is
+    # read back from the dispatcher's own land-refused records.
+    refusal = f"exit:18:{FORGE_SAID}"
+
+    def lands(w: World, key: str) -> list[dict[str, Any]]:
+        return [c for c in w.jsonl("land-calls") if c["key"] == key]
+
+    def gates(w: World, key: str) -> list[str]:
+        return [c["head"] for c in w.jsonl("ci-calls") if c["key"] == key]
+
+    def landed_once_gated_once(w: World, key: str) -> None:
+        check(len(gates(w, key)) == 1 and len(w.prompts(key)) == 1,
+              f"{key}'s refused merge ran a new gate or worker: gates on {gates(w, key)}, "
+              f"{len(w.prompts(key))} briefs")
+        records = {c["argv"][c["argv"].index("--record") + 1] for c in lands(w, key)}
+        check(len(records) == 1, f"{key} landed with more than one gate record: {records}")
+
+    def refusals(run_dir: Path, key: str, since: int = 0) -> list[dict[str, Any]]:
+        return [x for x in events(run_dir)[since:] if x.get("task") == key and x.get("event") == "land-refused"]
+
+    wa = World(root, "refused")
+    wa.script({"land": {"a": [refusal, refusal, "merge"]}})
+    run_a = wa.start(wa.plan([{"key": "a", "runtime": "claude"}]))
+    e = wa.run(run_a)
+    check(phases(e) == {"a": "merged"}, f"phases {phases(e)}; reason {e.state['tasks']['a']['reason']}")
+    landed_once_gated_once(wa, "a")
+    check(len(lands(wa, "a")) == 3, f"a was landed {len(lands(wa, 'a'))} times, not 3")
+    seen_a = refusals(run_a, "a")
+    check(len(seen_a) == 2 and all(x.get("retry") for x in seen_a) and FORGE_SAID in seen_a[-1].get("detail", ""),
+          f"a's refusals were not logged, retried, with the forge's answer: {seen_a}")
+
+    w = World(root, "refused-window")
+    w.script({"land": {"b": [refusal]}})
+    run_dir = w.start(w.plan([{"key": "b", "runtime": "codex"}], land_refused_minutes=0.05))
+    e = w.run(run_dir)
+    check(phases(e) == {"b": "blocked"}, f"phases {phases(e)}; reason {e.state['tasks']['b']['reason']}")
+    landed_once_gated_once(w, "b")
+    b = e.state["tasks"]["b"]
+    reason = b["reason"] or ""
+    count = len(lands(w, "b"))
+    seen = refusals(run_dir, "b")
+    # The first refusal always fits the window (its delay is shorter), so b is landed at least twice
+    # however slow the host is; every land is one record, and only the last one stops retrying.
+    check(count >= 2 and [x.get("refusal") for x in seen] == list(range(1, count + 1)),
+          f"b was landed {count} times with refusal records {[x.get('refusal') for x in seen]}")
+    early = [x for x in seen[:-1]
+             if not (x["retry"] and x["window"] == 3.0 and x["elapsed"] + x["delay"] <= x["window"])]
+    check(not early, f"b blocked or retried against its window before it had passed: {early}")
+    last = seen[-1]
+    check(not last["retry"] and last["elapsed"] + last["delay"] > last["window"],
+          f"b's last refusal did not end its window: {last}")
+    check(f"refused to merge PR #{b['pr']} {count} time(s)" in reason and FORGE_SAID in reason,
+          f"b blocked after {count} lands with {reason!r}")
+    check(b["resume_phase"] == "landing", f"b resumes in {b['resume_phase']}, not landing")
+
+    # The unblock resets the clock: the forge refuses once more, and that is retried, not blocked.
+    w.script({"land": {"b": [refusal] * (count + 1) + ["merge"]}})
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / "1-unblock-b.json").write_text(json.dumps(
+        {"op": "unblock", "task": "b", "note": "the build check is required again", "reset_attempts": False,
+         "clear_runtimes": False}))
+    before = len(events(run_dir))
+    e = w.run(run_dir)
+    after = events(run_dir)[before:]
+    check(e.state["tasks"]["b"]["phase"] == "merged" and len(lands(w, "b")) == count + 2,
+          f"after unblock: b is {e.state['tasks']['b']['phase']} ({e.state['tasks']['b']['reason']}) "
+          f"after {len(lands(w, 'b')) - count} more lands")
+    again = refusals(run_dir, "b", before)
+    check([(x.get("refusal"), x.get("retry")) for x in again] == [(1, True)]
+          and not any(x.get("task") == "b" and x.get("event") == "blocked" for x in after),
+          f"b's refusal after the unblock was not retried on a fresh clock: {again}")
+    landed_once_gated_once(w, "b")
+
+    # Refused lands are counted apart: a git or gh failure after two refusals is still retried.
+    t = e.state["tasks"]["b"]
+    log = w.dir / "land-20.log"
+    log.write_text("land: gh failed\n")
+    for refused_tries, retried in ((2, True), (0, False)):
+        probe = dict(t, phase="landing", land_tries=3, land_refused_tries=refused_tries, not_before=0.0,
+                     waiting_for=None)
+        e.state["tasks"]["b"] = probe
+        e.after_land(probe, {"log": str(log)}, "exited", 20, time.time())
+        check((probe["phase"] == "landing" and probe["not_before"] > 0) == retried,
+              f"exit 20 on the third land with {refused_tries} refused: {probe['phase']} "
+              f"({probe.get('waiting_for') or probe.get('reason')})")
+
+
+@scenario
+def refused_merge_blocks_at_once_without_a_window(root: Path) -> None:
+    w = World(root, "refused0")
+    w.script({"land": {"a": [f"exit:18:{FORGE_SAID}", "merge"]}})
+    e = w.run(w.start(w.plan([{"key": "a", "runtime": "claude"}], land_refused_minutes=0)))
+    reason = e.state["tasks"]["a"]["reason"] or ""
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "a"]
+    check(phases(e) == {"a": "blocked"} and len(lands) == 1 and "1 time(s)" in reason and FORGE_SAID in reason,
+          f"land_refused_minutes 0: a is {phases(e)['a']} after {len(lands)} lands, reason {reason!r}")
+
+
 @scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")

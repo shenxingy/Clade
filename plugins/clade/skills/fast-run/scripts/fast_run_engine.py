@@ -182,7 +182,8 @@ class Engine:
                 "env_links": [], "prepared": False, "claimed": False, "job": None,
                 "not_before": 0.0, "feedback": None, "failed_at": None, "head": None, "submitted_head": None,
                 "submitted_by": None, "pushed_head": None, "pr": None, "pr_url": None,
-                "gate": None, "land_tries": 0, "reason": None, "resume_phase": None,
+                "gate": None, "land_tries": 0, "land_refused_tries": 0, "land_refused_since": None,
+                "land_refusals": 0, "reason": None, "resume_phase": None,
                 "note": None, "waiting_for": None, "history": [], "live": None,
                 "last_event": None, "heartbeat_at": 0.0, "ledger_error_since": None, "peaks": {}}
 
@@ -341,6 +342,7 @@ class Engine:
             t["note"] = command.get("note") or t.get("note")
             t["reason"], t["ledger_error_since"] = None, None
             t["failed_at"] = None   # the owner says something changed: the same commit may run again
+            t["land_refused_since"], t["land_refusals"] = None, 0   # and a refused merge gets a full window
             resume = t.get("resume_phase") or "queued"
             if command.get("clear_runtimes"):
                 for r in self.state["runtimes"].values():
@@ -1009,7 +1011,8 @@ class Engine:
         self.event(t["key"], "gated", detail=result["summary"])
         if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):
             self.publish(t, now)    # refresh the body with the gate's line
-            self.setphase(t, "landing", job=None, land_tries=0)
+            self.setphase(t, "landing", job=None, land_tries=0, land_refused_tries=0,
+                          land_refused_since=None, land_refusals=0)
             return
         if verdict in ("fail", "flaky"):
             self.request_changes(t, f"gate {verdict}: {result['summary']}")
@@ -1069,11 +1072,44 @@ class Engine:
             self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now,
                        failed="merge")
             return
-        if rc in (19, 20) and t["land_tries"] < 3:
-            t["not_before"] = now + 30 * t["land_tries"]
+        if state == "exited" and rc == 18:
+            self.land_refused(t, tail, now)
+            return
+        # Refused lands are counted apart, so they never use up these three tries.
+        tries = t["land_tries"] - int(t.get("land_refused_tries") or 0)
+        if rc in (19, 20) and tries < 3:
+            t["not_before"] = now + 30 * tries
             t["waiting_for"] = f"land-pr: {meaning}; retrying"
             return
         self.block(t, f"land-pr did not merge PR #{t['pr']}: {meaning}. {short(tail, 600)}", resume="landing")
+
+    def land_refused(self, t: dict[str, Any], tail: str, now: float) -> None:
+        """land-pr exit 18: the forge refused the merge. Usually that passes (a required check still
+        running, a review not yet given, a merge window), so land again with the same gate record,
+        waiting longer each time, and block only once the refusals outlast land_refused_minutes."""
+        t["land_refused_tries"] = int(t.get("land_refused_tries") or 0) + 1
+        t["land_refused_since"] = t.get("land_refused_since") or now
+        t["land_refusals"] = refusals = int(t.get("land_refusals") or 0) + 1
+        window = float(self.settings.get("land_refused_minutes", 60)) * 60
+        delay = min(float(self.settings["backoff_seconds"]) * 2 ** (refusals - 1),
+                    float(self.settings["backoff_cap_seconds"]))
+        said = short(tail[-600:], 600) or "(no output)"
+        elapsed = now - t["land_refused_since"]
+        retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits
+        # Every refusal is recorded with the numbers that decided it, the last one too, so a reader
+        # (and the self-test) can check the window from this record instead of timing the host.
+        self.event(t["key"], "land-refused", refusal=refusals, elapsed=elapsed, delay=delay,
+                   window=window, retry=retry,
+                   detail=f"refusal {refusals}, " + (f"again in {delay:g} s" if retry else "blocking") + f": {said}")
+        if retry:
+            t["not_before"] = now + delay
+            t["waiting_for"] = (f"the forge refused to merge PR #{t['pr']} (refusal {refusals}); "
+                                f"landing again at {iso(now + delay)}")
+            return
+        minutes = elapsed / 60
+        self.block(t, f"the forge refused to merge PR #{t['pr']} {refusals} time(s) over {minutes:.1f} minutes "
+                      f"(land_refused_minutes is {self.settings.get('land_refused_minutes', 60):g}); its last "
+                      f"answer: {said}", resume="landing")
 
     def merged(self, t: dict[str, Any], how: str) -> None:
         review = (f"merged by fast-run {self.run_id}: verify passed, the gate was "
