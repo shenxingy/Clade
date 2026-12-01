@@ -194,14 +194,14 @@ xingyushen main -9% (6d)
 `style icon` 插入所选主题图标，`style detail` 展开所有 Codex limit buckets
 与百分比。普通 `setup` 会把原生 `five-hour-limit`、`weekly-limit` 安全合并到
 `~/.codex/config.toml`；`setup minimal` 只保留 directory、branch 与 weekly
-limit；`setup full` 还显示 model、context 与两个 limit windows。只有显式选择
-layout 时才会替换已有 `status_line` array。
+limit；`setup full` 还显示 model、context 与两个 limit windows。显式选择预设
+会替换原生字段，并保留已选中的 `custom` 项。
 
 Codex 自带 `/usage` 查看 account usage、`/status` 查看当前 session，亦可通过
-`/statusline` 交互配置 footer。修改 footer 后请启动新的 Codex session。
-Codex 原生 footer 只接受固定 fields，不支持 Claude Code 那种任意 formatter
-command；因此完全一致的极简字符串由 `$clade:codex-usage` 输出，常驻 footer 使用
-最接近的原生 field 组合。
+`/statusline` 在当前 session 交互配置 footer。空格切换字段，左右方向键调整排序，
+回车保存。通过 Clade helper 应用预设后，请启动新的 Codex session。
+官方 Codex 客户端的 footer 使用内置字段。`$clade:codex-usage` 可显示
+Clade 的精简用量及节奏。
 
 ## MCP 0.2.0 Runtime
 

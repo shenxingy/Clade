@@ -402,7 +402,7 @@ def _merge_status_line(text: str, layout: str = "merge") -> tuple[str, bool]:
                 merged.insert(insert_at, item)
                 insert_at += 1
     else:
-        merged = list(selected)
+        merged = ["custom", *selected] if "custom" in items else list(selected)
     if merged == items:
         return text, False
 
@@ -508,7 +508,9 @@ def main(argv: list[str] | None = None) -> int:
                 if changed
                 else f"Codex status line already uses the {layout} layout."
             )
-            print("Start a new Codex session to reload the footer.\n")
+            if changed:
+                print("Start a new Codex session to reload the footer.")
+            print("Use /statusline in the Codex TUI to edit the footer interactively.\n")
         rows = normalize(fetch_rate_limits())
         print(json.dumps(rows, indent=2) if args.as_json else format_rows(rows))
         return 0
