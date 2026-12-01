@@ -525,6 +525,9 @@ def mainline_posts_github_statuses(tmp: Path, script: Path) -> None:
     base = [(s.get("state"), s.get("context")) for s in _statuses(w, w.base)]
     expect(base == [("pending", "mainline"), ("success", "mainline")],
            f"the tested head gets pending, then success, under the context: {base}")
+    views = [c for c in w.gh().get("calls") or [] if c[:2] == ["repo", "view"]]
+    expect(bool(views) and views[0][2:3] == [str(w.origin)],
+           f"the repository is the one the fetched remote's URL names: {views}")
     merges = [w.merge_pr(1, {"a.txt": "1\n"}), w.merge_pr(2, {"BROKEN": "x\n"})]
     out = _tick(w, script, runner, _gate(tmp), "--github-status", "mainline")
     expect(out.returncode == 1, f"a red main exits 1: {out.stdout}{out.stderr}")

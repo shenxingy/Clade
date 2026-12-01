@@ -42,9 +42,11 @@ With --github-status CONTEXT a tick also posts each tested head's outcome as a
 GitHub commit status under that context, through the `gh` CLI, so a red main
 shows on the forge and not only in these records: `pending` when the gate
 starts, `success` for green, `failure` for red or flaky, then `failure` again
-naming the culprit once the bisect ends. A head whose tree was already tested
-gets no status; the commit that tree was tested at carries it. A post that
-fails is printed and never changes the exit code.
+naming the culprit or why there is none once the bisect ends; a git failure
+mid-run turns the `pending` into `error`. The repository is the one --remote's
+URL names (`gh repo view <url>`), the remote the tick fetched. A head whose
+tree was already tested gets no status; the commit that tree was tested at
+carries it. A post that fails is printed and never changes the exit code.
 
 `status` answers the question a narrowed presubmit asks: was main green
 recently? It exits 0 when a green record is younger than --fresh-hours, falling
@@ -267,8 +269,8 @@ def warn(message: str) -> None:
 class Forge:
     """Posts outcomes as GitHub commit statuses under one context. Inert without --github-status."""
 
-    def __init__(self, repo: Path, context: str | None) -> None:
-        self.repo, self.context = repo, context
+    def __init__(self, repo: Path, context: str | None, remote: str) -> None:
+        self.repo, self.context, self.remote = repo, context, remote
         self.slug: str | None = None  # owner/name, resolved on the first post
 
     def _gh(self, *args: str) -> str | None:
@@ -287,7 +289,9 @@ class Forge:
         if not self.context:
             return
         if self.slug is None:
-            raw = self._gh("repo", "view", "--json", "nameWithOwner")
+            # The remote the tick fetched, not the one gh would pick (an `upstream` first).
+            url = git(self.repo, "remote", "get-url", self.remote, check=False)
+            raw = self._gh("repo", "view", *([url] if url else []), "--json", "nameWithOwner")
             try:
                 self.slug = str(json.loads(raw).get("nameWithOwner") or "") if raw else ""
             except ValueError:
@@ -324,7 +328,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
     if lock is None:
         print("mainline-ci: another run holds the lock; the next tick asks again")
         return EXIT_LOCKED
-    forge = Forge(repo, args.github_status)
+    forge = Forge(repo, args.github_status, args.remote)
     pending = ""
     try:
         branch = args.branch or default_branch(repo, args.remote)
