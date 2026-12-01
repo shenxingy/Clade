@@ -57,6 +57,12 @@ if args[:2] == ["pr", "merge"]:
     if not st.get("merge_unconfirmed"):
         st["pr"]["state"] = "MERGED"; st["pr"]["mergedAt"] = "2026-01-01T00:00:00Z"
     save(); sys.exit(0)
+if args[:1] == ["api"]:
+    if st.get("status_refused"):
+        save(); print("HTTP 403: Resource not accessible by integration", file=sys.stderr); sys.exit(1)
+    fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-f")
+    st.setdefault("statuses", []).append({"path": next(a for a in args if a.startswith("repos/")), **fields})
+    save(); print("{}"); sys.exit(0)
 save(); print("fake gh: unsupported " + " ".join(args), file=sys.stderr); sys.exit(2)
 '''
 
@@ -500,6 +506,95 @@ def mainline_lock_held_exits_75(tmp: Path, script: Path) -> None:
     expect(_runs(tmp) == 0, "and runs nothing")
 
 
+def _forge(w: World, **extra: Any) -> None:
+    """The fake gh's state for the commit-status cases: a repository it names, and what it refuses."""
+    w.gh_state.write_text(json.dumps({"repo": {"nameWithOwner": "acme/widget"}, **extra}))
+
+
+def _statuses(w: World, sha: str | None = None) -> list[dict[str, Any]]:
+    rows = list(w.gh().get("statuses") or [])
+    return [s for s in rows if sha is None or s["path"] == f"repos/acme/widget/statuses/{sha}"]
+
+
+def mainline_posts_github_statuses(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, _gate(tmp), "--github-status", "mainline")
+    expect(out.returncode == 0, f"a green main exits 0: {out.stdout}{out.stderr}")
+    base = [(s.get("state"), s.get("context")) for s in _statuses(w, w.base)]
+    expect(base == [("pending", "mainline"), ("success", "mainline")],
+           f"the tested head gets pending, then success, under the context: {base}")
+    merges = [w.merge_pr(1, {"a.txt": "1\n"}), w.merge_pr(2, {"BROKEN": "x\n"})]
+    out = _tick(w, script, runner, _gate(tmp), "--github-status", "mainline")
+    expect(out.returncode == 1, f"a red main exits 1: {out.stdout}{out.stderr}")
+    head = _statuses(w, merges[-1])
+    expect([s.get("state") for s in head] == ["pending", "failure", "failure"],
+           f"the red head gets pending, failure, then failure once bisected: {head}")
+    expect(merges[1][:12] in head[-1].get("description", ""), f"the last status names the culprit: {head[-1]}")
+    expect(not _statuses(w, merges[0]), "a probe of an older merge posts nothing")
+    w.commit({}, "chore: an empty commit, the same tree")
+    w.git(w.work, "push", "-q", "origin", "main")
+    before = len(_statuses(w))
+    expect(_tick(w, script, runner, _gate(tmp), "--github-status", "mainline").returncode == 0, "a skip exits 0")
+    expect(len(_statuses(w)) == before, "a head whose tree was already tested gets no status")
+
+
+def mainline_posts_no_status_unless_asked(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, _gate(tmp)).returncode == 0, "the base is green")
+    expect(not w.gh().get("calls"), f"without --github-status gh is never called: {w.gh().get('calls')}")
+
+
+def mainline_status_refused_keeps_the_exit(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    _forge(w, status_refused=True)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, _gate(tmp), "--github-status", "mainline")
+    expect(out.returncode == 0, f"a refused post leaves a green tick green: {out.returncode} {out.stdout}{out.stderr}")
+    expect(_history(w)[-1].get("status") == "green", f"and its record green: {_history(w)[-1]}")
+    expect("nothing posted" in out.stderr, f"the refusal is printed: {out.stderr}")
+
+
+def mainline_status_description_fits(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, "printf '%0300d\\n' 0", "--github-status", "mainline")
+    expect(out.returncode == 0, f"green: {out.stdout}{out.stderr}")
+    done = _statuses(w, w.base)[-1]
+    text = done.get("description", "")
+    expect(done.get("state") == "success" and len(text) == 140 and text.endswith("…"),
+           f"a 300-character summary is cut to GitHub's 140, marked: {len(text)} {text[-5:]!r}")
+
+
+def mainline_unbisected_red_status(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, 'echo "1 failed"; exit 1', "--github-status", "mainline")
+    expect(out.returncode == 1, f"a red first tree exits 1: {out.stdout}{out.stderr}")
+    head = _statuses(w, w.base)
+    expect([s.get("state") for s in head] == ["pending", "failure", "failure"], f"pending, failure, failure: {head}")
+    expect("unbisected (" in head[-1].get("description", ""),
+           f"with no green record the last status says the tree was not bisected: {head[-1]}")
+
+
+def mainline_git_failure_posts_error(tmp: Path, script: Path) -> None:
+    # The head run deletes its worktree's .git, so the rerun cannot check out: git fails
+    # between the pending post and the record, and the head must not stay pending.
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    gate = 'if [ "$MAINLINE_CI_ROLE" = head ]; then rm -f .git; echo "1 failed"; exit 1; fi; echo ok'
+    out = _tick(w, script, runner, gate, "--github-status", "mainline")
+    expect(out.returncode == 4, f"git failing mid-run exits 4: {out.returncode} {out.stdout}{out.stderr}")
+    states = [s.get("state") for s in _statuses(w, w.base)]
+    expect(states == ["pending", "error"], f"the pending head is closed with an error status: {states}")
+
+
 def _stamp(hours_ago: float) -> str:
     when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -537,4 +632,10 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),
     ("status falls back through history", mainline_status_falls_back),
+    ("--github-status posts pending, the outcome and the culprit", mainline_posts_github_statuses),
+    ("no --github-status, no gh call", mainline_posts_no_status_unless_asked),
+    ("a refused status post keeps the tick's exit", mainline_status_refused_keeps_the_exit),
+    ("a status description fits GitHub's 140 characters", mainline_status_description_fits),
+    ("git failing mid-run turns the pending status into an error", mainline_git_failure_posts_error),
+    ("a red tree with no green record posts unbisected", mainline_unbisected_red_status),
 ]

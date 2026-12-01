@@ -11,6 +11,7 @@ to the first-parent merge that turned it red, so the fix goes forward.
 Usage
 -----
     mainline-ci.py tick   [--repo .] [--gate CMD] [--max-probes 6] [--blockers FILE]
+                          [--github-status CONTEXT]
     mainline-ci.py status [--repo .] [--fresh-hours 36] [--json]
     mainline-ci.py --self-test
 
@@ -36,6 +37,14 @@ One tick:
      Exit 1.
 Each tick appends its record to history.jsonl and replaces latest.json
 atomically: {kind, head, tree, status, exit, summary, started, ended, seconds, log}.
+
+With --github-status CONTEXT a tick also posts each tested head's outcome as a
+GitHub commit status under that context, through the `gh` CLI, so a red main
+shows on the forge and not only in these records: `pending` when the gate
+starts, `success` for green, `failure` for red or flaky, then `failure` again
+naming the culprit once the bisect ends. A head whose tree was already tested
+gets no status; the commit that tree was tested at carries it. A post that
+fails is printed and never changes the exit code.
 
 `status` answers the question a narrowed presubmit asks: was main green
 recently? It exits 0 when a green record is younger than --fresh-hours, falling
@@ -246,6 +255,52 @@ def note_blocker(path: Path, red: dict[str, Any], culprit: dict[str, Any], recor
                  f"Fix forward. Record: {record}\n")
 
 
+# ─── Commit statuses ─────────────────────────────────────────────────────────
+
+STATUS_DESCRIPTION_MAX = 140  # GitHub refuses a longer commit-status description
+
+
+def warn(message: str) -> None:
+    print(f"mainline-ci: {message}", file=sys.stderr)
+
+
+class Forge:
+    """Posts outcomes as GitHub commit statuses under one context. Inert without --github-status."""
+
+    def __init__(self, repo: Path, context: str | None) -> None:
+        self.repo, self.context = repo, context
+        self.slug: str | None = None  # owner/name, resolved on the first post
+
+    def _gh(self, *args: str) -> str | None:
+        try:
+            out = subprocess.run(["gh", *args], cwd=str(self.repo), capture_output=True, text=True,
+                                 timeout=60, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            warn(f"gh {' '.join(args[:2])} did not run, nothing posted: {exc}")
+            return None
+        if out.returncode != 0:
+            warn(f"gh {' '.join(args[:2])} failed, nothing posted: {out.stderr.strip()[-300:]}")
+            return None
+        return out.stdout
+
+    def post(self, sha: str, state: str, description: str) -> None:
+        if not self.context:
+            return
+        if self.slug is None:
+            raw = self._gh("repo", "view", "--json", "nameWithOwner")
+            try:
+                self.slug = str(json.loads(raw).get("nameWithOwner") or "") if raw else ""
+            except ValueError:
+                self.slug = ""
+            if not self.slug:
+                warn("--github-status: gh named no GitHub repository for this checkout; no status is posted")
+        if len(description) > STATUS_DESCRIPTION_MAX:
+            description = description[:STATUS_DESCRIPTION_MAX - 1] + "…"
+        if self.slug:
+            self._gh("api", "--method", "POST", f"repos/{self.slug}/statuses/{sha}", "-f", f"state={state}",
+                     "-f", f"context={self.context}", "-f", f"description={description}")
+
+
 # ─── Commands ────────────────────────────────────────────────────────────────
 
 def state_dir(repo: Path, explicit: str | None) -> Path:
@@ -269,6 +324,8 @@ def cmd_tick(args: argparse.Namespace) -> int:
     if lock is None:
         print("mainline-ci: another run holds the lock; the next tick asks again")
         return EXIT_LOCKED
+    forge = Forge(repo, args.github_status)
+    pending = ""
     try:
         branch = args.branch or default_branch(repo, args.remote)
         git(repo, "fetch", "-q", args.remote, f"+refs/heads/{branch}:refs/remotes/{args.remote}/{branch}")
@@ -281,6 +338,8 @@ def cmd_tick(args: argparse.Namespace) -> int:
                   f"{str(newest.get('head'))[:12]}); nothing to run")
             return 0
         started = now()
+        forge.post(sha, "pending", f"testing {sha[:12]}")
+        pending = sha
         result = run_gate(repo, state, sha, args.gate, args.timeout, "head")
         record: dict[str, Any] = {"kind": "mainline", "head": sha, "tree": tree, "branch": branch,
                                   "status": result["status"], "exit": result["exit"], "summary": result["summary"],
@@ -294,11 +353,15 @@ def cmd_tick(args: argparse.Namespace) -> int:
         record["ended"] = now()
         append_record(state, record)
         print(f"mainline-ci: {sha[:12]} {record['status']}: {record['summary']}")
+        pending = ""
         if record["status"] == "green":
+            forge.post(sha, "success", f"green: {record['summary']}")
             return 0
         if record["status"] == "flaky":
             print("mainline-ci: red, then green on the rerun: flaky, not green; no bisect")
+            forge.post(sha, "failure", f"flaky (red, then green on the rerun): {record['summary']}")
             return EXIT_FLAKY
+        forge.post(sha, "failure", f"red, bisecting: {record['summary']}")
         culprit = bisect(repo, state, record, newest_green(history), args)
         red_path = state / "red" / f"{sha[:8]}.json"
         found = culprit.get("culprit")
@@ -307,9 +370,13 @@ def cmd_tick(args: argparse.Namespace) -> int:
               + f" ({len(culprit['probes'])} probe(s)); {red_path}")
         if args.blockers:
             note_blocker(Path(args.blockers), record, culprit, red_path)
+        forge.post(sha, "failure", (f"red, culprit {found['sha'][:12]} {found['subject']}" if found
+                                    else f"red, unbisected ({culprit['reason']})") + f": {record['summary']}")
         return EXIT_RED
     except GitError as exc:
         print(f"mainline-ci: {exc}", file=sys.stderr)
+        if pending:
+            forge.post(pending, "error", f"git failed: {exc}")
         return EXIT_GIT
     finally:
         lock.close()
@@ -380,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     tick.add_argument("--max-probes", type=int, default=6, help="gate runs the bisect may spend (default 6: 64 merges)")
     tick.add_argument("--no-rerun", action="store_true", help="a red run is red at once; no flaky check")
     tick.add_argument("--blockers", help="append one line per red tree to this file (e.g. .claude/blockers.md)")
+    tick.add_argument("--github-status", metavar="CONTEXT",
+                      help="post each tested head's outcome as a GitHub commit status under CONTEXT (needs gh)")
     status = sub.choices["status"]
     status.add_argument("--fresh-hours", type=float, default=36.0, help="green within this window (default 36)")
     status.add_argument("--json", action="store_true")
