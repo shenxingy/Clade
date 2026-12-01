@@ -133,9 +133,11 @@ run, in a detached worktree under `<worktree_root>/<run_id>/.bases/`, holding a
 gate slot and shed like a gate, its record in `gates/base-<sha12>.json`. Every
 task that failed on that commit waits for the one result in `base_wait`.
 
-- **The base passes, or the base gate could not say** (it timed out, its env
-  bootstrap failed, its record is unreadable): the task goes back to a worker
-  as before, with a line saying why the base could not be checked.
+- **The base passes, or the base gate could not say** (it timed out, it was
+  killed from outside, by a signal as the OOM killer kills or with its whole
+  process group, its env bootstrap failed, or its record is unreadable): the
+  task goes back to a worker as before, with a line saying why the base could
+  not be checked.
 - **The base fails a different set of steps:** the task goes back, and the
   brief says which of its steps fail on the base too and which pass there, so
   are its own.
@@ -149,14 +151,25 @@ task that failed on that commit waits for the one result in `base_wait`.
 
 A merge in the run moves the base: the dispatcher fetches its tip and gates it
 once, for every task it holds. A tip that no longer fails a held task's steps
-sends the task back to `queued`, told to merge the base; a tip that still fails
-them, or whose gate could not say, keeps it held, and reports nothing new. A
-merge that lands while a tip is being gated is not missed: a task whose verdict
-comes from a tip the base has since moved past is checked again on the newest
-tip. `unblock` releases a held task at once, including one waiting on a
-re-check. A run that is stopping as a base's env bootstrap ends starts no gate
-on it; the next run prepares that base again. `check_base: false` sends every
-red gate straight back, as before.
+sends the task back to `queued`, told to merge the base. A tip that still fails
+them keeps the task held, now on that tip, which shares the earlier report; a
+tip whose gate could not say keeps it held where it was. Neither reports again,
+except for a task whose hold went straight to a re-check because the base had
+moved before it was held: it has no report yet, so its red base is reported
+then, once. A merge that lands while a tip is being gated is not missed: a task
+whose verdict comes from a tip the base has since moved past is checked again
+on the newest tip. A fetch that fails after a merge is tried again while a task
+is held, backing off from `backoff_seconds` up to `backoff_cap_seconds`, 8
+times (`BASE_REFETCH_TRIES`, about 20 minutes with the defaults). The run does
+not end while one is due; once they are spent, the held tasks wait for the next
+merge or an `unblock`.
+
+`unblock` releases a held task at once, including one waiting on a re-check.
+If that task carries the re-check's base gate, the gate goes on for another
+task waiting on the same tip; with none, it is stopped, and the task goes back
+once the stop lands. A run that is stopping as a base's env bootstrap ends
+starts no gate on it; the next run prepares that base again. `check_base:
+false` sends every red gate straight back, as before.
 
 ## How it keeps going
 
