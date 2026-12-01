@@ -21,8 +21,10 @@
 #              adopted from two profiles each), a dry run changes no byte and then
 #              the real run adopts, migrates, prunes, links, records and
 #              conflicts exactly as the dry run said
-#   identity   remote/key mismatches are left alone in link and prune; repo
-#              subdirectories and linked worktrees keep path keys
+#   identity   remote/key mismatches are left alone in link and prune; an entry
+#              recording a checkout takes its unlinked slug before a basename
+#              entry that sorts first; repo subdirectories and linked worktrees
+#              keep path keys
 #
 # The mutation suite removes recorded and unrecorded checkout retention, the
 # shared discovery index, HOME-prefix filter, per-slug budget, final-newline
@@ -39,8 +41,9 @@
 # planned copies), a planned destination's origin
 # in migration, each step of following a chained link through the dry run's
 # links (the call, a hop's spelling, a hop linked, a hop pruned, a planned entry
-# at the end), link and prune remote/key checks, and the repository-root
-# identity guard. Each must make its section fail. A no-op control must stay
+# at the end), link and prune remote/key checks, named entries linking before
+# basename ones, and the repository-root identity guard. Each must make its
+# section fail. A no-op control must stay
 # green. NOT in this list: dry_cur's eight-hop bound, whose removal hangs the
 # cycle case rather than failing it (checked by hand under `timeout`). Every
 # fixture uses a temporary HOME and git store.
@@ -679,6 +682,25 @@ store_commit "$H"
 run_slp "$H" >/dev/null
 assert_eq "$(target_of "$M")" "$E" "prune does not interpret a mismatched entry's host paths"
 
+section "identity — a recorded entry takes an unlinked slug before a basename entry"
+# The author's Mac, 2026-12-01: the basename entry `clade` sorts before
+# repo-github-com-owner-clade, so in glob order it reached the unlinked slug
+# first and linked a stale copy, and the entry recording this very checkout
+# reported a conflict against it. Both runs must link the recorded entry.
+new_home
+PM="$H/store/projects-memory"; P="$H/projects/clade"
+git_repo "$P"; git -C "$P" remote add origin git@github.com:owner/clade.git
+RK=$(remote_key_of 'github.com/owner/clade'); E="$PM/$RK"; L="$PM/clade"
+mkdir -p "$E" "$L"
+printf 'github.com/owner/clade\n' > "$E/.project-remote"
+printf 'test-host\tprojects/clade\n' > "$E/.project-paths"
+printf 'recorded\n' > "$E/MEMORY.md"; printf 'stale\n' > "$L/MEMORY.md"
+M=$(memdir "$H" "$P"); mkdir -p "${M%/memory}"
+check "precondition: the basename entry sorts before the recorded one" \
+  test "$(printf '%s\n' "$L/" "$E/" | sort | head -1)" = "$L/"
+assert_parity "recorded entry first" 0
+assert_eq "$(target_of "$M")" "$E" "the slug links to the entry that records this checkout"
+
 section "identity — subdirectories and linked worktrees keep path keys"
 new_home
 git_repo "$H/projects/mono"; mkdir -p "$H/projects/mono/sub"
@@ -853,6 +875,8 @@ mutation "the prune remote/key check" "identity" \
       note "$where/memory: projects-memory/$key has a mismatched .project-remote'
 mutation "the repository-root identity guard" "identity" \
   '  is_memory_root "$1" || return 0' '  :'
+mutation "named entries linking before basename ones" "identity" \
+  'LINK_ENTRIES=(${NAMED_ENTRIES[@]+"${NAMED_ENTRIES[@]}"} ${LEGACY_ENTRIES[@]+"${LEGACY_ENTRIES[@]}"})' ':'
 
 SLPR_JOBS="${SLPR_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 [[ "$SLPR_JOBS" =~ ^[0-9]+$ && "$SLPR_JOBS" -ge 1 ]] || SLPR_JOBS=2
