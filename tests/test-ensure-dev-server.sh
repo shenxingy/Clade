@@ -9,8 +9,8 @@
 # server is tracked and force-killed on exit.
 #
 # Usage:
-#   bash tests/test-ensure-dev-server.sh        # Run all tests
-#   bash tests/test-ensure-dev-server.sh -v     # Verbose mode
+#   bash tests/test-ensure-dev-server.sh        # Run all tests; a failed case
+#                                               # prints what the script printed
 
 set -uo pipefail
 
@@ -25,7 +25,6 @@ SCRIPT="$REPO_ROOT/configs/scripts/ensure-dev-server.sh"
 TESTS_RUN=0
 TESTS_PASSED=0
 TESTS_FAILED=0
-VERBOSE="${1:-}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -45,8 +44,11 @@ assert_contains() {
   TESTS_RUN=$((TESTS_RUN + 1))
   if grep -qF "$needle" <<< "$haystack"; then pass "$msg"
   else
+    # On every failure, not only under a -v flag: a hosted run that failed a
+    # case printed nothing of the script's output, so its cause had to be
+    # worked out from the code.
     fail "$msg" "output does not contain '$needle'"
-    [[ "$VERBOSE" == "-v" ]] && echo "    output: $haystack"
+    echo "    output: $haystack"
   fi
 }
 assert_eq() {
@@ -109,13 +111,26 @@ EOF
   echo "$dir"
 }
 
-# free_port: a port nothing on this host listens on, chosen per run. The cases
-# used the fixed ports 4501-4504 and 4599 until 2026-11-26, so two runs on one
-# host (concurrent gates, or a dev server already on 4501) shared servers: one
-# run's cold start found the other's server, reported STATUS=reused, and three
-# cases failed while the suite read as a flake.
-free_port() {
-  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+# free_ports N: N different ports nothing on this host listens on, chosen per
+# run. The cases used the fixed ports 4501-4504 and 4599 until 2026-11-26, so
+# two runs on one host (concurrent gates, or a dev server already on 4501)
+# shared servers: one run's cold start found the other's server, reported
+# STATUS=reused, and three cases failed while the suite read as a flake.
+# Then until 2026-12-01 each port came from its own python3 call, which closed
+# its socket before the next call, so the kernel could hand out one port twice
+# and two cases shared it. A hosted run failed that way on 2026-12-01: the
+# CLAUDE.md-port case found a server on its port, and nothing in that job but
+# an earlier case of this suite starts one. Eight successive picks repeated a
+# port in 101 of 50,000 tries on one Linux host. Eight held open together, as
+# below, cannot: the kernel never hands out a port a live socket holds.
+free_ports() {
+  python3 -c 'import socket, sys
+held = []
+for _ in range(int(sys.argv[1])):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    held.append(s)
+print(" ".join(str(s.getsockname()[1]) for s in held))' "$1"
 }
 # need_free PORT: the port must not answer before a case starts its own server,
 # so a case never tests a server some other process owns.
@@ -124,12 +139,16 @@ need_free() {
     echo "FATAL: port $1 already answers before the case started — another process owns it"; exit 1
   fi
 }
-PORT1=$(free_port); PORT2=$(free_port); PORT3=$(free_port); PORT4=$(free_port); PORT5=$(free_port)
-PORT6=$(free_port); PORT7=$(free_port); PORT8=$(free_port)
+read -r PORT1 PORT2 PORT3 PORT4 PORT5 PORT6 PORT7 PORT8 < <(free_ports 8)
 for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8"; do
-  [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_port returned '$_p'"; exit 1; }
+  [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_ports returned '$_p'"; exit 1; }
   need_free "$_p"
 done
+# Two cases on one port test each other's server, not the script.
+_distinct=$(printf '%s\n' "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8" \
+  | sort -u | wc -l | tr -d ' ')
+[[ "$_distinct" == "8" ]] || {
+  echo "FATAL: two cases got the same port: $PORT1 $PORT2 $PORT3 $PORT4 $PORT5 $PORT6 $PORT7 $PORT8"; exit 1; }
 
 track_state_pid() {
   # Records the pid from a project's dev-server.json for cleanup.
