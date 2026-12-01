@@ -4886,6 +4886,44 @@ Left out of it on purpose:
   self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
   a small plan (two levels, four or more tasks) with the real `gh` and
   `land-pr.py`, on a repository bound to Beads through `/tasks`.
+  **2026-11-30, the owner's first real runs:** ten runs in three private
+  repositories, all with the real `gh`.
+  - In two of them `land-pr.py` merged 18 pull requests from four runs. Claude
+    workers made 12, Codex 3 and Kimi 3.
+  - One of those four was a two-level plan of three tasks. A three-level plan of
+    four tasks was still running.
+  - The third repository lands through its own command, which holds each
+    merge for a release slot (the exit 18 item below).
+  - Still not covered: every run kept the local ledger, so a run bound to Beads
+    through `/tasks` is untested. Every run gated with its repository's own gate
+    command, not `ci-local.py`.
+  - The runs found the defect fixed by #329 (a failed head tested again with
+    nothing changed) and the next two items.
+- [ ] 🟠 **A base that fails the gate fails every task.** On 2026-11-30 the base
+  itself failed the gate in two private repositories: a UI test in one, a
+  browser test in the other.
+  - In one, both tasks gated so far went red on that test, after 14 min 40 s
+    and 18 min 29 s. One task's next worker showed that the test fails on the
+    base too, and committed nothing. The owner stopped the run before the
+    other task's worker finished.
+  - In the other, four tasks' workers each found the same browser test failing
+    outside their files, two of them on a clean checkout of the base, and
+    blocked with `BLOCKED:`.
+  - Each worker had to find the same fact on its own, one attempt at a time.
+  - Agreed by the owner on 2026-11-30, and being built by a fast-run run on
+    this repository (task `red-base`): when a gate fails, run the same gate
+    once on the task's base commit. A head that fails exactly the steps the
+    base fails is held, and the red base is reported once per run. A head
+    that fails other steps goes back to its worker, told which steps fail on
+    the base too. A merge in the run checks the base again and releases the
+    tasks it fixed. Reading a `mainline-ci.py` record instead of running the
+    gate on the base is left for later.
+- [ ] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
+  2026-11-30, one repository's land command refused merges until a release
+  slot was free. Four tasks there blocked after a green gate, and wait for
+  `unblock`. Agreed by the owner on 2026-11-30, and being built by the same
+  run (task `land-refused`): on exit 18, run the land again with the same gate
+  record after a growing delay, and block only after `land_refused_minutes`.
 - [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
   against new runs' overlap check until it is resumed or its run directory is
   deleted by hand.
