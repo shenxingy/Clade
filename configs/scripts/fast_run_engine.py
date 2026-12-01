@@ -180,7 +180,7 @@ class Engine:
                 "fail_streak": 0, "runtime": None, "sessions": {}, "worktree": None,
                 "branch": f"fast-run/{self.run_id}/{spec.key}", "base_sha": None,
                 "env_links": [], "prepared": False, "claimed": False, "job": None,
-                "not_before": 0.0, "feedback": None, "head": None, "submitted_head": None,
+                "not_before": 0.0, "feedback": None, "failed_at": None, "head": None, "submitted_head": None,
                 "submitted_by": None, "pushed_head": None, "pr": None, "pr_url": None,
                 "gate": None, "land_tries": 0, "reason": None, "resume_phase": None,
                 "note": None, "waiting_for": None, "history": [], "live": None,
@@ -340,6 +340,7 @@ class Engine:
                 t["attempt"], t["launches"], t["abnormal_streak"], t["fail_streak"] = 0, 0, 0, 0
             t["note"] = command.get("note") or t.get("note")
             t["reason"], t["ledger_error_since"] = None, None
+            t["failed_at"] = None   # the owner says something changed: the same commit may run again
             resume = t.get("resume_phase") or "queued"
             if command.get("clear_runtimes"):
                 for r in self.state["runtimes"].values():
@@ -667,6 +668,24 @@ class Engine:
             return   # check_tree blocked the task
         how = ("exited 0" if not failed_exit else
                (f"was stopped ({reason})" if reason else f"exited {rc}" if state == "exited" else "was killed"))
+        failed = t.get("failed_at") or {}
+        if not problems and failed.get("head") == t["head"]:
+            # Nothing was committed since the verify, gate or merge failed at this head, so running
+            # them again tests the same tree and fails the same way (a red base, a broken machine),
+            # holding a gate slot others wait for. A worker that chose to change nothing hands the
+            # task to the owner with its report; one that crashed or was stopped tries again.
+            if failed_exit:
+                record["outcome"] = "rejected"
+                self.retry(t, f"The previous attempt (on {runtime}) {how} and committed nothing, so this still "
+                              f"stands:\n{failed.get('feedback') or '(no detail recorded)'}\n\n"
+                              f"The last lines of its log:\n{last_lines(log_tail, 25, 2500)}",
+                           abnormal=True, now=now)
+                return
+            record["outcome"] = "blocked"
+            self.block(t, f"attempt {t['attempt']} committed nothing after the {failed.get('what')} failed at "
+                          f"{t['head'][:12]}, and fast-run never tests the same commit twice on its own. "
+                          f"The worker's report: {short(report, 500) if report else '(none)'}", resume="queued")
+            return
         if not problems:
             record["outcome"] = "checked"
             t["abnormal_streak"] = 0
@@ -711,8 +730,13 @@ class Engine:
             self.block(t, f"git failed while checking the worktree: {exc}", resume="verifying")
             return None
 
-    def retry(self, t: dict[str, Any], feedback: str, *, abnormal: bool, now: float) -> None:
+    def retry(self, t: dict[str, Any], feedback: str, *, abnormal: bool, now: float,
+              failed: str | None = None) -> None:
+        """Send the task back to a worker. `failed` names the check (verify, gate, merge) that failed
+        at the current head: after_worker refuses to run that head again unchanged."""
         limit = int(self.settings["max_attempts"])
+        if failed:
+            t["failed_at"] = {"head": t["head"], "what": failed, "feedback": feedback}
         t["feedback"] = feedback
         t["fail_streak"] += 1
         t["abnormal_streak"] = t["abnormal_streak"] + 1 if abnormal else 0
@@ -775,7 +799,7 @@ class Engine:
         if state != "exited" or rc != 0:
             what = f"was stopped ({reason})" if reason else (f"exited {rc}" if state == "exited" else "was killed")
             self.retry(t, f"The dispatcher ran the verify command in your worktree and it {what}:\n"
-                          f"$ {spec.verify}\n{output}", abnormal=False, now=now)
+                          f"$ {spec.verify}\n{output}", abnormal=False, now=now, failed="verify")
             return
         try:
             dirty, head = gitops.dirty_paths(wt), gitops.head(wt)
@@ -990,7 +1014,7 @@ class Engine:
         if verdict in ("fail", "flaky"):
             self.request_changes(t, f"gate {verdict}: {result['summary']}")
             self.retry(t, f"The repository gate is {verdict.upper()} on your branch at {t['head'][:12]} "
-                          f"({result['summary']}):\n{result['feedback']}", abnormal=False, now=now)
+                          f"({result['summary']}):\n{result['feedback']}", abnormal=False, now=now, failed="gate")
             return
         detail = result["unproven"] or result["summary"]
         self.block(t, f"the gate could not prove the change here ({verdict}): {short(detail, 500)}. Prove those "
@@ -1042,7 +1066,8 @@ class Engine:
             fix = (f"Merge {self.remote}/{self.base} into your branch (git fetch {self.remote} {self.base} && "
                    f"git merge {self.remote}/{self.base}), resolve the conflicts inside the files you own, "
                    "and commit the merge." if rc == 17 else "Fix what the merge check reports.")
-            self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now)
+            self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now,
+                       failed="merge")
             return
         if rc in (19, 20) and t["land_tries"] < 3:
             t["not_before"] = now + 30 * t["land_tries"]

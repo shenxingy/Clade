@@ -469,6 +469,61 @@ def merge_conflict_goes_back(root: Path) -> None:
 
 
 @scenario
+def unchanged_head_is_not_tested_twice(root: Path) -> None:
+    # After a failed verify, gate or merge, an attempt that commits nothing leaves the same commit,
+    # which would fail the same way (2026-11-30: a test red on the base sent a worker back, it
+    # rightly changed nothing, and the dispatcher verified the same head again and would have
+    # re-run a 15-minute gate). Exit 0 blocks with the worker's report; a crash goes back without
+    # a verify or gate; the owner's unblock lets the same commit run once more. Runtimes are
+    # pinned because the fake's script counts calls per runtime.
+    w = World(root, "unchanged")
+    w.script({"agent": {"a": ["ok", "decline:testRelaunch fails on the base too"],
+                        "b": ["ok", "crash", "ok"],
+                        "c": ["bad", "decline:the verify fails on the base too"],
+                        "d": ["ok", "decline:the conflict is outside my files"]},
+              "ci": {"a": ["fail", "pass"], "b": ["fail", "pass"]},
+              "land": {"d": ["exit:17"]}})
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"},
+                              {"key": "c", "runtime": "claude"}, {"key": "d", "runtime": "codex"}]))
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked", "b": "merged", "c": "blocked", "d": "blocked"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    for key, what, said in (("a", "gate", "testRelaunch fails on the base too"),
+                            ("c", "verify", "the verify fails on the base too"),
+                            ("d", "merge", "the conflict is outside my files")):
+        reason = e.state["tasks"][key]["reason"] or ""
+        check(f"committed nothing after the {what} failed" in reason and said in reason,
+              f"{key} blocked with {reason!r}")
+    seen = events(run_dir)
+
+    def ran(key: str, kind: str) -> int:
+        return sum(1 for x in seen if x.get("task") == key and x.get("event") == kind)
+
+    gates = {k: [c["head"] for c in w.jsonl("ci-calls") if c["key"] == k] for k in "abcd"}
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "d"]
+    check(ran("a", "verify") == 1 and len(gates["a"]) == 1,
+          f"a's unchanged head ran again: {ran('a', 'verify')} verifies, gates on {gates['a']}")
+    check(ran("c", "verify") == 1, f"c's unchanged head was verified {ran('c', 'verify')} times")
+    check(ran("d", "verify") == 1 and len(gates["d"]) == 1 and len(lands) == 1,
+          f"d's unchanged head ran again: {ran('d', 'verify')} verifies, {len(gates['d'])} gates, {len(lands)} lands")
+    check(ran("b", "verify") == 2 and len(gates["b"]) == 2 and len(set(gates["b"])) == 2,
+          f"b's crash was verified or gated: {ran('b', 'verify')} verifies, gates on {gates['b']}")
+    brief = w.prompts("b")[2]
+    check("committed nothing, so this still stands" in brief and "AssertionError: boom" in brief,
+          "b's third brief lost the gate failure it was given")
+    check("not tested again on the same commit" in w.prompts("a")[1], "a retry's brief does not say so")
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / "1-unblock-a.json").write_text(json.dumps(
+        {"op": "unblock", "task": "a", "note": "testRelaunch is fixed on main", "reset_attempts": False,
+         "clear_runtimes": False}))
+    e = w.run(run_dir)
+    gated = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
+    check(e.state["tasks"]["a"]["phase"] == "merged" and len(gated) == 2 and len(set(gated)) == 1,
+          f"after unblock: a is {e.state['tasks']['a']['phase']}, gated on {gated}")
+    check("testRelaunch is fixed on main" in w.prompts("a")[2], "the unblock note did not reach the worker")
+
+
+@scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")
     note = "the staging password is in the team vault"

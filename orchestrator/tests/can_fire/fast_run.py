@@ -72,6 +72,28 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("attempts are capped",
          '        if t["attempt"] >= limit or t["launches"] >= 3 * limit:',
          "        if False:"),
+        # A commit is not tested twice: after a failed verify, gate or merge, an attempt that
+        # commits nothing blocks (exit 0) or goes back (a crash), and only an unblock reruns it.
+        ("an attempt that commits nothing after a failure is not tested again",
+         '        if not problems and failed.get("head") == t["head"]:',
+         "        if False:"),
+        ("a failed verify is remembered at its head",
+         'abnormal=False, now=now, failed="verify")',
+         "abnormal=False, now=now)"),
+        ("a failed gate is remembered at its head",
+         'abnormal=False, now=now, failed="gate")',
+         "abnormal=False, now=now)"),
+        ("a failed merge is remembered at its head",
+         'abnormal=False, now=now,\n                       failed="merge")',
+         "abnormal=False, now=now)"),
+        ("a crashed attempt that committed nothing goes back instead of blocking",
+         '            if failed_exit:\n                record["outcome"] = "rejected"\n'
+         '                self.retry(t, f"The previous attempt (on {runtime}) {how} and committed nothing',
+         '            if False:\n                record["outcome"] = "rejected"\n'
+         '                self.retry(t, f"The previous attempt (on {runtime}) {how} and committed nothing'),
+        ("an unblock lets the same commit run again",
+         '            t["failed_at"] = None   # the owner says something changed: the same commit may run again',
+         "            pass"),
         # The rest of the engine.
         ("the worker's environment goes through worker_env",
          "        env = agents.worker_env(self.child_env(t, drop=False),",
@@ -139,6 +161,9 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("only the end of a failed log can name a rate limit",
          "    lines = log_tail.strip().splitlines()[-30:]",
          "    lines = log_tail.strip().splitlines()"),
+        ("a retry's brief says an unchanged commit is not tested again",
+         '"attempt that commits nothing is not tested again on the same commit: the task waits for the owner.",',
+         '"",'),
     ],
     GIT: [
         ("a rename counts as both of its paths",
