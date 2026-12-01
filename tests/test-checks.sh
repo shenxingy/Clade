@@ -340,6 +340,159 @@ assert_eq 2 "$(commit_count "$D")" "clean commit landed"
 ( cd "$D" && bash "$COMMITTER" "not-a-type: nope" file.txt --no-push ) >/dev/null 2>&1
 assert_eq 1 $? "committer still rejects non-conventional messages (via checks.sh)"
 
+# ─── committer.sh while a merge, cherry-pick, revert, rebase or am is stopped
+echo "── committer.sh keeps the index an operation in progress staged ──"
+# Each operation below stops on a conflict in a.txt after staging the other
+# side's b.txt, and the index is the only place that b.txt is staged.
+# committer reset the index before it staged the named files, so on 2026-11-30
+# a merge of main committed through it kept the branch's side of every file.
+# in_progress_cases COMMITTER prints "ok <case>" or "FAIL <case>: <why>" for
+# each case, so the mutation runs below can put a copy through the same cases.
+IP_ROOT="$(mktemp -d /tmp/clade-committer-ops.XXXXXX)"
+CLEANUP_DIRS+=("$IP_ROOT")
+op_stopped() {  # OP — prints a repo where OP stopped on a.txt, b.txt staged
+  local d; d="$(mktemp -d "$IP_ROOT/repo.XXXXXX")"
+  (
+    cd "$d" || exit 1
+    git init -q && git config user.email "test@example.com" && git config user.name "Test"
+    git config commit.gpgsign false
+    base="$(git symbolic-ref --short HEAD)"
+    printf 'base-a\n' > a.txt; printf 'base-b\n' > b.txt
+    git add a.txt b.txt && git commit -qm "chore: base"
+    if [[ "$1" == revert ]]; then
+      printf 'x-a\n' > a.txt; printf 'x-b\n' > b.txt; git commit -qam "feat: x"
+      printf 'y-a\n' > a.txt; git commit -qam "feat: y"
+      git revert --no-edit HEAD~1
+    else
+      git checkout -q -b other
+      printf 'theirs-a\n' > a.txt; printf 'theirs-b\n' > b.txt; git commit -qam "feat: other"
+      git checkout -q "$base"
+      printf 'ours-a\n' > a.txt; git commit -qam "feat: ours"
+      case "$1" in
+        merge) git merge other ;;
+        cherry-pick) git cherry-pick other ;;
+        rebase) git checkout -q other && git rebase "$base" ;;
+        am) git format-patch -1 --stdout other > "$d.patch" && git am -3 "$d.patch" ;;
+      esac
+    fi
+  ) >/dev/null 2>&1
+  echo "$d"
+}
+in_progress_cases() {  # COMMITTER
+  local c="$1" op d want out
+  for op in merge cherry-pick revert rebase am; do
+    d="$(op_stopped "$op")"
+    want="theirs-b"; [[ "$op" == revert ]] && want="base-b"
+    printf 'resolved\n' > "$d/a.txt"
+    out="$( cd "$d" && bash "$c" "chore: finish the $op" a.txt --no-push 2>&1; echo "rc=$?" )"
+    if ! grep -qx "rc=0" <<< "$out"; then
+      echo "FAIL $op: committer exited $(tail -1 <<< "$out")"
+    elif [[ "$(git -C "$d" show HEAD:b.txt)" != "$want" ]]; then
+      echo "FAIL $op: HEAD:b.txt is '$(git -C "$d" show HEAD:b.txt)', not '$want'"
+    elif [[ "$op" == merge && "$(git -C "$d" rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" != 3 ]]; then
+      echo "FAIL merge: HEAD is not a merge commit"
+    else
+      echo "ok $op"
+    fi
+  done
+  # A path still unmerged: git refuses the commit, and the merge is as it was.
+  d="$(op_stopped merge)"; printf 'c\n' > "$d/c.txt"
+  out="$( cd "$d" && bash "$c" "chore: add c" c.txt --no-push 2>&1; echo "rc=$?" )"
+  if grep -qx "rc=0" <<< "$out"; then
+    echo "FAIL unmerged: committer committed while a.txt was unmerged"
+  elif [[ "$(git -C "$d" show :b.txt 2>/dev/null)" != theirs-b ]] \
+       || ! git -C "$d" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "FAIL unmerged: the merge's index or MERGE_HEAD is gone"
+  else
+    echo "ok unmerged"
+  fi
+  # The gate's abort leaves the merge's index as it found it, too.
+  d="$(op_stopped merge)"; printf 'resolved\n' > "$d/a.txt"
+  echo "aws_key = $FAKE_AKIA" > "$d/secret.txt"
+  out="$( cd "$d" && bash "$c" "chore: finish the merge" a.txt secret.txt --no-push 2>&1; echo "rc=$?" )"
+  if grep -qx "rc=0" <<< "$out"; then
+    echo "FAIL abort: committer committed a staged secret"
+  elif [[ "$(git -C "$d" show :b.txt 2>/dev/null)" != theirs-b ]] \
+       || ! git -C "$d" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "FAIL abort: the gate's abort dropped the merge's index"
+  else
+    echo "ok abort"
+  fi
+}
+IP_OUT="$(in_progress_cases "$COMMITTER")"
+for ip_case in merge cherry-pick revert rebase am unmerged abort; do
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if grep -qx "ok $ip_case" <<< "$IP_OUT"; then
+    pass "committer keeps the index a stopped operation staged: $ip_case"
+  else
+    fail "committer keeps the index a stopped operation staged: $ip_case" \
+      "$(grep "^FAIL $ip_case" <<< "$IP_OUT" || echo "no result line")"
+  fi
+done
+
+# Every guard there can go red: each mutation puts a copy of committer.sh with
+# one guard removed, beside copies of its siblings, through the same cases.
+IP_MUT=0
+committer_mutation() {  # EXPECT NAME ANCHOR REPLACEMENT — literal text, no regex
+  local dir="$IP_ROOT/mutant$IP_MUT" first
+  IP_MUT=$((IP_MUT + 1))
+  mkdir -p "$dir"
+  cp "$COMMITTER" "$CHECKS" "$GIT_IDENTITY" "$REPO_ROOT/configs/scripts/redact.py" "$dir/"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if ! CL_A="$3" CL_R="$4" python3 - "$dir/committer.sh" <<'PY'
+import os, sys
+path, a, r = sys.argv[1], os.environ["CL_A"], os.environ["CL_R"]
+text = open(path, encoding="utf-8").read()
+if text.count(a) != 1:
+    sys.exit(3)
+open(path, "w", encoding="utf-8").write(text.replace(a, r))
+PY
+  then
+    fail "mutation '$2': its anchor no longer matches committer.sh exactly once"
+    return 0
+  fi
+  first="$(in_progress_cases "$dir/committer.sh" | grep -m1 '^FAIL')"
+  if [[ "$1" == green ]]; then
+    if [[ -z "$first" ]]; then pass "control: $2 leaves every case green"
+    else fail "control: $2 leaves every case green" "$first"; fi
+  elif [[ -n "$first" ]]; then
+    pass "without $2: red — $first"
+  else
+    fail "without $2: every case stayed green" "this guard is claimed and not checked"
+  fi
+}
+committer_mutation green "a reworded comment" \
+  '# Stage only the explicitly specified files' '# Stage only the explicitly  specified files'
+committer_mutation red "a merge counted as in progress" \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do' \
+  'for ref in CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do'
+committer_mutation red "a cherry-pick counted as in progress" \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do' \
+  'for ref in MERGE_HEAD REVERT_HEAD REBASE_HEAD; do'
+committer_mutation red "a revert counted as in progress" \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do' \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REBASE_HEAD; do'
+committer_mutation red "a rebase counted as in progress" \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do' \
+  'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do'
+committer_mutation red "a stopped git am counted as in progress" \
+  'if [[ -z "$IN_PROGRESS" && -f "$(git rev-parse --git-path rebase-apply/applying 2>/dev/null)" ]]; then' \
+  'if false; then'
+committer_mutation red "the index kept before the named files are staged" \
+  '# Reset staging area — clear any previously staged files from other agents
+if [[ -z "$IN_PROGRESS" ]]; then
+  git restore --staged :/ 2>/dev/null || true
+fi' \
+  '# Reset staging area — clear any previously staged files from other agents
+git restore --staged :/ 2>/dev/null || true'
+committer_mutation red "the index kept when the gate aborts" \
+  '  if [[ -z "$IN_PROGRESS" ]]; then
+    git restore --staged :/ 2>/dev/null || true
+  fi
+  echo "Aborted' \
+  '  git restore --staged :/ 2>/dev/null || true
+  echo "Aborted'
+
 # ─── committer.sh traceability trailers (CLADE_WORKER_TASK_ID) ───────
 echo "── committer.sh traceability trailers ──"
 
