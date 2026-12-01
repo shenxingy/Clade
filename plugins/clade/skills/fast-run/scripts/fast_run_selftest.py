@@ -148,7 +148,16 @@ def configure_env(root: Path) -> None:
                        "CLADE_FAST_RUN_SCOPES": "0",
                        "CLADE_FAST_RUN_FIXED_HOST": json.dumps(DAEMON_HOST),
                        # A worker must never inherit this: a nested `claude -p` refuses to start.
-                       "CLAUDECODE": "1"})
+                       "CLAUDECODE": "1",
+                       # What this self-test sees when a dispatcher gates a base commit of this very
+                       # repository: no job may pass it on, or every fake ci answers as the base.
+                       "CLADE_FAST_RUN_BASE": "an outer run's base commit",
+                       # And what it inherits inside a fast-run worker, whose brief runs this self-test.
+                       # Every job sets its own; a mutant that skips that once wrote "wrote b.txt (ok)"
+                       # into the real worker's report (2026-12-01). Now it can only reach this scratch dir.
+                       "CLADE_FAST_RUN_REPORT": str(root / "outer-worker-report.md"),
+                       "CLADE_FAST_RUN_RUN": "an outer run", "CLADE_FAST_RUN_TASK": "an outer task",
+                       "CLADE_WORKER_TASK_ID": "an outer worker"})
 
 
 # ─── A scenario's world ───────────────────────────────────────────────
@@ -484,8 +493,10 @@ def red_and_flaky_gates_go_back(root: Path) -> None:
     check(len(prompts) == 3, f"{len(prompts)} attempts for a red, a flaky and a green gate")
     check("The repository gate is FAIL" in prompts[1], "attempt 2 was not told the gate failed")
     check("The repository gate is FLAKY" in prompts[2], "attempt 3 was not told the gate was flaky")
-    heads = [c["head"] for c in w.jsonl("ci-calls")]
+    heads = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
     check(len(heads) == 3 and len(set(heads)) == 3, f"the gate ran {len(heads)} times on {len(set(heads))} heads")
+    # The red gate also gated a's base once (green: the brief above is what it always was); FLAKY never does.
+    check([c["key"] for c in w.jsonl("ci-calls")].count("base") == 1, "the FAIL did not gate the base once")
     check(len([c for c in w.jsonl("gh-calls") if c["op"] == "create"]) == 1, "a second pull request was opened")
     task = ledger_task(run_dir, e, "a")
     check(task["status"] == "closed" and task["metadata"].get("clade_review"), "request-changes never reached the ledger")
@@ -991,6 +1002,7 @@ def plan_rules(root: Path) -> None:
     bad([raw_task("a")], "allows no worker", settings={"slots": {"claude": 0, "codex": 0, "kimi": 0}})
     bad([raw_task("a")], "unknown keys", settings={"speed": "max"})
     bad([raw_task("a")], "allow_partial", settings={"allow_partial": "yes"})
+    bad([raw_task("a")], "check_base must be true or false", settings={"check_base": "yes"})
     check(CLI.parse_slots("claude=1,codex=0") == {"claude": 1, "codex": 0}, "slot overrides misparsed")
     refused(lambda: CLI.parse_slots("gpt=3"), "runtime=count", kind=CLI.Refused)
     check(plans.in_scope("src/a.py", ["src"]) and not plans.in_scope("srcx/a.py", ["src"]), "in_scope is a prefix match")
@@ -1263,6 +1275,17 @@ def git_paths_and_env_links(root: Path) -> None:
     check(not problems and not gitops.branch_exists(repo, "fast-run/t/x")
           and gitops.registered_ref(repo, worktree) is None,
           f"a worktree whose directory is gone was not cleaned up: {problems}")
+    # The base check's tree: detached at exactly the commit asked for. A leftover at another
+    # commit, or one with an untracked file, is replaced; the same clean tree is reused.
+    detached, later = root / "git-base", gitops.head(repo)
+    gitops.add_detached_worktree(repo, detached, base)
+    (detached / "stray.txt").write_text("left by a crash\n")
+    gitops.add_detached_worktree(repo, detached, base)
+    check(not (detached / "stray.txt").exists(), "a base worktree left dirty was reused")
+    gitops.add_detached_worktree(repo, detached, later)
+    check(gitops.head(detached) == later and gitops.registered_ref(repo, detached) == "",
+          f"a base worktree left at {base[:12]} was reused for {later[:12]}: HEAD {gitops.head(detached)[:12]}")
+    check(gitops.is_ancestor(repo, base, later) and not gitops.is_ancestor(repo, later, base), "is_ancestor misjudged")
     for line, want in (("- Env bootstrap: [the command]", None), ("- Env bootstrap: N/A", None),
                        ("- Env bootstrap: make deps", "make deps")):
         (repo / "CLAUDE.md").write_text(f"# x\n{line}\n")
@@ -1277,6 +1300,7 @@ def main(argv: list[str]) -> int:
     if "--only" in argv:
         only = set(argv[argv.index("--only") + 1].split(","))
     keep = "--keep" in argv
+    import fast_run_selftest_base  # noqa: F401,E402  (the base check's scenarios register on import)
     selected = [fn for fn in SCENARIOS if not only or fn.__name__ in only]
     unknown = only - {fn.__name__ for fn in SCENARIOS}
     if unknown:
