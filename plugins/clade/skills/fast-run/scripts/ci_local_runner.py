@@ -888,9 +888,46 @@ def venv_for(repo: Path) -> Path:
     return cache / "clade" / "ci-local" / f"{repo.name}-{digest}" / "venv"
 
 
-def ensure_python_env(venv: Path, say=None) -> Path | None:
-    """Create/reuse the venv that stands in for actions/setup-python; `say`,
-    when given, is where its one line goes."""
+# The action installs the version its `python-version` names; a venv of this
+# interpreter alone ran every job on it, so a package declaring
+# requires-python <3.12 failed to install on a 3.12 host and read as a red gate.
+# An exact minor version is looked up as pythonX.Y on PATH, and each gets a venv
+# of its own beside the default one. One this host lacks: the job runs on this
+# interpreter, and the record says so (other_python).
+
+def python_for(version: str) -> tuple[str, str, str]:
+    """(interpreter, venv suffix, note) for a setup-python `python-version`.
+    "3.11", "3.11.9" and "3.11.x" name a minor version; anything else (none,
+    "3.x", a range, pypy, an expression) is served by this interpreter."""
+    m = re.fullmatch(r"\s*(\d+)\.(\d+)(?:\.[0-9x*]+)?\s*", version or "")
+    if not m or (int(m.group(1)), int(m.group(2))) == sys.version_info[:2]:
+        return sys.executable, "", ""
+    name = f"python{m.group(1)}.{m.group(2)}"
+    found = shutil.which(name)
+    if found:
+        return found, f"{m.group(1)}.{m.group(2)}", ""
+    have = "%d.%d" % sys.version_info[:2]
+    return sys.executable, "", f"setup-python asks for {version.strip()}; no {name} on PATH, so this job ran on {have}"
+
+
+def setup_python_env(steps, venv: Path, say=None) -> tuple[Path | None, str]:
+    """What a job's first actions/setup-python step gives its later steps:
+    (the venv's bin dir, None without such a step or a venv; the note when this
+    host lacks the Python it names, else ""). `steps` are ci-local.py's Steps."""
+    action = next((s for s in steps if s.uses and "actions/setup-python" in s.uses), None)
+    if action is None:
+        return None, ""
+    python, suffix, note = python_for(action.with_.get("python-version", ""))
+    if note and say:
+        say(f"    · {note}")
+    if suffix:
+        venv = venv.with_name(f"{venv.name}-{suffix}")
+    return ensure_python_env(venv, say, python), note
+
+
+def ensure_python_env(venv: Path, say=None, python: str = sys.executable) -> Path | None:
+    """Create/reuse the venv that stands in for actions/setup-python, made by
+    `python`; `say`, when given, is where its one line goes."""
     bindir = venv / ("Scripts" if platform.system() == "Windows" else "bin")
     if (bindir / "python").exists() or (bindir / "python.exe").exists():
         return bindir
@@ -898,7 +935,7 @@ def ensure_python_env(venv: Path, say=None) -> Path | None:
         say(f"    · creating the python env actions/setup-python would give ({venv})")
     venv.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [sys.executable, "-m", "venv", str(venv)],
+        [python, "-m", "venv", str(venv)],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )
     if proc.returncode != 0:

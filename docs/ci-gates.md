@@ -30,7 +30,10 @@ python3 configs/scripts/ci-local.py --json   # machine-readable, for /green
 ```
 
 It stands in for `actions/setup-python` with a cached venv outside the tree, so
-`pip install` steps work on a PEP 668 system Python, and it closes stdin the way
+`pip install` steps work on a PEP 668 system Python. The venv is made by the
+`pythonX.Y` on `PATH` that the step's `python-version` names; with none there
+the job runs on the interpreter running the gate, and the JSON lists it under
+`other_python`. It closes stdin the way
 a runner does — inheriting the terminal's instead made one suite hang for 13
 minutes at 9% CPU. Each job gets what a runner gives it: an empty
 `$RUNNER_TEMP`, `$GITHUB_WORKSPACE`, and its own `$GITHUB_ENV`, `$GITHUB_PATH`,
