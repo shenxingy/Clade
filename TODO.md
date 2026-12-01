@@ -4899,7 +4899,19 @@ Left out of it on purpose:
     command, not `ci-local.py`.
   - The runs found the defect fixed by #329 (a failed head tested again with
     nothing changed) and the next two items.
-- [ ] 🟠 **A base that fails the gate fails every task.** On 2026-11-30 the base
+  **2026-12-01, a run on this repository:** two tasks in two levels (task
+  `red-base` depended on `land-refused`), bound to Beads through `/tasks`,
+  gated with `ci-local.py`, and landed with the real `gh` and `land-pr.py`.
+  - Both tasks merged, as #331 and #342, 11 hours after the run started. For
+    5 h 42 min of that the run waited for the owner, over two blocks.
+  - Both blocks were right. `land-refused` blocked because the base failed
+    the gate: the self-test timed the loaded host (fixed by #340). `red-base`
+    blocked because its plan did not own the three files that state the
+    script count. `unblock --own` (#341) gave them to it, and its next
+    attempt merged.
+  - Still not covered: two tasks of one Beads-bound run at once (this plan was
+    a chain), and Codex or Kimi workers here (both tasks ran on Claude).
+- [x] 🟠 **A base that fails the gate fails every task.** On 2026-11-30 the base
   itself failed the gate in two private repositories: a UI test in one, a
   browser test in the other.
   - In one, both tasks gated so far went red on that test, after 14 min 40 s
@@ -4918,15 +4930,41 @@ Left out of it on purpose:
     the base too. A merge in the run checks the base again and releases the
     tasks it fixed. Reading a `mainline-ci.py` record instead of running the
     gate on the base is left for later.
-- [ ] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
+  **Done 2026-12-01 (#342)**, built by that run's task `red-base`, behind the
+  new setting `check_base` (default true). The base is gated once per base
+  commit per run. Each red base is reported once, however many tasks it
+  holds, and a merge in the run gates the new tip and releases every held
+  task whose steps pass there.
+- [ ] 🔵 **The base check could read a `mainline-ci.py` record.** When a gate
+  fails, fast-run gates the task's base commit itself (#342), which costs one
+  full gate per red base. Where `mainline-ci.py` already holds a record of
+  that exact tree, read its verdict and failed steps instead.
+- [x] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
   2026-11-30, one repository's land command refused merges until a release
   slot was free. Four tasks there blocked after a green gate, and wait for
   `unblock`. Agreed by the owner on 2026-11-30, and being built by the same
   run (task `land-refused`): on exit 18, run the land again with the same gate
   record after a growing delay, and block only after `land_refused_minutes`.
+  **Done 2026-12-01 (#331)**, built by that run's task `land-refused`.
 - [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
   against new runs' overlap check until it is resumed or its run directory is
   deleted by hand.
+- [ ] 🟡 **A scoped job can be measured by the dispatcher's own scope.** This
+  was found by reading the code on 2026-12-01. It was not observed.
+  - `job_usage()` keeps the first cgroup path it reads for a scoped job if that
+    path ends in `.scope`.
+  - The job's pid is `systemd-run --scope` itself. It sits in the dispatcher's
+    cgroup until it moves itself into the new scope.
+  - Under `systemd --user`, the normal path, the dispatcher's cgroup ends in
+    `.service` and is ignored.
+  - A dispatcher started with `--no-systemd` from a terminal runs in a `.scope`
+    of its own. If it reads before the move, it measures its own CPU and memory
+    as the worker's. The stall check reads that CPU time, and the memory peak
+    feeds the estimate admission uses for the next job of that kind.
+  - `job_lifecycle` in the self-test only checks that the path ends in
+    `.scope`, so it cannot tell the two apart.
+  - Fix: never accept the dispatcher's own cgroup as the job's. Test it by
+    giving `job_cgroup` the parent's scope on its first read.
 - [ ] 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
   override the private config, so a plan can raise `worker_memory_max_gib` or
   the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
