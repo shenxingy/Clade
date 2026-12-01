@@ -35,10 +35,10 @@ One tick:
      start or stop between runs that are minutes or hours apart, so a culprit
      is named only if the commit before it is green and it is red now. Writes
      red/<sha8>.json naming the culprit, or `unbisected` with the reason: no
-     green record, a green record that is not an ancestor, the probe budget
-     spent, or a pair that did not reproduce. Rewritten after every probe, so a
-     killed run leaves its evidence. With --blockers, appends one line there.
-     Exit 1.
+     green record, a green record that is not an ancestor, a head that is the
+     last green commit itself, the probe budget spent, or a pair that did not
+     reproduce. Rewritten after every probe, so a killed run leaves its
+     evidence. With --blockers, appends one line there. Exit 1.
 Each tick appends its record to history.jsonl and replaces latest.json
 atomically: {kind, head, tree, status, exit, summary, started, ended, seconds, log}.
 
@@ -233,6 +233,11 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
     commits = git(repo, "rev-list", "--first-parent", "--reverse", f"{good}..{head}").split()
     out["candidates"] = len(commits)
     out["needed_probes"] = math.ceil(math.log2(len(commits))) if commits else 0
+    if not commits:
+        # Only the last green commit itself has nothing after it: main was moved back to
+        # it. The same tree passed there before, so no commit in it is to blame.
+        return finish("unbisected", f"{head[:12]} is the last green commit itself: the same tree passed "
+                                    "before, so something outside the tree changed, or the gate flakes")
     lo, hi = -1, len(commits) - 1  # commits[lo] (or the last green) passes, commits[hi] fails
     while hi - lo > 1 and len(out["probes"]) < args.max_probes:
         mid = (lo + hi) // 2

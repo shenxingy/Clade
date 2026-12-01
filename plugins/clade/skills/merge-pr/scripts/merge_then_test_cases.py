@@ -446,7 +446,8 @@ def _outage_tick(tmp: Path, script: Path, runs_down: int) -> tuple[World, list[s
            f"no merge is blamed for an outage: {red.get('classification')} {red.get('culprit')}")
     expect("did not reproduce" in str(red.get("reason")), f"the reason says why: {red.get('reason')}")
     text = blockers.read_text() if blockers.exists() else ""
-    expect("unbisected" in text and "culprit" not in text, f"the blockers line names no culprit: {text or 'none'}")
+    expect("; unbisected: the pair did not reproduce" in text and "; culprit " not in text,
+           f"the blockers line names no culprit: {text or 'none'}")
     return w, merges, red, blockers
 
 
@@ -466,6 +467,28 @@ def mainline_an_ended_outage_names_no_culprit(tmp: Path, script: Path) -> None:
            f"the outage ended before the probes: {red.get('probes')}")
     confirm = [(c.get("sha"), c.get("status")) for c in red.get("confirm") or []]
     expect(confirm == [(merges[2], "green"), (merges[3], "green")], f"the head merge is green now: {confirm}")
+
+
+def mainline_the_last_green_red_now_names_no_culprit(tmp: Path, script: Path) -> None:
+    # main moved back to its last green commit after a red merge, then a tick during an
+    # outage: nothing lies after the last green, which the old bisect reported as a
+    # probe budget spent with 0 commits left.
+    w = World(tmp)
+    runner = w.clone("runner")
+    down = tmp / "down"
+    gate = _gate(tmp, down=down)
+    expect(_tick(w, script, runner, gate).returncode == 0, "the base is green")
+    w.merge_pr(1, {"BROKEN": "x\n"})
+    expect(_tick(w, script, runner, gate).returncode == 1, "the broken merge is red")
+    w.git(w.work, "push", "-q", "--force", "origin", f"{w.base}:refs/heads/main")
+    down.write_text("99\n")
+    out = _tick(w, script, runner, gate)
+    expect(out.returncode == 1, f"red on the head and its rerun exits 1: {out.returncode} {out.stdout}{out.stderr}")
+    red = _red(w, w.base)
+    expect(red.get("classification") == "unbisected" and not red.get("culprit")
+           and "is the last green commit itself" in str(red.get("reason")),
+           f"the reason says the same tree passed before: {red.get('classification')} {red.get('reason')}")
+    expect(not red.get("probes") and not red.get("confirm"), f"and nothing is gated to find it: {red}")
 
 
 def mainline_bounds_the_probes(tmp: Path, script: Path) -> None:
@@ -680,6 +703,7 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("--max-probes bounds the bisect", mainline_bounds_the_probes),
     ("an outage the bisect outlasts names no culprit", mainline_a_lasting_outage_names_no_culprit),
     ("an outage that ends before the probes names no culprit", mainline_an_ended_outage_names_no_culprit),
+    ("the last green commit, red now, names no culprit", mainline_the_last_green_red_now_names_no_culprit),
     ("a flaky red is not bisected", mainline_flaky_is_not_bisected),
     ("nothing ran is red", mainline_nothing_ran_is_red),
     ("ci-local's exit 2 is classed by its verdict", mainline_ci_local_exit_2_follows_the_verdict),
