@@ -182,8 +182,9 @@ tested after it merges.
   gate once per new tree, re-runs a red one to tell a flake, bisects the
   first-parent merges since the last green record (log2 n runs, at most
   `--max-probes`), gates the pair it ends on once more, and names the
-  culprit in `red/<sha8>.json` only if that pair reproduces. Fix forward. A red main does not stop other PRs while `mainline-ci.py status`
-  finds a green record inside its window (36 h by default).
+  culprit in `red/<sha8>.json` only if that pair reproduces. Fix forward.
+  A red main does not stop other PRs while `mainline-ci.py status` finds a
+  green record inside its window (36 h by default).
 - **Narrowed presubmit selection is valid only while that backstop is
   fresh**; without a fresh green, run the full gate. Selection is no
   substitute for dropping re-gates: in the same repository, coverage-based

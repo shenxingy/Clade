@@ -21,7 +21,7 @@ Environment=REPO=%h/src/your-repo
 # Environment=MAINLINE_CI_GATE=./scripts/gate.sh
 ExecStart=/usr/bin/env python3 %h/.claude/scripts/mainline-ci.py tick --repo ${REPO} --blockers ${REPO}/.claude/blockers.md
 Nice=10
-# Covers the gate, its one rerun, up to --max-probes bisect runs and the two that confirm the culprit.
+# Covers the gate, its one rerun, up to --max-probes bisect runs and two more on the pair it ends on.
 TimeoutStartSec=4h
 MemoryMax=8G
 SuccessExitStatus=75
