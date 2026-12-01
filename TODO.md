@@ -4943,7 +4943,7 @@ Left out of it on purpose:
   fails, fast-run gates the task's base commit itself (#342), which costs one
   full gate per red base. Where `mainline-ci.py` already holds a record of
   that exact tree, read its verdict and failed steps instead.
-- [ ] 🟡 **A task that fails some of its base's red steps, and nothing else, is
+- [x] 🟡 **A task that fails some of its base's red steps, and nothing else, is
   sent back.** Found by a review of #342 on 2026-12-01; not seen in a run.
   - fast-run holds a task only when its failing steps equal the base's
     (`mine == theirs` in `base_resolve`, `configs/scripts/fast_run_base.py`).
@@ -4962,6 +4962,10 @@ Left out of it on purpose:
     gate shows any failure of its own. The exact match already holds a task
     whose own failure shares a step name with the base's, so a subset adds no
     new way to hide one.
+  **Done 2026-12-01 (#354)**: the owner took the recommendation. `base_resolve`
+  holds on `mine <= theirs`, and the red-base report names every step the base
+  fails, not only the first held task's. Pinned by the self-test scenario
+  `a_head_failing_part_of_its_base_red_is_held` and 2 new mutations.
 - [x] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
   2026-11-30, one repository's land command refused merges until a release
   slot was free. Four tasks there blocked after a green gate, and wait for

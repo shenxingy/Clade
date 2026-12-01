@@ -16,9 +16,10 @@ attempt and report BLOCKED, and every task in flight does the same. With the
            killed from outside (no exit status, or an exit above 128) are "unknown",
            never red.
   resolve  B unknown or green: back to a worker exactly as before (unknown says so).
-           B fails exactly the head's steps: held (blocked) with a brief to merge the
-           base, and the red base is reported once per run. Otherwise back to a worker,
-           told which of its failing steps fail on B too.
+           B fails every one of the head's failing steps, and maybe more: held
+           (blocked) with a brief to merge the base, and the red base is reported once
+           per run. A head that fails a step B passes goes back to a worker, told which
+           of its failing steps fail on B too.
   release  a merge in this run gates the new base tip once; each held task none of
            whose steps fails there goes back to merge it, the others stay held on that
            tip with no new report. A task that would be held on a commit older than the
@@ -235,7 +236,10 @@ class BaseCheck:
                     if base["verdict"] == "unknown" else "")
             self.base_send_back(t, check["feedback"] + note, now)
             return
-        if mine == theirs:
+        # Held when every step the head fails fails on the base too, even if the base fails more
+        # (the head may fix those). No worker could fix them; once a merge fixes the base, the
+        # next gate shows any failure of the head's own.
+        if mine <= theirs:
             self.base_hold(t, now)
             return
         lines = [check["feedback"], "", f"{where}, the commit your branch is built on, was gated too:"]
@@ -286,11 +290,13 @@ class BaseCheck:
                       "releases it, or unblock it", resume="queued", report=False)
 
     def report_red_base(self: Any, sha: str, steps: list[str]) -> None:
-        """Once per red base and run: one event and one entry in the repository's blockers.md."""
+        """Once per red base and run: one event and one entry in the repository's blockers.md.
+        It names every step the base fails, not only the first held task's, which may be fewer."""
         entry = self.state["bases"].get(sha)
         if entry is None or entry.get("reported"):
             return
         entry["reported"] = True
+        steps = entry.get("failed") or steps
         where = self.base_where(sha)
         self.event(None, "red-base", detail=f"{where} fails {'; '.join(steps)}", sha=sha, failed=steps)
         self.append_repo_note(f"fast-run {self.run_id}: red base. {where} fails {'; '.join(steps)}, so each "
