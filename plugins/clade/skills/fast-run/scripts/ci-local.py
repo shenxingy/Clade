@@ -547,17 +547,18 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 if sk:
                     step_key(sk.group(1), sk.group(2).strip())
                     continue
-                # `with:` and `env:` children sit deeper; capture simple literal pairs only.
-                with_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", raw)
-                if with_match and step_block == "with":
-                    step.with_[with_match.group(1)] = _scalar(with_match.group(2))
-                    continue
+                # `env:` and `with:` children sit deeper; capture simple literal pairs only.
                 env_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", raw)
                 if env_match:
                     if step_block == "env":
                         if _is_block_scalar(env_match.group(2)):
                             current.unmodelled.append("a step env block scalar")
                         step.env[env_match.group(1)] = _scalar(env_match.group(2))
+                        continue
+                with_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", raw)
+                if with_match:
+                    if step_block == "with":
+                        step.with_[with_match.group(1)] = _scalar(with_match.group(2))
                     continue
 
         if job_block == "env":
