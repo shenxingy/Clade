@@ -60,6 +60,11 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("a task starts only once every dependency merged",
          'if t["phase"] == "waiting" and all(tasks[d]["phase"] == "merged" for d in self.spec(key).depends_on):',
          'if t["phase"] == "waiting":'),
+        # 2026-12-01: a land refused after a 502 while the forge merged anyway; start_lands read
+        # the merge after the tick's first release, and the run finished with a dependent waiting.
+        ("a merge only start_lands sees still queues its dependents before the run can finish",
+         "        self.release_ready()\n        self.write_status()",
+         "        self.write_status()"),
         ("the slots cap how many workers run at once",
          "        open_ = [r for r in cool if free.get(r, 0) > 0]",
          "        open_ = list(cool)"),
