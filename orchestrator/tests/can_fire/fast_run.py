@@ -1,8 +1,9 @@
 """The fast-run dispatcher's mutations, loaded into test_self_tests_can_fire.py's MUTATIONS.
 
-fast-run.py and its six fast_run_*.py modules share one self-test
-(configs/scripts/fast_run_selftest.py), and each of the seven runs it when given
-the flag, so a mutation in any one of them is judged by the whole suite. The
+fast-run.py and its seven fast_run_*.py modules share one self-test
+(configs/scripts/fast_run_selftest.py, which also runs the base check's scenarios
+from fast_run_selftest_base.py), and each of the eight runs it when given the
+flag, so a mutation in any one of them is judged by the whole suite. The
 self-test runs a real dispatcher over scratch repositories with a bare remote,
 with fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
 ci-local.py; nothing touches the network, the owner's git config or systemd.
@@ -25,6 +26,17 @@ Nor is the reset of the refusal clock when a new gate sends a task to landing:
 seeing it needs a refusal, then a worker round, then a refusal again, and
 whether the old clock has run out by then depends on how fast the host ran
 that round, so a scenario for it would be a timing test.
+
+Nor, in the base check (fast_run_base.py): a base gate that times out, or a
+base env bootstrap past its 5 minutes, being "unknown" (one gate_timeout_minutes
+covers both gates, so the base's would have to run out while the task's own,
+on the same loaded host, never does: a timing test again); a git failure while
+naming the base commit being "unknown" (the self-test would have to break its
+own remote mid-run); a base FAIL that names no step being "unknown" (only a
+dirty tree makes one, and the fake ci always names a step); the removal of each
+base worktree once its verdict is in, which the end-of-run sweep would redo,
+and that sweep itself, which matters only after a crash or a stop left a base
+worktree behind (a check at the end cannot tell which of the two removed it).
 """
 
 from __future__ import annotations
@@ -33,6 +45,7 @@ ENGINE = "configs/scripts/fast_run_engine.py"
 PROCS = "configs/scripts/fast_run_procs.py"
 AGENTS = "configs/scripts/fast_run_agents.py"
 GIT = "configs/scripts/fast_run_git.py"
+BASE = "configs/scripts/fast_run_base.py"
 PLAN = "configs/scripts/fast_run_plan.py"
 LEDGER = "configs/scripts/fast_run_ledger.py"
 CLI = "configs/scripts/fast-run.py"
@@ -169,6 +182,66 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '                                allow_partial=t["gate"].get("verdict") == "partial")',
          '            argv = [*self.land_cmd, str(t["pr"]), "--record", str(t["gate"]["record"]), "--repo", str(wt),\n'
          '                    *(["--allow-partial"] if t["gate"].get("verdict") == "partial" else [])]'),
+        # The base check (fast_run_base.py), where the engine calls it.
+        ("a red gate asks whether its base fails the same steps before a worker goes back",
+         "            if verdict == \"fail\" and self.base_check(t, result, review, feedback, now):",
+         "            if False:"),
+        ("a base gate holds one of the gate_slots a task's gate waits for",
+         "        slots = int(self.settings[\"gate_slots\"]) - self.gate_jobs()   # base gates hold slots too",
+         "        slots = int(self.settings[\"gate_slots\"]) - sum(t[\"phase\"] == \"gating\" for t in self.state[\"tasks\"].values())"),
+        ("a merge in the run re-checks the tasks held on a red base",
+         "        self.base_moved(time.time())   # held tasks are checked against the new base",
+         "        pass"),
+        ("an unblock releases a held task from its base",
+         "            t[\"held_on\"], t[\"base_check\"] = None, None   # a held task goes back, whatever the base says",
+         "            pass"),
+        ("a hold is reported once per red base, not once per held task",
+         "        if report:\n            self.append_repo_blocker(t, reason)",
+         "        if True:\n            self.append_repo_blocker(t, reason)"),
+        ("a configured gate command names its failing step, so its base is checked too",
+         '"failed": [] if ok else [basecheck.GATE_COMMAND]}',
+         '"failed": []}'),
+    ],
+    BASE: [
+        ("check_base false keeps a red gate's old path: no base gate",
+         '        if not self.settings.get("check_base") or not failed:',
+         "        if not failed:"),
+        ("a head failing exactly what its base fails is held",
+         "        if mine == theirs:\n            self.base_hold(t, now)",
+         "        if False:\n            self.base_hold(t, now)"),
+        ("a head whose failing steps differ from its base's goes back",
+         "        if mine == theirs:\n            self.base_hold(t, now)",
+         "        if mine & theirs:\n            self.base_hold(t, now)"),
+        ("a base commit is gated once per run: a later failure on it uses the verdict",
+         '        known = self.state["bases"].get(check["sha"])',
+         "        known = None"),
+        ("a red base is reported once, however many tasks it holds",
+         '        if entry is None or entry.get("reported"):',
+         "        if entry is None:"),
+        ("a base gate that was shed or stopped keeps no verdict and runs again",
+         '        if reason.startswith(UNCHARGED):\n            self.event(None, "base-gate-interrupted"',
+         '        if False:\n            self.event(None, "base-gate-interrupted"'),
+        ("a base whose env bootstrap failed is unknown, never gated as if prepared",
+         "            if state == \"exited\" and rc == 0:\n                self.launch_base_gate(",
+         "            if True:\n                self.launch_base_gate("),
+        ("the base gate runs as the base, not as the task carrying it",
+         '        env.update({"CLADE_FAST_RUN_TASK": "", "CLADE_FAST_RUN_BASE": sha})',
+         '        env.update({"CLADE_FAST_RUN_TASK": ""})'),
+        ("a held task goes back only once the merged tip passes its steps",
+         '        if base["verdict"] == "unknown" or still:\n            self.base_block(t)',
+         "        if False:\n            self.base_block(t)"),
+        ("a task held after a merge in the run is checked against the merged tip at once",
+         "        if tip and tip != sha and self.base_behind(sha, tip):",
+         "        if False:"),
+        ("a base gate waits on the load, as a task's gate does",
+         '                   else self.admit("gate", load_matters=True))',
+         "                   else None)"),
+        ("a base commit being gated is not gated again beside itself",
+         "            if sha in running or carrier is None:",
+         "            if carrier is None:"),
+        ("a failing step is named down to the step, not only its job",
+         '''    return f"{item.get('workflow')} › {item.get('job')} › {item.get('step')}"''',
+         '''    return f"{item.get('workflow')} › {item.get('job')}"'''),
     ],
     PROCS: [
         ("a restarted dispatcher adopts a worker that is still running",
@@ -215,6 +288,9 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '    gh(argv0, ["api", "--method", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-F", f"body=@{body}",\n'
          '               "--silent"], cwd, env)',
          '    gh(argv0, ["pr", "edit", str(number), "--body-file", str(body)], cwd, env)'),
+        ("a base worktree a crash left at another commit is replaced, not gated in its place",
+         "            if head(path) == commit and not dirty_paths(path):",
+         "            if True:"),
     ],
     PLAN: [
         ("a task title must be a Conventional Commit",
@@ -223,6 +299,9 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("implementation work keeps the runtime's default effort, never a lower one",
          '    "implement": None, "fix": None, "review": None, "docs": None,',
          '    "implement": "low", "fix": None, "review": None, "docs": None,'),
+        ("check_base must be true or false",
+         '    if not isinstance(settings.get("check_base"), bool):',
+         "    if False:"),
     ],
     LEDGER: [
         ("a held or unready task cannot be claimed",

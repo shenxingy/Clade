@@ -74,6 +74,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "rate_limit_cooldown_seconds": 300,  # a rate-limited runtime rests this long, doubling per strike (cap 1 h)
     "gate": "ci-local",            # or {"command": "<shell command>"}: exit 0 is green
     "allow_partial": False,        # land a PARTIAL gate (land-pr --allow-partial); off: PARTIAL blocks
+    "check_base": True,            # a red gate also gates the base once; red there too: hold, report once
     "verify_timeout_minutes": 30,
     "gate_timeout_minutes": 180,
     "land_timeout_minutes": 30,
@@ -216,6 +217,8 @@ def settings_problems(settings: dict[str, Any]) -> list[str]:
             problems.append(f"settings.{name} must be a number {low:g}-{high:g}")
     if not isinstance(settings.get("allow_partial"), bool):
         problems.append("settings.allow_partial must be true or false")
+    if not isinstance(settings.get("check_base"), bool):
+        problems.append("settings.check_base must be true or false")
     gate = settings.get("gate")
     if gate != "ci-local" and not (isinstance(gate, dict) and set(gate) == {"command"}
                                    and isinstance(gate["command"], str) and gate["command"].strip()):

@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -181,6 +182,35 @@ def add_worktree(repo: Path, path: Path, branch: str, start: str) -> None:
         git(repo, "worktree", "add", str(path), branch, timeout=600)
     else:
         git(repo, "worktree", "add", "--no-track", "-b", branch, str(path), start, timeout=600)
+
+
+def add_detached_worktree(repo: Path, path: Path, commit: str) -> None:
+    """Check `commit` out at `path` with a detached HEAD (the base check's tree, no branch).
+
+    A worktree a crash left there is reused only when it is detached at `commit` with nothing
+    modified or untracked; anything else at `path` (another commit, a branch, a stray
+    directory) is replaced, since a gate must run on exactly `commit`.
+    """
+    if registered_ref(repo, path) == "" and path.is_dir():
+        try:
+            if head(path) == commit and not dirty_paths(path):
+                return
+        except GitError:
+            pass
+    if registered_ref(repo, path) is not None:
+        run(["git", "worktree", "remove", "--force", str(path)], cwd=repo, timeout=300)
+    if path.exists():
+        shutil.rmtree(path)
+    git(repo, "worktree", "prune")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "--detach", str(path), commit, timeout=600)
+
+
+def is_ancestor(repo: Path, older: str, newer: str) -> bool:
+    out = run(["git", "merge-base", "--is-ancestor", older, newer], cwd=repo)
+    if out.returncode not in (0, 1):
+        raise GitError(f"git merge-base --is-ancestor failed: {out.stderr.strip()[-200:]}")
+    return out.returncode == 0
 
 
 def remove_worktree(repo: Path, path: Path, branch: str | None, remote: str | None,

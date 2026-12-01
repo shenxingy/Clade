@@ -16,7 +16,11 @@ once, or which head a gate checked.
   land    land-pr.py's contract: refuses a red, stale or uncertified record (its
           exit codes), merges with `git merge-tree` (17 on a conflict) and squashes
           onto the remote's main
-  ci      ci-local.py --json: a record for the checkout's HEAD with the scripted verdict
+  ci      ci-local.py --json: a record for the checkout's HEAD with the scripted verdict.
+          `fail:Tests/pytest+Lint/ruff` names the failing steps (plain `fail` is Tests ›
+          pytest), `hold:N;<verdict>` waits like an agent's hold first, the key is
+          `base` when the dispatcher gates a base commit (CLADE_FAST_RUN_BASE), and
+          `ci --plain` is a configured gate command instead: one line, exit 0 or 1
 
 Stdlib only; no network.
 """
@@ -124,6 +128,15 @@ def commit(paths: list[str], message: str) -> None:
     git("commit", "-q", "-m", message)
 
 
+def hold(key: str, seconds: str) -> bool:
+    """Wait up to `seconds` (30 when empty) for fake/release-<key>; True when it appeared."""
+    release = state_dir() / f"release-{key}"
+    deadline = time.time() + float(seconds or 30)
+    while time.time() < deadline and not release.exists():
+        time.sleep(0.02)
+    return release.exists()
+
+
 def agent(argv: list[str]) -> int:
     runtime = argv[argv.index("--runtime") + 1]
     key = os.environ["CLADE_FAST_RUN_TASK"]
@@ -144,15 +157,13 @@ def agent(argv: list[str]) -> int:
         time.sleep(float(arg))
         name = "ok"
     if name == "hold":
-        # Wait (up to `arg` s) until the scenario releases this task's worker by creating
-        # fake/release-<key>, then do the work. A worker that must still be running at some
-        # point of the scenario holds until then, however slowly a loaded host gets there.
-        release = state_dir() / f"release-{key}"
-        deadline = time.time() + float(arg or 30)
-        while time.time() < deadline and not release.exists():
-            time.sleep(0.02)
-        info["released"] = release.exists()
-        name = "ok"
+        # Wait (up to N s) until the scenario releases this task's worker by creating
+        # fake/release-<key>, then do the work: `hold:N` commits as `ok` does, and
+        # `hold:N;<act>` does <act>. A worker that must still be running at some point of
+        # the scenario holds until then, however slowly a loaded host gets there.
+        seconds, _, then = arg.partition(";")
+        info["released"] = hold(key, seconds)
+        name, _, arg = (then or "ok").partition(":")
     if name == "rendezvous":
         # Wait (up to 10 s) until `arg` fake agents are alive at once, then do the work. A
         # dispatcher that runs workers one at a time makes each wait out the 10 s alone.
@@ -393,21 +404,34 @@ def land(argv: list[str]) -> int:
 # ─── ci ───────────────────────────────────────────────────────────────
 
 def ci(argv: list[str]) -> int:
-    key = os.environ.get("CLADE_FAST_RUN_TASK", "")
+    base = os.environ.get("CLADE_FAST_RUN_BASE", "")
+    key = "base" if base else os.environ.get("CLADE_FAST_RUN_TASK", "")
     act = behaviour("ci", key, default="pass")
     head = git("rev-parse", "HEAD")
     dirty = bool(git("status", "--porcelain"))
     record("ci-calls", {"key": key, "act": act, "head": head, "dirty": dirty, "cwd": os.getcwd(),
-                        "nested": "CLAUDECODE" in os.environ, "argv": argv})
+                        "nested": "CLAUDECODE" in os.environ, "argv": argv, "base": base or None,
+                        "task": os.environ.get("CLADE_FAST_RUN_TASK")})
+    if act.startswith("hold:"):
+        seconds, _, act = act[len("hold:"):].partition(";")
+        hold(key, seconds)
+    act, _, steps = act.partition(":")
+    if "--plain" in argv:
+        print(f"fake gate command: {act} on {head[:12]}")
+        return 0 if act == "pass" else 1
     if act == "garbage":
         print("this is not JSON")
         return 1
     out = {"verdict": act, "head": head, "dirty": dirty, "passed": 3, "partial": act == "partial",
            "failed": [], "flaky": [], "unproven": [], "skipped": [], "skipped_unsafe": [], "seconds": 1.0}
     if act == "fail":
-        out["failed"] = [{"job": "Tests", "workflow": "ci.yml", "step": "pytest", "exit_code": 1,
-                          "first_exit": 1, "reason": None, "command": "pytest -q",
-                          "output_tail": "E   AssertionError: boom in test_widget\n1 failed"}]
+        failed: list[dict[str, object]] = []
+        out["failed"] = failed
+        for named in (steps or "Tests/pytest").split("+"):
+            job, _, step = named.partition("/")
+            failed.append({"job": job, "workflow": "ci.yml", "step": step, "exit_code": 1,
+                                  "first_exit": 1, "reason": None, "command": f"{step} -q",
+                                  "output_tail": f"E   AssertionError: boom in {job} {step}\n1 failed"})
     elif act == "flaky":
         out["flaky"] = [{"job": "Tests", "workflow": "ci.yml", "step": "pytest", "first_exit": 1,
                          "first_output_tail": "E   TimeoutError: flaked once"}]

@@ -232,6 +232,7 @@ DECLARED_RESOURCES = {
         for script in (
             "fast-run.py",
             "fast_run_agents.py",
+            "fast_run_base.py",
             "fast_run_engine.py",
             "fast_run_fakes.py",
             "fast_run_git.py",
@@ -239,6 +240,7 @@ DECLARED_RESOURCES = {
             "fast_run_plan.py",
             "fast_run_procs.py",
             "fast_run_selftest.py",
+            "fast_run_selftest_base.py",
             "ci-local.py",
             "ci_local_runner.py",
             "land-pr.py",

@@ -14,6 +14,7 @@ plan, validates it and starts it with the commands below.
 - [Quick start](#quick-start)
 - [The plan](#the-plan)
 - [What happens to one task](#what-happens-to-one-task)
+- [A red base](#a-red-base)
 - [How it keeps going](#how-it-keeps-going)
 - [How wide it runs](#how-wide-it-runs)
 - [Effort](#effort)
@@ -80,6 +81,7 @@ these phases:
 | `working` | A headless worker runs the brief: `claude -p`, `codex exec` or `kimi -p`. |
 | `verifying` | The dispatcher checks the tree, then runs `verify`. |
 | `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
+| `base_wait` | The gate failed on named steps, and the commit the branch was built on is being gated too, once per run: [a red base](#a-red-base). |
 | `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18) waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
 | `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
 | `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
@@ -97,7 +99,8 @@ summary.
 
 A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
 (lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then
-lands with `land-pr.py --allow-partial`. One gate per head: a conflict
+lands with `land-pr.py --allow-partial`. A red gate first asks whether the
+base fails the same steps ([a red base](#a-red-base)). One gate per head: a conflict
 resolution is a new head and gets a new gate, and nothing is re-gated because
 main moved. Nor is a head tested again after it failed: an attempt that commits
 nothing after a failed verify, gate or merge is not verified, gated or landed a
@@ -116,6 +119,37 @@ answer; 0 blocks on the first refusal. Each refusal is a `land-refused` event in
 `delay`, `window`, `retry`), the one that blocks too. Refusals do not use up the
 three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
 other exit blocks.
+
+## A red base
+
+A gate that fails on named steps (a `ci-local.py` record names
+`<workflow> › <job> › <step>`; a configured gate command is one step, "the gate
+command") may be failing on the base too, and then no attempt of the task can
+pass. So with `check_base` on, the dispatcher fetches the base branch and gates
+`merge-base(head, <remote>/<base>)` with the same gate: once per base commit per
+run, in a detached worktree under `<worktree_root>/<run_id>/.bases/`, holding a
+gate slot and shed like a gate, its record in `gates/base-<sha12>.json`. Every
+task that failed on that commit waits for the one result in `base_wait`.
+
+- **The base passes, or the base gate could not say** (it timed out, its env
+  bootstrap failed, its record is unreadable): the task goes back to a worker
+  as before, with a line saying why the base could not be checked.
+- **The base fails a different set of steps:** the task goes back, and the
+  brief says which of its steps fail on the base too and which pass there, so
+  are its own.
+- **The base fails exactly the same steps:** the task is held: blocked, not
+  sent back, so no attempt goes on a failure it cannot fix, and the next brief
+  tells the worker to merge the base and report `BLOCKED` if it still fails
+  them. A red base is reported once, however many tasks it holds: one
+  `red-base` event, one entry in the repository's `.claude/blockers.md`, and
+  the run's `blockers.md` lists every task it holds under that base, each with
+  its `unblock` command.
+
+A merge in the run moves the base: the dispatcher fetches its tip and gates it
+once for every held task. A tip that no longer fails a held task's steps sends
+the task back to `queued`, told to merge the base; a tip that still fails them
+keeps it held, and reports nothing new. `unblock` releases a held task at once.
+`check_base: false` sends every red gate straight back, as before.
 
 ## How it keeps going
 
@@ -201,6 +235,7 @@ models, a gate command), so they stay out of the repository.
 | `rate_limit_cooldown_seconds` | 300 | First cooldown of a rate-limited runtime. |
 | `gate` | `"ci-local"` | Or `{"command": "<shell command>"}`, run in the worktree. |
 | `allow_partial` | false | Land a PARTIAL gate instead of blocking on it. |
+| `check_base` | true | Gate a red gate's base commit once per run, and hold the tasks that fail only what the base fails ([a red base](#a-red-base)); false sends every red gate straight back. |
 | `verify_timeout_minutes` | 30 | Cap of one verify run. |
 | `gate_timeout_minutes` | 180 | Cap of one gate run. |
 | `land_timeout_minutes` | 30 | Cap of one `land-pr.py` run. |
@@ -221,7 +256,7 @@ worktree of the repository:
 | `events.jsonl` | One line per event, append-only. |
 | `status.json`, `summary.md`, `blockers.md` | What `status` prints; the verdict first; what needs you, with the commands. |
 | `attempts/<key>/` | Each attempt's brief, log and report. |
-| `gates/`, `land/`, `pr/` | Gate records and logs, land logs, pull request bodies. |
+| `gates/`, `land/`, `pr/` | Gate records and logs (a base commit's as `base-<sha12>.json`), land logs, pull request bodies. |
 | `env.json` | The environment captured at start (mode 600), deleted when the run finishes. |
 | `ledger.json` | The local ledger, when the repository is not bound to Beads. |
 
@@ -234,7 +269,8 @@ other repository gets the local ledger, which applies the same guards.
 `python3 configs/scripts/fast-run.py --self-test` runs every end-to-end scenario
 and unit group at once, in seconds: real git, worktrees, ledger, jobs and
 liveness, with `fast_run_fakes.py` standing in for the agent CLIs, gh,
-`land-pr.py` and `ci-local.py`. Every dispatcher in it, the detached daemon
+`land-pr.py` and `ci-local.py`; the red-base scenarios are in
+`fast_run_selftest_base.py`. Every dispatcher in it, the detached daemon
 `unblock` starts included, measures a fixed host, so it passes on a busy host
 and under a 4 GiB cgroup cap. `orchestrator/tests/can_fire/fast_run.py`
 removes the dispatcher's guards one at a time and requires the self-test to go
