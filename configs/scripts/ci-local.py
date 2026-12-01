@@ -281,14 +281,6 @@ class Job:
         return self.name or self.id
 
 
-def _dedent(lines: list[str]) -> str:
-    body = [ln for ln in lines if ln.strip()]
-    if not body:
-        return ""
-    pad = min(len(ln) - len(ln.lstrip()) for ln in body)
-    return "\n".join(ln[pad:] if ln.strip() else "" for ln in lines).strip("\n")
-
-
 def _scalar(value: str) -> str:
     """A one-line YAML scalar as the runner sees it: surrounding quotes removed,
     a trailing comment dropped. `CI: '1'` is the string 1, not '1' with quotes —
@@ -403,6 +395,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
     step: Step | None = None
     collecting: list[str] | None = None
     collect_indent = 0
+    folding = False                     # the block being collected is `>`, not `|`
     # Which top-level key we are under. Only two-space keys UNDER `jobs:` are
     # jobs — without this the trigger names in the `on:` block (push,
     # pull_request, schedule…) parse as jobs and the plan lists four phantom
@@ -430,7 +423,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
         nonlocal step, collecting
         if step is not None and current is not None:
             if collecting is not None:
-                step.run = _dedent(collecting)
+                step.run = runner.block_text(collecting, folding)
             current.steps.append(step)
         step = None
         collecting = None
@@ -438,12 +431,14 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
     def step_key(key: str, value: str) -> None:
         """One `key: value` of the open step, whether it opened the step
         (`- name: …`) or sat under it."""
-        nonlocal collecting, collect_indent, step_block
+        nonlocal collecting, collect_indent, folding, step_block
         assert step is not None and current is not None
         step_block = key
         if key == "run":
-            if value == "|" or value.startswith("|"):
+            # `|` and `>` alike: read as a plain value, `run: >-` ran as a redirect.
+            if _is_block_scalar(value):
                 collecting, collect_indent = [], dash + 2
+                folding = _scalar(value).startswith(">")
             else:
                 step.run = value
         elif key == "uses":
@@ -465,7 +460,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             if not raw.strip() or (len(raw) - len(raw.lstrip())) > collect_indent:
                 collecting.append(raw)
                 continue
-            close_step_run = _dedent(collecting)
+            close_step_run = runner.block_text(collecting, folding)
             collecting = None
             if step is not None:
                 step.run = close_step_run

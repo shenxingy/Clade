@@ -135,7 +135,9 @@ use a secret, gate on `schedule`/`workflow_dispatch`, which is harmless.
 `tests/lib/ci-local-runner.sh`, the skipped-unsafe steps in
 `tests/lib/ci-local-host-mutation.sh`, the record's head, dirty flag and clean
 stdout in `tests/lib/ci-local-record.sh`, the default exit 2 and `--no-strict`
-in `tests/lib/ci-local-strict.sh`, all of which it sources) and removes each
+in `tests/lib/ci-local-strict.sh`, the failure lines above a failed step's tail
+in `tests/lib/ci-local-failure-lines.sh`, and a folded `run: >` block in
+`tests/lib/ci-local-folded.sh`, all of which it sources) and removes each
 guard from a copy of the runner to show the suite notices.
 
 The list below is the EXPLANATION — why each gate exists and what it caught.
