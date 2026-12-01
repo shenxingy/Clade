@@ -744,6 +744,30 @@ EOF
         [[ $(output_verdict PreToolUse "$RUN_RC" "$RUN_OUT") == BLOCK ]] || errors="a per-file rewrite of apply_patch was not refused: $RUN_OUT"
       fi
       ;;
+    unread)
+      # A payload larger than any pipe buffer blocks its writer until the reader
+      # takes it, so stdin left unread hands the writer SIGPIPE on every run.
+      local big rc out
+      big=$(printf '{"hook_event_name":"PreToolUse","session_id":"s","cwd":"%s","tool_name":"Bash","tool_input":{"command":"echo %s"}}' \
+        "$PROJ" "$(head -c 262144 /dev/zero | tr '\0' x)")
+      mkdir -p "$d/no-jq-bin"
+      ln -sf "$(command -v bash)" "$d/no-jq-bin/bash"
+      ln -sf "$(command -v cat)" "$d/no-jq-bin/cat"
+      cat > "$d/deny-unread.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied unread"}}'
+EOF
+      chmod +x "$d/deny-unread.sh"
+      out=$(printf '%s' "$big" | HOME="$RUN_HOME" "$adapter" "$d/does-not-exist" 2>/dev/null)
+      rc=$?
+      [[ "$rc|$out" == "0|" ]] || errors="a missing wrapped hook left the payload unread: rc=$rc"
+      out=$(printf '%s' "$big" | HOME="$RUN_HOME" PATH="$d/no-jq-bin" "$adapter" "$d/deny-unread.sh" 2>/dev/null)
+      rc=$?
+      [[ "$rc|$out" == "0|" ]] || errors="${errors:+$errors; }missing jq left the payload unread: rc=$rc"
+      run_adapter "$adapter" "$d/deny-unread.sh" "$big"
+      [[ $(output_verdict PreToolUse "$RUN_RC" "$RUN_OUT") == BLOCK ]] \
+        || errors="${errors:+$errors; }a deny from a hook that never reads its large payload was dropped: rc=$RUN_RC"
+      ;;
     *) errors="unknown adapter probe" ;;
   esac
   rm -rf "$d"
@@ -753,7 +777,7 @@ EOF
 
 section "adapter apply_patch fan-out, Bash, fail-open and exact deny schema"
 for probe in fanout post-fanout no-headers malformed deny move-deny bash context-fanout nonzero unknown-deny \
-             stop-block empty-reason prompt-context ask rewrite rewrite-fanout; do
+             stop-block empty-reason prompt-context ask rewrite rewrite-fanout unread; do
   assert_probe probe_adapter "$ADAPTER" "$probe" "adapter probe: $probe"
 done
 
@@ -970,6 +994,10 @@ ADAPTER_MUTATIONS=(
   $'rewrite-allow\tif [[ "$EVENT" == PreToolUse && "$fanout" == 0 ]]; then\tif false; then\trewrite'
   $'rewrite-fanout-block\tTRANSLATED=$(emit_block "The hook requested a per-file input rewrite\tTRANSLATED="" #\trewrite-fanout'
   $'context-aggregation\t|| CONTEXTS+=\t|| CONTEXTS=""; CONTEXTS+=\tcontext-fanout'
+  $'unread-drain\t  cat >/dev/null 2>&1\t  :\tunread'
+  $'unread-missing-hook\tif [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]] || ! command\t[[ -n "$WRAPPED" && -x "$WRAPPED" ]] || exit 0; if ! command\tunread'
+  $'unread-no-jq\t]] || ! command -v jq >/dev/null 2>&1; then\t]] || { command -v jq >/dev/null 2>&1 || exit 0; false; }; then\tunread'
+  $'wrapped-status\t; exit "${PIPESTATUS[1]}")\t)\tunread'
 )
 for mutation in "${ADAPTER_MUTATIONS[@]}"; do
   IFS=$'\t' read -r name old new probe count <<< "$mutation"
