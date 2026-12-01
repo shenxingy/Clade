@@ -81,7 +81,9 @@ scheduler is a named gap, never a pass.
 
 ## Verification Discipline
 
-- The local run is the gate; hosted CI is the receipt. Run the repository's real
+- The local run is the gate; hosted CI is the receipt. A private repository's
+  jobs run on your own servers; a public one's stay on the free hosted runners
+  unless a server is much faster (cost, then time). Run the repository's real
   documented gates before publication. Use `Skill(skill="green")` when installed
   to derive runnable jobs from GitHub Actions instead of maintaining a second
   checklist. In Clade, inspect with `python3 configs/scripts/ci-local.py --list`,
