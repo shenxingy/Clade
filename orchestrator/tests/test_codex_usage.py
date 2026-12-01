@@ -119,7 +119,8 @@ def test_setup_writes_through_a_symlinked_config(tmp_path: Path) -> None:
 
     assert codex_usage.setup_status_line(link, layout="minimal") is True
     assert link.is_symlink() and link.resolve() == shared.resolve()
-    assert json.dumps(codex_usage.MINIMAL_STATUS_LINE) in shared.read_text(encoding="utf-8")
+    # The fixture's "custom" item is the owner's command-backed footer; presets keep it.
+    assert json.dumps(["custom", *codex_usage.MINIMAL_STATUS_LINE]) in shared.read_text(encoding="utf-8")
 
 
 def test_setup_merges_usage_fields_without_replacing_existing_items(tmp_path: Path) -> None:
