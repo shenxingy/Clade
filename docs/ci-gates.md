@@ -186,7 +186,11 @@ python3 -m mypy --config-file mypy.ini
 #    single step was 16.6 min, 6.5 of it tests/test_hook_guards_can_fire.py
 #    and 5.5 tests/test_self_tests_can_fire.py) — `pytest` runs everything
 #    else, `pytest-hook-guards` and `pytest-self-tests` run those two files
-#    alone, all three on the same checkout/install steps.
+#    alone, all three on the same checkout/install steps. Since 2026-12-01
+#    each fast-run mutation runs only the scenario that catches it (`ONLY` in
+#    can_fire/fast_run.py, run as `--self-test --only`) and must turn that
+#    scenario red: run whole, about 68 CPU-seconds each, fast-run's tests took
+#    1,129 s of the 1,563 s self-test mutation job in hosted run 46660668631.
 cd orchestrator && .venv/bin/python -m pytest tests/ -v --ignore=tests/test_hook_guards_can_fire.py --ignore=tests/test_self_tests_can_fire.py
 cd orchestrator && .venv/bin/python -m pytest tests/test_hook_guards_can_fire.py -v
 cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v
