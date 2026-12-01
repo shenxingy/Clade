@@ -1211,6 +1211,25 @@ def admission_shedding_and_unknown_writes(root: Path) -> None:
     finally:
         procs.terminate_all([t["job"] for t in tasks.values()], "stop: test over", grace=5, popens=e.popens)
 
+    # A doubling wait stops at its cap instead of raising OverflowError once its count passes 1,024.
+    # Each call site is driven, not backoff() alone, so a site that doubles by hand again turns this
+    # red. land_refused is the one a run reaches: a short backoff_cap_seconds in a long window.
+    now, cap = 1000.0, float(e.settings["backoff_cap_seconds"])
+    t = tasks["b"]
+    t.update(land_refusals=5000, land_refused_since=now, pr=7)
+    e.land_refused(t, "the forge refused", now)
+    check(t.get("not_before") == now + cap, f"refusal 5001 did not wait the {cap:g} s cap: {t.get('not_before')}")
+    t = tasks["c"]
+    t["abnormal_streak"] = 5000
+    e.retry(t, "the worker crashed", abnormal=True, now=now)
+    check(t["phase"] == "queued" and t.get("not_before") == now + cap,
+          f"abnormal exit 5001 did not wait the {cap:g} s cap: {t['phase']}, {t.get('not_before')}")
+    runtime = next(iter(e.state["runtimes"]))
+    e.state["runtimes"][runtime]["strikes"] = 5000
+    e.cool_down(runtime, now)
+    check(e.state["runtimes"][runtime]["cooldown_until"] == now + 3600.0,
+          f"rate-limit strike 5001 did not rest the 1 h cap: {e.state['runtimes'][runtime]['cooldown_until']}")
+
     class Stub:
         def __init__(self, landed: bool):
             self.landed = landed
