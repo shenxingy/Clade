@@ -455,7 +455,10 @@ jobs:
   # Split from the Tests job (hosted CI run 46194147859, 2026-11-28):
   # tests/test_self_tests_can_fire.py took 5.5 min of the single pytest
   # step's 16.6 min. Split out for the same reason as pytest-hook-guards
-  # above — parallel, not serial, with the rest of the suite.
+  # above — parallel, not serial, with the rest of the suite. Since
+  # 2026-12-01 each fast-run mutation runs only the scenario that catches it
+  # (ONLY in can_fire/fast_run.py): run whole, fast-run's tests took 1,129 s
+  # of this job's 1,563 in hosted run 46660668631.
   pytest-self-tests:
     name: Tests — self-test mutations
     runs-on: ubuntu-latest

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -953,7 +954,9 @@ MUTATIONS["configs/scripts/pr-verification-gaps.py"] = [
 # defines no MUTATIONS, or names a script listed already, fails the import.
 # A file may also define NO_OP_CONTROLS in the same shape: edits its script's
 # self-test must stay GREEN on, the control that a red mutation was not red for
-# an unrelated reason (test_a_no_op_mutation_keeps_the_self_test_green).
+# an unrelated reason (test_a_no_op_mutation_keeps_the_self_test_green). And it
+# may define ONLY, the scenario that catches each mutation (Scenario selection,
+# below).
 CAN_FIRE_DIR = Path(__file__).with_name("can_fire")
 
 
@@ -994,26 +997,66 @@ def _load_no_op_controls(directory: Path = CAN_FIRE_DIR) -> dict[str, list[tuple
 NO_OP_CONTROLS = _load_no_op_controls()
 
 
+# ─── Scenario selection ───
+# A can_fire file may also define ONLY: {script: {mutation name: (scenario, ...)}}, the
+# scenarios of the script's self-test that catch each mutation. The mutation then runs
+# `<script> --self-test --only a,b` and must turn one of THOSE red: the script must print
+# `FAIL <scenario> (` for it. A red run that names none of them is not a catch: `--only`
+# refuses a scenario the self-test does not have (fast-run exits 2), and a crash before any
+# scenario ran names none either. When the named scenarios stay green, the full self-test
+# runs once with the mutation still applied, to tell the two cases apart: the catch moved
+# to another scenario (point the entry there), or nothing catches the mutation any more.
+# A script either names a scenario for every mutation or for none
+# (test_a_script_that_names_scenarios_names_one_for_every_mutation).
+#
+# Why: fast-run's self-test runs its scenarios all at once, about 68 CPU-seconds for a
+# full run and 0.1 to 3.3 for one scenario alone (measured 2026-12-01), and each of its
+# mutations ran it whole. In hosted CI run 46660668631 this file was the longest job,
+# 1,563 s against 695 s for the next, and fast-run's 111 tests took 1,129 s of it.
+FAILED_SCENARIO = re.compile(r"^FAIL (\S+) \(", re.M)
+
+
+def _load_only(directory: Path = CAN_FIRE_DIR,
+               mutations: dict[str, list[tuple[str, str, str]]] | None = None) -> dict[str, dict[str, tuple[str, ...]]]:
+    mutations = MUTATIONS if mutations is None else mutations
+    found: dict[str, dict[str, tuple[str, ...]]] = {}
+    for path, module in _can_fire_modules(directory):
+        for script, table in (getattr(module, "ONLY", None) or {}).items():
+            assert script in mutations, f"{path.name}: ONLY names {script}, which has no mutations"
+            names = {name for name, _, _ in mutations[script]}
+            for name, scenarios in table.items():
+                assert name in names, f"{path.name}: ONLY names {name!r}, which is not a mutation of {script}"
+                assert (isinstance(scenarios, tuple) and scenarios
+                        and all(isinstance(s, str) and s.isidentifier() for s in scenarios)), (
+                    f"{path.name}: ONLY must give {name!r} a non-empty tuple of scenario names, not {scenarios!r}")
+            found.setdefault(script, {}).update(table)
+    return found
+
+
+ONLY = _load_only()
+
+
 def _cases():
     for script, muts in MUTATIONS.items():
+        only = ONLY.get(script, {})
         for name, old, new in muts:
-            yield pytest.param(script, name, old, new, id=f"{Path(script).stem}:{name[:40]}")
+            yield pytest.param(script, name, old, new, only.get(name, ()), id=f"{Path(script).stem}:{name[:40]}")
 
 
-def _run_mutated(script, name, old, new):
-    target = REPO / script
+def _run_mutated(script, name, old, new, args=(), repo: Path = REPO, journal: Path = JOURNAL):
+    target = repo / script
     source = target.read_text(encoding="utf-8")
     assert old in source, (
         f"the mutation anchor for {name!r} no longer appears in {script}. "
         f"The code moved; update the anchor, do not delete the case — an "
         f"unanchored mutation silently stops testing.")
 
-    orig = JOURNAL / f"{script}.orig"
+    orig = journal / f"{script}.orig"
     orig.parent.mkdir(parents=True, exist_ok=True)
     orig.write_bytes(target.read_bytes())
     try:
         target.write_text(source.replace(old, new, 1), encoding="utf-8")
-        result = subprocess.run([sys.executable, str(target), "--self-test"],
+        result = subprocess.run([sys.executable, str(target), "--self-test", *args],
                                 capture_output=True, text=True, timeout=180)
     finally:
         target.write_bytes(orig.read_bytes())
@@ -1021,12 +1064,45 @@ def _run_mutated(script, name, old, new):
     return result
 
 
-@pytest.mark.parametrize("script,name,old,new", list(_cases()))
-def test_removing_a_guard_turns_the_self_test_red(script, name, old, new):
-    result = _run_mutated(script, name, old, new)
-    assert result.returncode != 0, (
-        f"{script} --self-test PASSES with {name} removed.\n"
-        f"That property is claimed and not checked.\n{result.stdout[-600:]}")
+def _caught(result: subprocess.CompletedProcess, only: tuple[str, ...]) -> bool:
+    """A run catches a mutation by going red; a selected run only by failing a scenario it selected."""
+    if result.returncode == 0:
+        return False
+    return not only or bool(set(FAILED_SCENARIO.findall(result.stdout)) & set(only))
+
+
+def _mutation_verdict(script, name, old, new, only: tuple[str, ...] = (),
+                      table: dict[str, dict[str, tuple[str, ...]]] | None = None,
+                      repo: Path = REPO, journal: Path = JOURNAL) -> str | None:
+    """None when the mutation turns the self-test red, else what to fix. A script in `table`
+    (ONLY unless given) names a scenario for its other mutations, so this one must name one too."""
+    table = ONLY if table is None else table
+    args = ("--only", ",".join(only)) if only else ()
+    result = _run_mutated(script, name, old, new, args, repo, journal)
+    if _caught(result, only):
+        caught_by = sorted(set(FAILED_SCENARIO.findall(result.stdout)))
+        if script in table and not only:
+            return (f"{script}: {name!r} is caught, but names no scenario in ONLY in can_fire/, and the "
+                    f"script's other mutations do. Add " + (
+                        f"{name!r}: ({caught_by[0]!r},)" if caught_by else
+                        "the scenario it fails (this run named none)") + f".\n{result.stdout[-600:]}")
+        return None
+    if only:
+        full = _run_mutated(script, name, old, new, (), repo, journal)
+        if full.returncode != 0:
+            caught_by = sorted(set(FAILED_SCENARIO.findall(full.stdout)))
+            return (f"{script}: {name!r} was not caught by {', '.join(only)}, which its ONLY entry in "
+                    f"can_fire/ names, but the full self-test catches it "
+                    f"({', '.join(caught_by) or 'in a run that names no scenario'}). Point the entry at a "
+                    f"scenario that fails.\n{result.stdout[-600:]}{result.stderr[-300:]}")
+    return (f"{script} --self-test PASSES with {name} removed.\n"
+            f"That property is claimed and not checked.\n{result.stdout[-600:]}")
+
+
+@pytest.mark.parametrize("script,name,old,new,only", list(_cases()))
+def test_removing_a_guard_turns_the_self_test_red(script, name, old, new, only):
+    verdict = _mutation_verdict(script, name, old, new, only)
+    assert verdict is None, verdict
 
 
 @pytest.mark.parametrize("script,name,old,new", [
@@ -1092,6 +1168,104 @@ def test_no_op_controls_must_name_a_mutated_script(tmp_path):
         "NO_OP_CONTROLS = {'configs/scripts/none.py': [('y', 'a', 'b')]}\n")
     with pytest.raises(AssertionError, match="no-op controls and no mutations"):
         _load_no_op_controls(tmp_path)
+
+
+def test_only_must_name_a_mutated_script(tmp_path):
+    (tmp_path / "sel.py").write_text("MUTATIONS = {'a.py': [('x', 'o', 'n')]}\nONLY = {'b.py': {'x': ('s',)}}\n")
+    with pytest.raises(AssertionError, match="which has no mutations"):
+        _load_only(tmp_path, {"a.py": [("x", "o", "n")]})
+
+
+def test_only_must_name_a_mutation_of_its_script(tmp_path):
+    (tmp_path / "sel.py").write_text("MUTATIONS = {'a.py': [('x', 'o', 'n')]}\nONLY = {'a.py': {'y': ('s',)}}\n")
+    with pytest.raises(AssertionError, match="which is not a mutation of a.py"):
+        _load_only(tmp_path, {"a.py": [("x", "o", "n")]})
+
+
+@pytest.mark.parametrize("scenarios", ["()", "'s'", "('two words',)", "['s']"])
+def test_only_must_give_a_tuple_of_scenario_names(tmp_path, scenarios):
+    (tmp_path / "sel.py").write_text(f"MUTATIONS = {{'a.py': [('x', 'o', 'n')]}}\nONLY = {{'a.py': {{'x': {scenarios}}}}}\n")
+    with pytest.raises(AssertionError, match="non-empty tuple of scenario names"):
+        _load_only(tmp_path, {"a.py": [("x", "o", "n")]})
+
+
+def test_a_selected_run_catches_only_by_failing_a_scenario_it_selected():
+    def run(rc, out):
+        return subprocess.CompletedProcess([], rc, out, "")
+    assert _caught(run(1, "FAIL mine (0.4 s)\n    detail\n"), ("mine",))
+    assert _caught(run(1, "PASS other (0.1 s)\nFAIL mine (0.4 s)\n"), ("other", "mine"))
+    assert not _caught(run(0, "PASS mine (0.4 s)\n"), ("mine",))
+    assert not _caught(run(0, "FAIL mine (0.4 s)\n"), ("mine",))         # green is green, whatever it prints
+    assert not _caught(run(0, "PASS mine (0.4 s)\n"), ())
+    assert not _caught(run(1, "FAIL other (0.4 s)\n"), ("mine",))
+    assert not _caught(run(2, "fast-run self-test: no scenario ['mine']\n"), ("mine",))
+    assert not _caught(run(1, "Traceback (most recent call last):\n  ...\nFAIL mine\n"), ("mine",))
+    assert _caught(run(1, "Traceback (most recent call last):\n"), ())   # no selection: red is enough
+
+
+# A self-test with two scenarios, `first` and `second`, under the --only contract. GUARD is the
+# property; CATCHER is the scenario that notices it gone.
+_FAKE_SELF_TEST = '''import sys
+GUARD = "intact"
+CATCHER = "first"
+names = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else ["first", "second"]
+if set(names) - {"first", "second"}:
+    print(f"no scenario {sorted(set(names) - {'first', 'second'})}")
+    sys.exit(2)
+red = [n for n in names if GUARD != "intact" and n == CATCHER]
+for n in names:
+    print(f"{'FAIL' if n in red else 'PASS'} {n} (0.0 s)")
+sys.exit(1 if red else 0)
+'''
+
+
+@pytest.mark.parametrize("only,moved", [
+    (("first",), False),
+    (("second", "first"), False),
+    (("second",), True),
+    (("nope",), True),     # a scenario the self-test does not have: refused, exit 2, not a catch
+    ((), False),
+])
+def test_a_catch_that_moved_is_told_from_no_catch(tmp_path, only, moved):
+    (tmp_path / "fake.py").write_text(_FAKE_SELF_TEST)
+    verdict = _mutation_verdict("fake.py", "guard", 'GUARD = "intact"', 'GUARD = "gone"', only,
+                                repo=tmp_path, journal=tmp_path / "journal")
+    if moved:
+        assert verdict is not None and verdict.startswith(f"fake.py: 'guard' was not caught by {only[0]},"), verdict
+        assert "but the full self-test catches it (first). Point the entry" in verdict, verdict
+    else:
+        assert verdict is None, verdict
+    assert (tmp_path / "fake.py").read_text() == _FAKE_SELF_TEST and not list((tmp_path / "journal").rglob("*.orig"))
+
+
+def test_a_selecting_scripts_unnamed_mutation_is_told_the_line_to_add(tmp_path):
+    (tmp_path / "fake.py").write_text(_FAKE_SELF_TEST)
+    kwargs = dict(repo=tmp_path, journal=tmp_path / "journal")
+    selecting = {"fake.py": {"another guard": ("second",)}}
+    verdict = _mutation_verdict("fake.py", "guard", 'GUARD = "intact"', 'GUARD = "gone"', (), selecting, **kwargs)
+    assert verdict is not None and "Add 'guard': ('first',)." in verdict, verdict
+    assert _mutation_verdict("fake.py", "guard", 'GUARD = "intact"', 'GUARD = "gone"', (), {}, **kwargs) is None
+    # ONLY is the table unless one is given, and fake.py is not in it.
+    assert _mutation_verdict("fake.py", "guard", 'GUARD = "intact"', 'GUARD = "gone"', (), **kwargs) is None
+
+
+@pytest.mark.parametrize("only", [("first",), ()])
+def test_a_mutation_nothing_catches_is_claimed_and_not_checked(tmp_path, only):
+    (tmp_path / "fake.py").write_text(_FAKE_SELF_TEST)
+    verdict = _mutation_verdict("fake.py", "a comment", "import sys\n", "import sys  # nothing\n", only,
+                                repo=tmp_path, journal=tmp_path / "journal")
+    assert verdict is not None and "PASSES with a comment removed" in verdict, verdict
+
+
+def test_a_script_that_names_scenarios_names_one_for_every_mutation():
+    """A mutation left out would run the whole self-test, and the job would slow back down one
+    mutation at a time. Its own test fails as well, with the line to add, but only once the
+    mutation has run; this one names every missing entry without running any."""
+    missing = {script: [n for n, _, _ in MUTATIONS[script] if n not in table] for script, table in ONLY.items()}
+    missing = {script: names for script, names in missing.items() if names}
+    assert not missing, (
+        f"these mutations name no scenario in their can_fire file's ONLY: {missing}. Apply one, run the "
+        f"script's --self-test, and name a scenario it prints FAIL for.")
 
 
 def test_the_journal_is_ignored_by_git():

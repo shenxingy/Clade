@@ -5042,3 +5042,18 @@ Left out of it on purpose:
   makes every token visible progress, so a long turn never reads as a stall,
   but a worker's log grows with every token. Measure it on a long task and cap
   or rotate if it matters.
+- [ ] 🔵 **What scenario selection leaves of fast-run's mutation tests.** On
+  2026-12-01 each fast-run mutation began running only the scenario that
+  catches it (`ONLY` in `orchestrator/tests/can_fire/fast_run.py`). Measured on
+  one 32-core host, fast-run's 132 tests in `test_self_tests_can_fire.py` went
+  from 624 s to 376 s. Half of the rest comes from two costs that change left alone:
+  - Three mutations fail only when `World.run`'s hang guard fires, after 45 s
+    (up to three times that on a loaded host): 136 s. Every scenario that
+    catches them waits for it. A scenario-level check that fails as soon as the
+    property breaks would cut this; a shorter guard would not, since fixed
+    limits of 15 s already failed correct runs.
+  - `test_the_unmutated_self_test_passes` runs the same full suite once per
+    fast-run module, eight times (53 s here, more on a 4-core hosted runner),
+    because every module hands `--self-test` to `fast_run_selftest.main`. One
+    run per distinct suite would do. A broken module entry point still fails
+    that module's mutation tests, which run through it.
