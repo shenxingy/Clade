@@ -353,11 +353,18 @@ LAND_CASES: list[tuple[str, Case]] = [
 
 # ─── mainline-ci.py ──────────────────────────────────────────────────────────
 
-def _gate(tmp: Path, flag: Path | None = None) -> str:
-    """Counts runs; fails on a BROKEN file in the tree, on a stray file a previous run left, or once on a flag."""
+def _gate(tmp: Path, flag: Path | None = None, down: Path | None = None) -> str:
+    """Counts runs; fails on a BROKEN file in the tree, on a stray file a previous run left, or once on a flag.
+
+    With `down`, also fails while the number in that file, outside the tree, is above 0, and counts it
+    down: an outage that lasts that many runs, whatever commit they test.
+    """
     count = shlex.quote(str(tmp / "runs"))
     once = f"if [ -f {shlex.quote(str(flag))} ]; then rm {shlex.quote(str(flag))}; echo once; exit 1; fi; " if flag else ""
-    return (f"echo run >> {count}; test ! -e stray.txt || {{ echo stray; exit 1; }}; touch stray.txt; {once}"
+    d = shlex.quote(str(down)) if down else ""
+    outage = (f'if [ -s {d} ] && [ "$(cat {d})" -gt 0 ]; then echo $(( $(cat {d}) - 1 )) > {d}; '
+              "echo 'setup failed: download'; exit 1; fi; ") if down else ""
+    return (f"echo run >> {count}; test ! -e stray.txt || {{ echo stray; exit 1; }}; touch stray.txt; {once}{outage}"
             "if [ -f BROKEN ]; then echo '1 failed'; exit 1; fi; echo 'all passed'")
 
 
@@ -414,9 +421,51 @@ def mainline_finds_the_culprit(tmp: Path, script: Path) -> None:
     expect(red.get("classification") == "culprit" and culprit == merges[2],
            f"the culprit is merge #3 {merges[2][:12]}, got {red.get('classification')} {culprit}")
     expect(len(red.get("probes") or []) == 2, f"4 merges take log2(4) = 2 probes, took {len(red.get('probes') or [])}")
-    expect(_runs(tmp) == 5, f"base + head + rerun + 2 probes = 5 gate runs, got {_runs(tmp)}")
+    confirm = [(c.get("sha"), c.get("status")) for c in red.get("confirm") or []]
+    expect(confirm == [(merges[1], "green"), (merges[2], "red")],
+           f"the pair is gated again, the merge before the culprit first: {confirm}")
+    expect(_runs(tmp) == 7, f"base + head + rerun + 2 probes + 2 to confirm = 7 gate runs, got {_runs(tmp)}")
     expect(_history(w)[-1].get("status") == "red", "the red record is in history")
     expect(blockers.exists() and merges[2][:12] in blockers.read_text(), "the blockers line names the culprit")
+
+
+def _outage_tick(tmp: Path, script: Path, runs_down: int) -> tuple[World, list[str], dict[str, Any], Path]:
+    """A green base, four harmless merges, then a tick during an outage outside the tree that lasts runs_down runs."""
+    w = World(tmp)
+    runner = w.clone("runner")
+    down = tmp / "down"
+    gate = _gate(tmp, down=down)
+    expect(_tick(w, script, runner, gate).returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, {f"f{n}.txt": f"{n}\n"}) for n in range(1, 5)]
+    down.write_text(f"{runs_down}\n")
+    blockers = w.root / "blockers.md"
+    out = _tick(w, script, runner, gate, "--blockers", str(blockers))
+    expect(out.returncode == 1, f"red on the head and its rerun exits 1: {out.returncode} {out.stdout}{out.stderr}")
+    red = _red(w, merges[-1])
+    expect(red.get("classification") == "unbisected" and not red.get("culprit"),
+           f"no merge is blamed for an outage: {red.get('classification')} {red.get('culprit')}")
+    expect("did not reproduce" in str(red.get("reason")), f"the reason says why: {red.get('reason')}")
+    text = blockers.read_text() if blockers.exists() else ""
+    expect("unbisected" in text and "culprit" not in text, f"the blockers line names no culprit: {text or 'none'}")
+    return w, merges, red, blockers
+
+
+def mainline_a_lasting_outage_names_no_culprit(tmp: Path, script: Path) -> None:
+    # Every run fails: the probes walk down to the first merge, which the old bisect
+    # blamed. Its pair's green side, the last green commit, is red now as well.
+    w, merges, red, _ = _outage_tick(tmp, script, 99)
+    confirm = [(c.get("sha"), c.get("status")) for c in red.get("confirm") or []]
+    expect(confirm == [(w.base, "red"), (merges[0], "red")], f"the last green is red now too: {confirm}")
+
+
+def mainline_an_ended_outage_names_no_culprit(tmp: Path, script: Path) -> None:
+    # Only the head's run and its rerun fail, so every probe is green and the bisect
+    # ends on the head merge, whose red verdict is from before the outage ended.
+    _, merges, red, _ = _outage_tick(tmp, script, 2)
+    expect(all(p.get("status") == "green" for p in red.get("probes") or []) and red.get("probes"),
+           f"the outage ended before the probes: {red.get('probes')}")
+    confirm = [(c.get("sha"), c.get("status")) for c in red.get("confirm") or []]
+    expect(confirm == [(merges[2], "green"), (merges[3], "green")], f"the head merge is green now: {confirm}")
 
 
 def mainline_bounds_the_probes(tmp: Path, script: Path) -> None:
@@ -629,6 +678,8 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("records green, then skips the same tree", mainline_green_then_skip),
     ("finds the culprit among 4 merges in 2 probes", mainline_finds_the_culprit),
     ("--max-probes bounds the bisect", mainline_bounds_the_probes),
+    ("an outage the bisect outlasts names no culprit", mainline_a_lasting_outage_names_no_culprit),
+    ("an outage that ends before the probes names no culprit", mainline_an_ended_outage_names_no_culprit),
     ("a flaky red is not bisected", mainline_flaky_is_not_bisected),
     ("nothing ran is red", mainline_nothing_ran_is_red),
     ("ci-local's exit 2 is classed by its verdict", mainline_ci_local_exit_2_follows_the_verdict),
