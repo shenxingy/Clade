@@ -350,6 +350,13 @@ MEMORY_FILES+=(
 MEMORY_SEEN=$'\n'
 for MEMORY_FILE in "${MEMORY_FILES[@]}"; do
   [[ -f "$MEMORY_FILE" && ! -L "$MEMORY_FILE" ]] || continue
+  # A store entry retired by .migrated-to is a kept copy no slug loads, and its
+  # successor has every line of it, so the warning came twice (2026-12-01).
+  # Reached through a profile's link it is loaded, and the paths below report it.
+  if [[ -n "${SYNC_DIR:-}" && "$MEMORY_FILE" == "$SYNC_DIR/projects-memory/"* \
+        && -f "${MEMORY_FILE%/*}/.migrated-to" ]]; then
+    continue
+  fi
   # Store entries come first. Resolve directory symlinks portably so one store
   # file linked from several profiles is reported once, at its store path.
   MEMORY_PHYSICAL=$(cd -P "${MEMORY_FILE%/*}" 2>/dev/null && pwd -P) || continue

@@ -601,6 +601,20 @@ t_index() {
   assert_eq "$(grep -c 'MEMORY.md index cap' <<< "$OUT")" "2" "two physical over-cap files produce two lines, not five"
 
   new_store
+  RETIRED="$STORE/projects-memory/Code-old"; SUCCESSOR="$STORE/projects-memory/repo-new"
+  write_lined_file "$RETIRED/MEMORY.md" 160
+  write_lined_file "$SUCCESSOR/MEMORY.md" 160
+  printf 'repo-new\n' > "$RETIRED/.migrated-to"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "$SUCCESSOR/MEMORY.md" "the successor entry still warns"
+  assert_not_contains "$OUT" "$RETIRED/MEMORY.md" "a retired entry no slug links to is not reported a second time"
+  mkdir -p "$H/.claude/projects/stale"
+  ln -s "$RETIRED" "$H/.claude/projects/stale/memory"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "$H/.claude/projects/stale/memory/MEMORY.md" "a retired entry a slug still links to is loaded, so it warns"
+  assert_eq "$(grep -c 'MEMORY.md index cap' <<< "$OUT")" "2" "successor plus the still-linked retired copy: two lines"
+
+  new_store
   rm "$H/.claude/.sync-config"
   MEM="$H/.claude/projects/no-config/memory/MEMORY.md"
   write_lined_file "$MEM" 158
@@ -869,6 +883,10 @@ fi' 'sync_push_backoff_active || true'
     "  case \"\$MEMORY_SEEN\" in
     *\$'\\n'\"\$MEMORY_PHYSICAL\"\$'\\n'*) continue ;;
   esac" '  :'
+  mutation red "the retired-entry skip" index \
+    '-f "${MEMORY_FILE%/*}/.migrated-to" ]]' '-f /nonexistent/.migrated-to ]]'
+  mutation red "the retired-entry skip's store-path scope" index \
+    '"$MEMORY_FILE" == "$SYNC_DIR/projects-memory/"*' '1 -eq 1'
   mutation red "the symlinked-file exclusion" index \
     '[[ -f "$MEMORY_FILE" && ! -L "$MEMORY_FILE" ]] || continue' '[[ -f "$MEMORY_FILE" ]] || continue'
   mutation red "the config-load guard" index \
