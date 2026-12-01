@@ -15,7 +15,8 @@ once, or which head a gate checked.
           file instead of a forge; `pr edit` fails as gh 2.45 does on GitHub today
   land    land-pr.py's contract: refuses a red, stale or uncertified record (its
           exit codes), merges with `git merge-tree` (17 on a conflict) and squashes
-          onto the remote's main
+          onto the remote's main. `exit:N[:said]` exits N without merging;
+          `merge-then-exit:N[:said]` merges and still exits N (a 502 after the merge)
   ci      ci-local.py --json: a record for the checkout's HEAD with the scripted verdict.
           `fail:Tests/pytest+Lint/ruff` names the failing steps (plain `fail` is Tests ›
           pytest), `hold:N;<verdict>` waits like an agent's hold first, the key is
@@ -349,16 +350,20 @@ def gh(argv: list[str]) -> int:
 
 # ─── land ─────────────────────────────────────────────────────────────
 
+def scripted_exit(spec: str) -> int:
+    """`N` or `N:what the forge said`, printed as land-pr's last line; returns N."""
+    code, _, said = spec.partition(":")
+    print(f"land: {said}" if said else f"land: scripted exit {code}")
+    return int(code)
+
+
 def land(argv: list[str]) -> int:
     number, record_path, repo = argv[0], flag(argv, "--record"), flag(argv, "--repo")
     key = os.environ.get("CLADE_FAST_RUN_TASK", "")
     act = behaviour("land", key, default="merge")
     record("land-calls", {"key": key, "pr": number, "act": act, "argv": argv})
     if act.startswith("exit:"):
-        # "exit:N" or "exit:N:what the forge said", printed as land-pr's last line.
-        code, _, said = act[5:].partition(":")
-        print(f"land: {said}" if said else f"land: scripted exit {code}")
-        return int(code)
+        return scripted_exit(act[len("exit:"):])
     with Forge() as forge:
         pr = forge["prs"].get(number)
         if pr is None or pr["state"] != "OPEN":
@@ -401,6 +406,10 @@ def land(argv: list[str]) -> int:
             forge["prs"][number].update({"state": "MERGED", "mergedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
                                          "headRefOid": head, "squash": squash})
         print(f"land: merged PR #{number} as {squash[:12]}")
+        if act.startswith("merge-then-exit:"):
+            # The forge merged, but the call failed anyway: `gh pr merge` answering 502 after the
+            # forge had accepted the merge. Only a later read of the pull request shows it merged.
+            return scripted_exit(act[len("merge-then-exit:"):])
         return 0
 
 
