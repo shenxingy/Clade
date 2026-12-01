@@ -1424,7 +1424,9 @@ echo "  Scripts:  $(ls "$CLAUDE_DIR/scripts/"*.sh 2>/dev/null | wc -l) scripts"
 echo "  Commands: $(ls "$CLAUDE_DIR/commands/"*.md 2>/dev/null | wc -l) commands"
 if [[ -d "$HOME/.kimi-code" ]]; then
   # Count wirings, not adapter files: one decision-to-kimi.sh carries all twelve.
-  _kimi_wired="$(grep -c "^command = \".*$CLAUDE_DIR/hooks/" "$HOME/.kimi-code/config.toml" 2>/dev/null)"
+  # `|| true`: grep -c exits 2 on a missing config.toml (Kimi never run here)
+  # and 1 on no match, and under `set -e` either ended the installer here.
+  _kimi_wired="$(grep -c "^command = \".*$CLAUDE_DIR/hooks/" "$HOME/.kimi-code/config.toml" 2>/dev/null || true)"
   echo "  Kimi:     $(ls "$HOME/.kimi-code/agents/"*.md 2>/dev/null | wc -l) bridge agents, ${_kimi_wired:-0} Clade hooks wired in config.toml (skill view: $HOME/.kimi-code/clade-skills)"
   unset _kimi_wired
 fi

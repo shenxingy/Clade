@@ -389,3 +389,26 @@ bash "$SRC/install.sh" </dev/null >/dev/null 2>&1 || true
   || fail "a deleted bridge agent is restored on the next install"
 
 unset KIMI_CFG first_bracket_line perm_line skills_line before_lines after_lines perm_count skills_count hooks_count
+
+# ─── The summary counts wirings without ending the install ────────────
+# install.sh's closing summary counts the Clade hooks wired in Kimi's
+# config.toml with `grep -c`, which exits 2 when the file is missing. Under
+# `set -e` that ended the installer on the summary line, after everything was
+# installed, with status 2. Found on 2026-11-30 on a host whose ~/.kimi-code
+# had no config.toml: Kimi had never run there. (`grep -c` also exits 1 on no
+# match, but install.sh wires every Clade hook whenever config.toml exists.)
+# This case installs into a HOME of its own, so the state above is untouched.
+section "Kimi bridge: the summary line survives ~/.kimi-code without config.toml"
+
+nocfg_home="$SANDBOX/home-kimi-noconfig"
+nocfg_log="$SANDBOX/install-kimi-noconfig.log"
+mkdir -p "$nocfg_home/.kimi-code"
+if HOME="$nocfg_home" bash "$SRC/install.sh" </dev/null >"$nocfg_log" 2>&1; then nocfg_rc=0; else nocfg_rc=$?; fi
+if [[ $nocfg_rc -eq 0 ]] && grep -q "0 Clade hooks wired in config.toml" "$nocfg_log" \
+  && grep -q "^Next steps:" "$nocfg_log"; then
+  pass "install.sh exits 0 and its summary reports 0 Clade hooks wired"
+else
+  fail "install.sh exits 0 and its summary reports 0 Clade hooks wired" \
+       "exit $nocfg_rc; see $nocfg_log"
+fi
+unset nocfg_home nocfg_log nocfg_rc
