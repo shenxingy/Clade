@@ -161,11 +161,11 @@ def green_base_sends_back_and_is_gated_once(root: Path) -> None:
 
 
 @scenario
-def steps_that_differ_from_the_base_go_back(root: Path) -> None:
-    # Held only when the head fails exactly what the base fails; otherwise the brief says which
-    # failing steps the base shares (not this change) and which it passes (this change).
+def a_step_the_base_passes_goes_back(root: Path) -> None:
+    # A head that fails a step its base passes goes back, and the brief says which failing steps
+    # the base shares (not this change) and which it passes (this change). b shares none.
     w = World(root, "diffbase")
-    w.script({"ci": {"a": ["fail:Tests/pytest+Docs/links+Lint/ruff", "pass"], "b": ["fail:Tests/pytest", "pass"],
+    w.script({"ci": {"a": ["fail:Tests/pytest+Docs/links+Lint/ruff", "pass"], "b": ["fail:Lint/ruff", "pass"],
                      "base": ["fail:Tests/pytest+Docs/links"]}})
     run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"}]))
     e = w.run(run_dir)
@@ -176,7 +176,31 @@ def steps_that_differ_from_the_base_go_back(root: Path) -> None:
     a, b = w.prompts("a")[1], w.prompts("b")[1]
     check(f"{shared}ci.yml › Docs › links" in a and f"{shared}ci.yml › Tests › pytest" in a
           and f"{mine}ci.yml › Lint › ruff" in a, f"a's brief does not split its steps by the base:\n{a[-900:]}")
-    check(f"{shared}ci.yml › Tests › pytest" in b and mine not in b, f"b's brief:\n{b[-600:]}")
+    check(f"{mine}ci.yml › Lint › ruff" in b and shared not in b, f"b's brief:\n{b[-600:]}")
+
+
+@scenario
+def a_head_failing_part_of_its_base_red_is_held(root: Path) -> None:
+    # The base fails two steps and the head one of them: every step the head fails fails on the
+    # base too, so no worker could fix it. Held like an exact match, not sent back, and the red
+    # base is reported with both of its steps, not only the one the held task fails.
+    w = World(root, "subsetbase")
+    w.commit_push(IGNORED_BLOCKERS, "chore: ignore the blockers file")
+    base = w.git("rev-parse", "HEAD")
+    w.script({"ci": {"a": ["fail:Tests/pytest"], "base": ["fail:Tests/pytest+Docs/links"]}})
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}]))
+    e = w.run(run_dir)
+    reason = e.state["tasks"]["a"]["reason"] or ""
+    check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}; reason {reason!r}")
+    check(len(w.prompts("a")) == 1, "a task failing only steps its base fails was sent back to a worker")
+    check(status_rows(run_dir)["a"]["held_on"] == base, f"held on {status_rows(run_dir)['a']['held_on']}")
+    check(f"ci.yml › Tests › pytest fail on origin/main at {base[:12]} too" in reason, f"a is held with {reason!r}")
+    reports = happened(run_dir, "red-base")
+    check(len(reports) == 1 and reports[0].get("failed") == ["ci.yml › Docs › links", "ci.yml › Tests › pytest"],
+          f"the red base was reported as {[r.get('failed') for r in reports]}")
+    entries = repo_entries(w)
+    check(len(entries) == 1 and "ci.yml › Docs › links" in entries[0],
+          f"the repository's blockers.md does not name every step the base fails: {entries}")
 
 
 @scenario

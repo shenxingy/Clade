@@ -140,16 +140,19 @@ task that failed on that commit waits for the one result in `base_wait`.
   process group, its env bootstrap failed, or its record is unreadable): the
   task goes back to a worker as before, with a line saying why the base could
   not be checked.
-- **The base fails a different set of steps:** the task goes back, and the
+- **The task fails a step the base passes:** the task goes back, and the
   brief says which of its steps fail on the base too and which pass there, so
   are its own.
-- **The base fails exactly the same steps:** the task is held: blocked, not
-  sent back, so no attempt goes on a failure it cannot fix, and the next brief
-  tells the worker to merge the base and report `BLOCKED` if it still fails
-  them. A red base is reported once, however many tasks it holds: one
-  `red-base` event, one entry in the repository's `.claude/blockers.md`, and
-  the run's `blockers.md` lists every task it holds under that base, each with
-  its `unblock` command.
+- **Every step the task fails fails on the base too**, whether the base fails
+  just those or more (the task's change may fix the others): the task is held:
+  blocked, not sent back, so no attempt goes on a failure it cannot fix, and
+  the next brief tells the worker to merge the base and report `BLOCKED` if it
+  still fails them. Once a merge fixes the base, the task's next gate shows
+  any failure of its own. A red base is reported once, however many tasks it
+  holds: one `red-base` event and one entry in the repository's
+  `.claude/blockers.md`, each naming every step the base fails, and the run's
+  `blockers.md` lists every task it holds under that base, each with its
+  `unblock` command.
 
 A merge in the run moves the base: the dispatcher fetches its tip and gates it
 once, for every task it holds. A tip that no longer fails a held task's steps
