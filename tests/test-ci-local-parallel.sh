@@ -15,6 +15,8 @@
 #     under --clean-home each job has its own HOME and every job its own venv;
 #   - a job whose setup-python names a minor version gets a venv made by that
 #     pythonX.Y, and one this host lacks is named in the record (other_python);
+#   - a copy of a partial clone carries its promisor settings, in both forms,
+#     and fetches into its own store an object the checkout never fetched;
 #   - each job's lines print together, the record names the choice and the
 #     wall clock, and the copies are removed, on SIGTERM too, after which no
 #     step starts;
@@ -300,6 +302,49 @@ if d.get('verdict') != 'pass':
 ")"
 assert_eq "$CHECK" "ok" "other_python names the job that ran on another Python, and the verdict stays pass"
 
+# ─── A partial clone ─────────────────────────────────────────────────
+section "a copy of a partial clone fetches what it lacks, as the checkout does"
+# A blobless clone holds the blobs of the commit it checked out and fetches any
+# other from its promisor remote when something reads it. A copy shares only
+# the objects the checkout holds: without the checkout's promisor settings it
+# called the rest missing, and a job that read history failed in a copy and
+# passed in the checkout. The filter is checked first: the first fetch of a
+# missing object writes blob:none into the copy's config itself.
+PC_UP="$SANDBOX/pc-up.git"; PC_SEED="$SANDBOX/pc-seed"; PC="$SANDBOX/partial"
+git init -q --bare "$PC_UP" && git -C "$PC_UP" config uploadpack.allowFilter true
+mkdir -p "$PC_SEED/.github/workflows"
+printf '%s\n' 'name: CI' 'on: [push]' 'jobs:' \
+  '  history:' '    name: History' '    runs-on: ubuntu-latest' '    steps:' \
+  '      - name: See the filter' '        run: test "$(git config remote.origin.partialclonefilter)" = "$PC_FILTER"' \
+  '      - name: Read the file as the commit before held it' '        run: test "$(git cat-file -p HEAD~1:f.txt)" = old' \
+  '  other:' '    name: Other' '    runs-on: ubuntu-latest' '    steps:' '      - name: Pass' '        run: "true"' \
+  > "$PC_SEED/.github/workflows/ci.yml"
+printf 'old\n' > "$PC_SEED/f.txt"
+git -C "$PC_SEED" init -q && git -C "$PC_SEED" checkout -q -b main && git -C "$PC_SEED" add -A \
+  && gitc -C "$PC_SEED" commit -q -m old && printf 'new\n' > "$PC_SEED/f.txt" \
+  && gitc -C "$PC_SEED" commit -q -am new && git -C "$PC_SEED" push -q "$PC_UP" main \
+  && git -C "$PC_UP" symbolic-ref HEAD refs/heads/main && git clone -q --filter=blob:none "file://$PC_UP" "$PC" 2>/dev/null
+# Counts without fetching: --missing=print never asks the remote.
+pc_missing() { git -C "$PC" rev-list --objects --missing=print HEAD 2>/dev/null | grep -c '^?'; }
+assert_eq "$(pc_missing)" "1" "the fixture: the clone lacks the older blob (a full clone would test nothing)"
+pc_run() {  # FILTER MESSAGE — FILTER is what the copy's remote.origin.partialclonefilter must be
+  local json; json="$(PC_FILTER="$1" python3 "$RUNNER" --repo "$PC" --jobs 2 --clean-home --no-rerun --json 2>/dev/null)"
+  assert_eq "$(check_json "$json" "
+if d.get('verdict') != 'pass':
+    problems.append('verdict=%r %r' % (d.get('verdict'), [(f.get('step'), (f.get('output_tail') or '')[-100:]) for f in d.get('failed') or []]))
+if d.get('workspace') != 'clone': problems.append('workspace=%r' % d.get('workspace'))
+")" "ok" "$2"
+  assert_eq "$(pc_missing)" "1" "the copy fetched into its own store: the checkout still lacks the blob"
+}
+pc_run blob:none "a copy keeps the clone's filter and reads a file its checkout lacks"
+# Git before 2.24 named the promisor in extensions.partialclone. A filter key alone
+# also makes its remote a promisor, so the older form has neither remote.* key.
+git -C "$PC" config --unset remote.origin.promisor && git -C "$PC" config --unset remote.origin.partialclonefilter \
+  && git -C "$PC" config extensions.partialclone origin
+assert_eq "$(pc_missing)" "1" "the fixture: the older form still lacks the blob"
+pc_run "" "the same, where the clone names its promisor the older way, in extensions.partialclone"
+assert_eq "$(leftovers)" "0" "no copy of the partial clone was left behind"
+
 # ─── In place, one at a time ─────────────────────────────────────────
 section "a checkout a copy cannot hold, or one job to run, runs in place"
 # A two-job workflow that passes anywhere.
@@ -467,6 +512,12 @@ mutation red "SIGTERM handled" \
 mutation red "the wall clock in the record" \
   '"seconds": round(wall, 1),' '"seconds": round(sum(r.seconds for r in ran), 1),'
 mutation red "jobs_at_once in the record" '"jobs_at_once": spaces.at_once,' '"jobs_at_once": 2,'
+mutation red "a partial clone's promisor settings carried into a copy" \
+  '        _git(["config", key, value], dest)' '        pass'
+mutation red "the promisor named the older way carried too" \
+  'r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"' 'r"^(remote\..*\.(promisor|partialclonefilter))$"'
+mutation red "the partial clone's filter carried too" \
+  '(promisor|partialclonefilter))$"' '(promisor))$"'
 mutation red "submodules run in place" 'if (repo / ".gitmodules").exists():' 'if False:'
 mutation red "Git LFS runs in place" \
   'if attrs.is_file() and "filter=lfs"' 'if False and attrs.is_file() and "filter=lfs"'
