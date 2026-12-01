@@ -324,7 +324,15 @@ def create_pr(argv0: list[str], cwd: Path, base: str, branch: str, title: str, b
 
 
 def edit_pr_body(argv0: list[str], cwd: Path, number: int, body: Path, env: dict[str, str] | None = None) -> None:
-    gh(argv0, ["pr", "edit", str(number), "--body-file", str(body)], cwd, env)
+    """Replace the body of pull request `number` with the text of `body`.
+
+    Through the REST API, not `gh pr edit`: gh 2.45 (an Ubuntu package) asks GraphQL for the pull request's
+    projectCards on every `pr edit`, GitHub refuses that field since it retired Projects (classic), and the edit
+    fails, so an existing pull request's body could never change and its task waited on this step forever.
+    `gh api` fills {owner}/{repo} from cwd's repository, as `gh pr edit` did, and `-F body=@file` sends the
+    file's text unchanged."""
+    gh(argv0, ["api", "--method", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-F", f"body=@{body}",
+               "--silent"], cwd, env)
 
 
 def pr_state(argv0: list[str], cwd: Path, number: int, env: dict[str, str] | None = None) -> dict[str, Any]:

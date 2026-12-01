@@ -89,16 +89,17 @@ def help_text(argv: list[str]) -> str:
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="gh is not installed here")
-@pytest.mark.parametrize("sub,flags", [
-    ("create", ["--base", "--head", "--title", "--body-file"]),
-    ("list", ["--head", "--state", "--limit", "--json"]),
-    ("view", ["--json"]),
-    ("edit", ["--body-file"]),
+@pytest.mark.parametrize("cmd,flags", [
+    (["pr", "create"], ["--base", "--head", "--title", "--body-file"]),
+    (["pr", "list"], ["--head", "--state", "--limit", "--json"]),
+    (["pr", "view"], ["--json"]),
+    # The body edit goes through the REST API (fast_run_git.edit_pr_body), not `gh pr edit`.
+    (["api"], ["--method", "--field", "--silent"]),
 ])
-def test_gh_takes_the_flags_the_dispatcher_passes(sub, flags):
-    text = help_text(["gh", "pr", sub, "--help"])
+def test_gh_takes_the_flags_the_dispatcher_passes(cmd, flags):
+    text = help_text(["gh", *cmd, "--help"])
     missing = [f for f in flags if f not in text]
-    assert not missing, f"gh pr {sub} no longer takes {missing}"
+    assert not missing, f"gh {' '.join(cmd)} no longer takes {missing}"
 
 
 def adapter_flags(runtime: str, tmp_path: Path) -> list[str]:
