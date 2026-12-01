@@ -843,7 +843,11 @@ echo "  Written .kit-source-dir + .kit-checksum for stale-script detection"
         [[ -f "$_f" ]] && printf '%s\n' "${_f##*/}"
       done
     )
-    comm -23 \
+    # comm must collate like the sorts that fed it. Under en_US.UTF-8, `_`
+    # sorts before `-`, so one orphan between `loop-runner.sh` and
+    # `loop_args.sh` desynced the merge and named every installed loop_* file
+    # unowned (9 of 23 on a Mac, 2026-12-01). stop-check.sh pins the same.
+    LC_ALL=C comm -23 \
       <(printf '%s\n' "$installed" | grep -v '^$' | LC_ALL=C sort) \
       <(printf '%s\n' "$expected" | grep -v '^$' | LC_ALL=C sort -u)
   }
