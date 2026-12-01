@@ -395,8 +395,9 @@ unset KIMI_CFG first_bracket_line perm_line skills_line before_lines after_lines
 # config.toml with `grep -c`, which exits 2 when the file is missing. Under
 # `set -e` that ended the installer on the summary line, after everything was
 # installed, with status 2. Found on 2026-11-30 on a host whose ~/.kimi-code
-# had no config.toml: Kimi had never run there. (`grep -c` also exits 1 on no
-# match, but install.sh wires every Clade hook whenever config.toml exists.)
+# had no config.toml. `grep -c` also exits 1 when it counts no line, as it
+# would if every Clade hook were written `command="…"` without spaces:
+# install.sh takes those as present and appends no copy. `|| true` covers both.
 # This case installs into a HOME of its own, so the state above is untouched.
 section "Kimi bridge: the summary line survives ~/.kimi-code without config.toml"
 
