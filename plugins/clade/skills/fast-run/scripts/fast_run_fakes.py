@@ -143,6 +143,16 @@ def agent(argv: list[str]) -> int:
     if name == "slow":
         time.sleep(float(arg))
         name = "ok"
+    if name == "hold":
+        # Wait (up to `arg` s) until the scenario releases this task's worker by creating
+        # fake/release-<key>, then do the work. A worker that must still be running at some
+        # point of the scenario holds until then, however slowly a loaded host gets there.
+        release = state_dir() / f"release-{key}"
+        deadline = time.time() + float(arg or 30)
+        while time.time() < deadline and not release.exists():
+            time.sleep(0.02)
+        info["released"] = release.exists()
+        name = "ok"
     if name == "rendezvous":
         # Wait (up to 10 s) until `arg` fake agents are alive at once, then do the work. A
         # dispatcher that runs workers one at a time makes each wait out the 10 s alone.
