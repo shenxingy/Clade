@@ -10,7 +10,7 @@ outside the chat then runs the graph to merged pull requests without a human:
   status [--run ID]        what every task is doing, and what needs you
   list                     the runs in this repository
   unblock --run ID --task KEY [--note TEXT]
-                           send a blocked or failed task back to work (starts the daemon if needed)
+                           send a blocked, failed or held task back to work (starts the daemon if needed)
   stop --run ID            stop the daemon and every job it started; the work stays in the worktrees
   resume --run ID          start the daemon again for a stopped or crashed run
   run --run-dir DIR        the daemon itself (start and resume launch it)
@@ -540,7 +540,10 @@ def queue_unblock(run_dir: Path, key: str, *, note: str | None = None, reset_att
     task = state["tasks"].get(key)
     if task is None:
         raise Refused(f"run {run_dir.name} has no task {key}")
-    if task["phase"] not in ("blocked", "failed"):
+    # A held task that a merge sent to be re-checked on the new base is still held: the daemon
+    # releases it too (Engine.consume_commands).
+    rechecking = task["phase"] == "base_wait" and task.get("held_on")
+    if task["phase"] not in ("blocked", "failed") and not rechecking:
         raise Refused(f"task {key} is {task['phase']}, not blocked or failed")
     command = {"op": "unblock", "task": key, "note": note, "reset_attempts": reset_attempts,
                "clear_runtimes": clear_runtimes, "own": owns_to_add(run_dir, key, own or [])}
@@ -597,7 +600,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--run", required=True)
     r.add_argument("--foreground", action="store_true")
     r.add_argument("--no-systemd", action="store_true")
-    u = common(sub.add_parser("unblock", help="send a blocked or failed task back to work"))
+    u = common(sub.add_parser("unblock", help="send a blocked, failed or held task back to work"))
     u.add_argument("--run", required=True)
     u.add_argument("--task", required=True)
     u.add_argument("--note", help="what changed; the next attempt's brief quotes it")

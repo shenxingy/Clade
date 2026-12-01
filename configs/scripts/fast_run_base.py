@@ -12,18 +12,22 @@ attempt and report BLOCKED, and every task in flight does the same. With the
            <worktree_root>/<run_id>/.bases/<sha12>, prepared like a task's worktree and
            holding one of the gate_slots. Its job rides on one waiting task; the result
            is kept in state["bases"][B]. A shed, a stop or a restart keeps nothing (it
-           runs again); a timeout, an unreadable record or a failed env bootstrap is
-           "unknown", never red.
+           runs again); a timeout, an unreadable record, a failed env bootstrap and a gate
+           killed from outside (no exit status, or an exit above 128) are "unknown",
+           never red.
   resolve  B unknown or green: back to a worker exactly as before (unknown says so).
            B fails exactly the head's steps: held (blocked) with a brief to merge the
            base, and the red base is reported once per run. Otherwise back to a worker,
            told which of its failing steps fail on B too.
   release  a merge in this run gates the new base tip once; each held task none of
-           whose steps fails there goes back to merge it, the others stay held with no
-           new report. A task that would be held on a commit older than the newest
-           merged tip (held after a merge, or re-checked on a tip another merge has
-           since passed) is checked against that tip at once. An unblock releases one
-           by hand, also while it waits on a re-check.
+           whose steps fails there goes back to merge it, the others stay held on that
+           tip with no new report. A task that would be held on a commit older than the
+           newest merged tip (held after a merge, or re-checked on a tip another merge
+           has since passed) is checked against that tip at once. A fetch of the tip that
+           fails is tried again, backing off, BASE_REFETCH_TRIES times, and the run does
+           not end meanwhile. An unblock releases one by hand, also while it waits on a
+           re-check: a base gate it carries goes on for another task waiting on that tip,
+           or is stopped.
 
 Stdlib only.
 """
@@ -36,10 +40,12 @@ from pathlib import Path
 from typing import Any
 
 import fast_run_git as gitops
+import fast_run_procs as procs
 
 UNCHARGED: tuple[str, ...] = ("shed", "stop", "restart")     # kill reasons that spend no attempt (the engine's too)
 BASE_KINDS: tuple[str, ...] = ("base_prepare", "base_gate")  # the jobs that gate a base commit; each holds a gate slot
 GATE_COMMAND = "the gate command"                            # the one failing step a configured gate command names
+BASE_REFETCH_TRIES = 8   # a fetch that failed after a merge is tried again this often, backing off: ~20 min by default
 
 
 def step_name(item: dict[str, Any]) -> str:
@@ -52,6 +58,10 @@ class BaseCheck:
 
     def base_where(self: Any, sha: str | None) -> str:
         return f"{self.remote}/{self.base}" + (f" at {sha[:12]}" if sha else "")
+
+    def base_tip(self: Any) -> str:
+        """Fetch <remote>/<base>; its tip, or a GitError. One seam, so a test can fail one fetch."""
+        return gitops.fetch_base(self.repo, self.remote, self.base, self.env)
 
     def gate_jobs(self: Any) -> int:
         """Gates holding a gate slot: tasks gating, and base gates with their env bootstrap."""
@@ -70,7 +80,7 @@ class BaseCheck:
                  "feedback": feedback, "recheck": False}
         t["base_check"] = check
         try:
-            tip = gitops.fetch_base(self.repo, self.remote, self.base, self.env)
+            tip = self.base_tip()
             check["sha"] = gitops.merge_base(self.repo, t["head"], tip)
         except gitops.GitError as exc:
             self.base_resolve(t, {"verdict": "unknown", "failed": [],
@@ -101,7 +111,8 @@ class BaseCheck:
             if t["phase"] == "base_wait" and t.get("base_check"):
                 waiting.setdefault(t["base_check"]["sha"], []).append(t)
         for sha, group in waiting.items():
-            carrier = next((t for t in group if not t.get("job")), None)
+            # A task whose unblock waits for its base gate to stop carries no new one meanwhile.
+            carrier = next((t for t in group if not t.get("job") and not t.get("unblocking")), None)
             if sha in running or carrier is None:
                 continue
             why = ("a free gate slot" if self.gate_jobs() >= int(self.settings["gate_slots"])
@@ -161,6 +172,13 @@ class BaseCheck:
             result = {"verdict": "unknown", "failed": [],
                       "summary": f"the gate did not finish within {self.settings['gate_timeout_minutes']} "
                                  f"minutes (log: {job['log']})"}
+        elif state != "exited" or (rc or 0) > 128:
+            # Killed from outside the dispatcher (its own stops are above): the OOM killer, systemd-
+            # oomd, a person. With no exit status, or the shell's 128 + signal, a configured gate
+            # command would read as failing "the gate command" on the base, and hold every task.
+            how = f"by signal {(rc or 0) - 128} (exit {rc})" if state == "exited" else "with no exit status"
+            result = {"verdict": "unknown", "failed": [],
+                      "summary": f"the gate was killed {how} before it finished (log: {job['log']})"}
         else:
             read = self.read_gate(job, state, rc)
             verdict, failed = read["verdict"], read.get("failed") or []
@@ -243,6 +261,7 @@ class BaseCheck:
                          f"yours. If {r}/{b} still fails them, commit nothing and report BLOCKED.")
         if not self.base_newer_tip(t, now):
             self.base_block(t)
+            self.report_red_base(sha, check["failed"])
 
     def base_newer_tip(self: Any, t: dict[str, Any], now: float) -> bool:
         """A merge in this run moved the base past the commit t was checked on: check the tip."""
@@ -260,12 +279,11 @@ class BaseCheck:
         except gitops.GitError:
             return False
 
-    def base_block(self: Any, t: dict[str, Any]) -> None:
-        steps = t["base_check"]["failed"]
+    def base_block(self: Any, t: dict[str, Any], steps: list[str] | None = None) -> None:
+        steps = steps or t["base_check"]["failed"]
         self.block(t, f"held: {'; '.join(steps)} fail on {self.base_where(t['held_on'])} too, so no attempt "
                       "of this task can pass the gate. A merge in this run that makes them pass there "
                       "releases it, or unblock it", resume="queued", report=False)
-        self.report_red_base(t["held_on"], steps)
 
     def report_red_base(self: Any, sha: str, steps: list[str]) -> None:
         """Once per red base and run: one event and one entry in the repository's blockers.md."""
@@ -287,10 +305,11 @@ class BaseCheck:
         if not self.settings.get("check_base"):
             return
         try:
-            tip = gitops.fetch_base(self.repo, self.remote, self.base, self.env)
+            tip = self.base_tip()
         except gitops.GitError as exc:
-            self.event(None, "base-unknown", detail=f"cannot fetch {self.base_where(None)} after a merge: {exc}")
+            self.base_refetch_later(exc, now)
             return
+        self.state["base_refetch"] = None
         self.state["base_tip"] = tip
         moved = [t for t in self.state["tasks"].values()
                  if t["phase"] == "blocked" and t.get("held_on") and t.get("base_check")]
@@ -301,12 +320,64 @@ class BaseCheck:
         if moved:
             self.write_blockers()   # they wait on the new tip now; held again, block() lists them again
 
+    def base_refetch_later(self: Any, exc: Exception, now: float) -> None:
+        """No held task can be released without the new tip: fetch it again, backing off, at most
+        BASE_REFETCH_TRIES times. The run does not finish while a fetch is due (Engine.finished)."""
+        tries = (self.state.get("base_refetch") or {}).get("tries", 0) + 1
+        held = any(t["phase"] == "blocked" and t.get("held_on") for t in self.state["tasks"].values())
+        what = f"cannot fetch {self.base_where(None)} after a merge: {exc}"
+        if not held or tries > BASE_REFETCH_TRIES:
+            self.state["base_refetch"] = None
+            self.event(None, "base-unknown", detail=what + (f"; gave up after {BASE_REFETCH_TRIES} more tries, so "
+                                                            "the held tasks wait for the next merge or an unblock"
+                                                            if held else ""))
+            return
+        delay = self.backoff_after(tries)
+        self.state["base_refetch"] = {"tries": tries, "at": now + delay}
+        self.event(None, "base-unknown", detail=f"{what}; fetching again in {delay:g} s "
+                                                f"({tries} of {BASE_REFETCH_TRIES})")
+
+    def base_refetch_due(self: Any, now: float) -> None:
+        """Each tick: fetch the base again once a failed fetch's wait is over."""
+        due = self.state.get("base_refetch")
+        if due and now >= due["at"]:
+            self.base_moved(now)
+
+    def hand_on_base_job(self: Any, t: dict[str, Any]) -> None:
+        """An unblock releases t, held and re-checking, while it carries the gate of the base it
+        waits on. Another task waiting on that base takes the job over; with none, the gate is
+        stopped (nothing is kept, as after a shed) and the unblock waits only for the stop."""
+        job = t["job"]
+        t["unblocking"] = True   # start_base_gates gives t no new base gate before the unblock applies
+        if job.get("term_at") is not None:
+            return   # stopping already (a stop, a shed, a timeout): the unblock applies once it has
+        heir = next((o for o in self.state["tasks"].values()
+                     if o is not t and o["phase"] == "base_wait" and not o.get("job") and not o.get("unblocking")
+                     and (o.get("base_check") or {}).get("sha") == job["sha"]), None)
+        if heir is not None:
+            heir["job"], t["job"] = job, None
+            self.event(heir["key"], "base-gate-handed-on",
+                       detail=f"{t['key']} was unblocked; the gate of {self.base_where(job['sha'])} goes on "
+                              f"for {heir['key']}")
+            return
+        procs.request_stop(job, "stop: the task waiting on it was unblocked")
+
     def base_rechecked(self: Any, t: dict[str, Any], base: dict[str, Any], now: float) -> None:
         check = t["base_check"]
         still = set(check["failed"]) & set(base.get("failed") or [])
         if base["verdict"] == "unknown" or still:
-            if not self.base_newer_tip(t, now):   # another merge landed while this tip was gated
-                self.base_block(t)   # held again; its red base was reported already
+            if self.base_newer_tip(t, now):   # another merge landed while this tip was gated
+                return
+            if still:
+                # Held on the newest base it fails on, which the reason and blockers.md name. A base
+                # whose predecessor was reported shares that report: one per red base, not one per
+                # merge it outlives.
+                if (self.state["bases"].get(t["held_on"]) or {}).get("reported"):
+                    self.state["bases"][check["sha"]]["reported"] = True
+                t["held_on"] = check["sha"]
+            # A hold that went straight to a re-check has not been reported yet.
+            self.report_red_base(t["held_on"], sorted(still) or check["failed"])
+            self.base_block(t, sorted(still))
             return
         r, b = self.remote, self.base
         t["feedback"] = (f"{check['feedback']}\n\n{r}/{b} at {check['sha'][:12]} no longer fails "

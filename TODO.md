@@ -82,6 +82,10 @@ Phases 1–14 complete.
 - Opt in to the reframe pilot (judge up to 8 of your own asks), or decline it:
   [§ 2026-11-09 Rieseberg ambition](#2026-11-09-rieseberg-ambition-follow-ups),
   "Pilot the reframe procedure by hand".
+- Should fast-run also hold a task whose failing steps are a strict subset of
+  its base's red steps, not only an exact match?
+  [§ 2026-11-28 fast-run (快跑) follow-ups](#2026-11-28-fast-run-快跑-follow-ups),
+  "A task that fails some of its base's red steps".
 
 **Needs the owner at a machine, a login, or an outward step**
 
@@ -4939,6 +4943,25 @@ Left out of it on purpose:
   fails, fast-run gates the task's base commit itself (#342), which costs one
   full gate per red base. Where `mainline-ci.py` already holds a record of
   that exact tree, read its verdict and failed steps instead.
+- [ ] 🟡 **A task that fails some of its base's red steps, and nothing else, is
+  sent back.** Found by a review of #342 on 2026-12-01; not seen in a run.
+  - fast-run holds a task only when its failing steps equal the base's
+    (`mine == theirs` in `base_resolve`, `configs/scripts/fast_run_base.py`).
+    A task that fails a strict subset, because its change fixed the rest, goes
+    back to a worker whose brief says every step it fails also fails on the
+    base.
+  - That worker can fix none of them, so it commits nothing and blocks with its
+    report: one attempt and one report per task, the cost `check_base` exists
+    to remove.
+  - The CHANGELOG entry for #342 opens with "fail only what the base fails",
+    the subset reading. Its body, the reference and the code say "exactly the
+    same steps", as the owner agreed on 2026-11-30 (the item above).
+  - **Owner:** hold on a subset too (`mine <= theirs`), or keep the exact
+    match. Recommended: hold on a subset. A hold costs at most a delay: a merge
+    that fixes the base, or an `unblock`, sends the task back, and its next
+    gate shows any failure of its own. The exact match already holds a task
+    whose own failure shares a step name with the base's, so a subset adds no
+    new way to hide one.
 - [x] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
   2026-11-30, one repository's land command refused merges until a release
   slot was free. Four tasks there blocked after a green gate, and wait for

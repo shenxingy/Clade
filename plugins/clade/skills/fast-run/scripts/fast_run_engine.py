@@ -298,6 +298,7 @@ class Engine(basecheck.BaseCheck):
         self.release_ready()
         self.dispatch(now)
         self.start_verifies(now)
+        self.base_refetch_due(now)
         self.start_base_gates(now)
         self.start_gates(now)
         self.start_lands(now)
@@ -308,7 +309,10 @@ class Engine(basecheck.BaseCheck):
         self.write_status()
 
     def finished(self) -> bool:
-        return not any(t["phase"] in ACTIVE or t.get("job") for t in self.state["tasks"].values())
+        # A fetch of the base that failed after a merge is tried again (BaseCheck.base_refetch_later):
+        # until then the tasks it may release are held, and holding them alone would end the run.
+        return not (self.state.get("base_refetch")
+                    or any(t["phase"] in ACTIVE or t.get("job") for t in self.state["tasks"].values()))
 
     def adopt(self) -> None:
         """After a restart: keep polling live jobs; jobs that ended while we were down are read normally."""
@@ -361,9 +365,13 @@ class Engine(basecheck.BaseCheck):
             t = self.state["tasks"].get(command.get("task"))
             if command.get("op") != "unblock" or t is None:
                 continue
+            job = t.get("job")
+            if job and job["kind"] in basecheck.BASE_KINDS and t["phase"] == "base_wait" and t.get("held_on"):
+                self.hand_on_base_job(t)   # to another task waiting on that base, or stopped
             if t.get("job"):
                 path.write_text(json.dumps(command))   # its job is still stopping: apply next tick
                 continue
+            t.pop("unblocking", None)   # consumed, applied or not: t may carry a base gate again
             own = [p for p in command.get("own") or [] if p not in (t.get("owns_added") or [])]
             if own and t["phase"] != "merged":
                 # Checked by the CLI against every task that may run at the same time. Applied even
@@ -776,6 +784,10 @@ class Engine(basecheck.BaseCheck):
             self.block(t, f"git failed while checking the worktree: {exc}", resume="verifying")
             return None
 
+    def backoff_after(self, n: int) -> float:
+        """The run's nth doubling wait: backoff_seconds, twice that and so on, up to backoff_cap_seconds."""
+        return backoff(float(self.settings["backoff_seconds"]), n, float(self.settings["backoff_cap_seconds"]))
+
     def retry(self, t: dict[str, Any], feedback: str, *, abnormal: bool, now: float,
               failed: str | None = None) -> None:
         """Send the task back to a worker. `failed` names the check (verify, gate, merge) that failed
@@ -793,8 +805,7 @@ class Engine(basecheck.BaseCheck):
             self.write_blockers()
             return
         if abnormal:
-            delay = backoff(float(self.settings["backoff_seconds"]), t["abnormal_streak"],
-                            float(self.settings["backoff_cap_seconds"]))
+            delay = self.backoff_after(t["abnormal_streak"])
         else:
             delay = min(1.0, float(self.settings["backoff_seconds"]))
         self.setphase(t, "queued", not_before=now + delay)
@@ -1156,8 +1167,7 @@ class Engine(basecheck.BaseCheck):
         t["land_refused_since"] = t.get("land_refused_since") or now
         t["land_refusals"] = refusals = int(t.get("land_refusals") or 0) + 1
         window = float(self.settings.get("land_refused_minutes", 60)) * 60
-        delay = backoff(float(self.settings["backoff_seconds"]), refusals,
-                        float(self.settings["backoff_cap_seconds"]))
+        delay = self.backoff_after(refusals)
         said = short(tail[-600:], 600) or "(no output)"
         elapsed = now - t["land_refused_since"]
         retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits

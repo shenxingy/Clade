@@ -20,8 +20,10 @@ once, or which head a gate checked.
   ci      ci-local.py --json: a record for the checkout's HEAD with the scripted verdict.
           `fail:Tests/pytest+Lint/ruff` names the failing steps (plain `fail` is Tests ›
           pytest), `hold:N;<verdict>` waits like an agent's hold first, the key is
-          `base` when the dispatcher gates a base commit (CLADE_FAST_RUN_BASE), and
-          `ci --plain` is a configured gate command instead: one line, exit 0 or 1
+          `base` when the dispatcher gates a base commit (CLADE_FAST_RUN_BASE),
+          `kill` dies by SIGKILL as the OOM killer kills a gate (the job wrapper
+          records 137), and `ci --plain` is a configured gate command instead: one
+          line, exit 0 or 1
 
 Stdlib only; no network.
 """
@@ -31,6 +33,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -425,6 +428,9 @@ def ci(argv: list[str]) -> int:
         seconds, _, act = act[len("hold:"):].partition(";")
         hold(key, seconds)
     act, _, steps = act.partition(":")
+    if act == "kill":
+        sys.stdout.flush()
+        os.kill(os.getpid(), signal.SIGKILL)
     if "--plain" in argv:
         print(f"fake gate command: {act} on {head[:12]}")
         return 0 if act == "pass" else 1

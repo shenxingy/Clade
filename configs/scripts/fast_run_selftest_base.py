@@ -14,14 +14,18 @@ from __future__ import annotations
 
 import json
 import shlex
+import signal
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import fast_run_selftest  # noqa: E402  (its CLI is loaded in main(), after this module is imported)
 from fast_run_selftest import (FAKES, GIB, HOST, World, check, events, hang_guard,  # noqa: E402
                                phases, scenario)
+import fast_run_base as basecheck  # noqa: E402
 import fast_run_engine as engines  # noqa: E402
+import fast_run_git as gitops  # noqa: E402
 import fast_run_procs as procs  # noqa: E402
 
 IGNORED_BLOCKERS = {".gitignore": ".claude/blockers.md\n"}   # the dispatcher appends only to an ignored file
@@ -40,10 +44,12 @@ def remote_tip(w: World) -> str:
     return w.git_remote("rev-parse", "main").stdout.strip()
 
 
-def unblock(run_dir: Path, key: str, note: str) -> None:
-    (run_dir / "commands").mkdir(exist_ok=True)
-    (run_dir / "commands" / f"1-unblock-{key}.json").write_text(json.dumps(
-        {"op": "unblock", "task": key, "note": note, "reset_attempts": False, "clear_runtimes": False}))
+def unblock(run_dir: Path, key: str, note: str, engine: engines.Engine | None = None) -> None:
+    """Unblock as the owner does, through the CLI's checks. Inside a tick the state on disk is
+    the previous tick's, so the engine saves first: the CLI judges the phase the task is in."""
+    if engine is not None:
+        engine.save()
+    fast_run_selftest.CLI.queue_unblock(run_dir, key, note=note)
 
 
 def base_calls(w: World) -> list[dict[str, Any]]:
@@ -331,7 +337,7 @@ def an_unblock_reaches_a_task_waiting_on_a_recheck(root: Path) -> None:
     # a and b are held; c's merge moves both to a re-check of its tip, one carrying the base
     # gate. An unblock of the other one then is not dropped: it goes back at once with the
     # note. The carrier stays: the tip still fails its step, and so does the tip the
-    # unblocked task's own merge made, so it is held again.
+    # unblocked task's own merge made, so it is held again, on that newest tip.
     w = World(root, "recheckunblock")
     note = "the owner says go ahead"
     w.script({"agent": {"a": ["ok", f"fix-if:{note}"], "b": ["ok", f"fix-if:{note}"], "c": [hold()]},
@@ -345,7 +351,7 @@ def an_unblock_reaches_a_task_waiting_on_a_recheck(root: Path) -> None:
         waiting = [k for k in "ab" if tasks[k]["phase"] == "base_wait" and tasks[k].get("held_on")]
         if not sent and len(waiting) == 2 and any(tasks[k].get("job") for k in waiting):
             sent.append(next(k for k in waiting if not tasks[k].get("job")))
-            unblock(run_dir, sent[0], note)
+            unblock(run_dir, sent[0], note, engine)
         if sent and (tasks[sent[0]]["phase"] == "merged" or happened(run_dir, "unblock-ignored")):
             w.release("base")   # an ignored unblock ends the run at once, red, instead of at its limit
 
@@ -363,6 +369,60 @@ def an_unblock_reaches_a_task_waiting_on_a_recheck(root: Path) -> None:
     check(len(w.prompts(carrier)) == 1 and len(base_calls(w)) == 3 and len(happened(run_dir, "red-base")) == 1,
           f"{len(w.prompts(carrier))} briefs for {carrier}, {len(base_calls(w))} base gates, "
           f"{len(happened(run_dir, 'red-base'))} red-base reports")
+    tip, held = remote_tip(w), e.state["tasks"][carrier]
+    blockers = (run_dir / "blockers.md").read_text()
+    check(held["held_on"] == tip and f"fail on origin/main at {tip[:12]} too" in (held["reason"] or "")
+          and f"Red base origin/main at {tip[:12]}" in blockers,
+          f"{carrier} is held on {str(held['held_on'])[:12]}, not on the newest tip {tip[:12]}, which still "
+          f"fails its step; reason {held['reason']!r}")
+
+
+@scenario
+def an_unblock_hands_a_recheck_gate_on_or_stops_it(root: Path) -> None:
+    # a and b are held; c's merge moves both to a re-check of its tip, one carrying the base
+    # gate, which holds. An unblock of the carrier frees it on the next tick and hands the
+    # gate to the other task. An unblock of that one, with no task left to take the gate,
+    # stops it and frees it once the stop lands. The stopped gate is not started again.
+    w = World(root, "handon")
+    note = "the owner says go ahead"
+    w.script({"agent": {"a": ["ok", f"fix-if:{note}"], "b": ["ok", f"fix-if:{note}"], "c": [hold()]},
+              "ci": {"a": ["fail", "pass"], "b": ["fail", "pass"], "base": ["fail", hold("fail")]}})
+    sent: list[tuple[str, float]] = []
+    problems: list[str] = []
+
+    def tick(engine: engines.Engine) -> None:
+        tasks = engine.state["tasks"]
+        if all(tasks[k]["phase"] == "blocked" and tasks[k].get("held_on") for k in "ab"):
+            w.release("c")
+        if len(base_calls(w)) > 2:
+            problems.append(f"the base was gated {len(base_calls(w))} times: the stopped gate started again")
+        elif sent and tasks[sent[0][0]]["phase"] == "base_wait":
+            problems.append(f"the unblock of {sent[0][0]}, which carried the gate, waited for it")
+        elif len(sent) == 2 and tasks[sent[1][0]]["phase"] == "base_wait" and time.time() - sent[1][1] > hang_guard(15):
+            problems.append(f"the unblock of {sent[1][0]} did not stop the gate it carried")
+        if problems:
+            raise engines.StopRun()
+        waiting = [k for k in "ab" if tasks[k]["phase"] == "base_wait" and tasks[k].get("held_on")]
+        carrying = [k for k in waiting if tasks[k].get("job")]
+        if carrying and (len(sent) == 1 or (not sent and len(waiting) == 2 and len(base_calls(w)) == 2)):
+            sent.append((carrying[0], time.time()))
+            unblock(run_dir, carrying[0], note, engine)
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"},
+                              {"key": "c", "runtime": "kimi"}]))
+    e = w.run(run_dir, on_tick=tick)
+    check(not problems, "; ".join(problems))
+    check(len(sent) == 2, f"unblocked {[k for k, _ in sent]}: a and b never both carried c's tip's gate")
+    check(phases(e) == {"a": "merged", "b": "merged", "c": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    handed = [x.get("task") for x in happened(run_dir, "base-gate-handed-on")]
+    check(handed == [sent[1][0]], f"the gate was handed on to {handed}, not once to {sent[1][0]}")
+    check(len(happened(run_dir, "base-gate-interrupted")) == 1 and len(base_calls(w)) == 2,
+          f"{len(happened(run_dir, 'base-gate-interrupted'))} interrupted base gates of {len(base_calls(w))}")
+    check(not happened(run_dir, "unblock-ignored"), "an unblock was dropped")
+    check(not any(t.get("unblocking") for t in e.state["tasks"].values()), "an applied unblock left its task marked")
+    for key in "ab":
+        check(note in w.prompts(key)[1], f"{key}'s brief lost the owner's note")
 
 
 @scenario
@@ -397,3 +457,146 @@ def a_stop_as_the_base_bootstrap_ends_starts_no_gate(root: Path) -> None:
     e = w.run(run_dir)
     check(phases(e) == {"a": "merged"}, f"after resuming: phases {phases(e)}")
     check(len(base_calls(w)) == 1, f"the base was gated {len(base_calls(w))} times")
+
+
+@scenario
+def a_hold_rechecked_at_once_is_reported_on_the_tip(root: Path) -> None:
+    # c merges without fixing the red base before a's gate fails. The commit a was cut from
+    # fails its step, but a merge has moved the base since, so a is checked against the tip
+    # at once; the tip fails it too. a is held on the tip, and the one report names the tip.
+    w = World(root, "holdtip")
+    w.commit_push(IGNORED_BLOCKERS, "chore: ignore the blockers file")
+    start = w.git("rev-parse", "HEAD")
+    w.script({"agent": {"a": [hold()]}, "ci": {"a": ["fail"], "base": ["fail", "fail"]}})
+
+    def tick(engine: engines.Engine) -> None:
+        if engine.state["tasks"]["c"]["phase"] == "merged":
+            w.release("a")
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "c", "runtime": "codex"}]))
+    e = w.run(run_dir, on_tick=tick)
+    tip = remote_tip(w)
+    check(phases(e) == {"a": "blocked", "c": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    gated = [c["head"] for c in base_calls(w)]
+    check(gated == [start, tip], f"the base was gated on {gated}, not on {start[:12]}, then the tip {tip[:12]}")
+    reds = [x.get("sha") for x in happened(run_dir, "red-base")]
+    check(reds == [tip] and e.state["tasks"]["a"]["held_on"] == tip,
+          f"red-base reports for {reds}; a is held on {e.state['tasks']['a']['held_on']}; the tip is {tip}")
+    entries = repo_entries(w)
+    check(len(entries) == 1 and tip[:12] in entries[0], f"the repository's blockers.md holds {entries}")
+
+
+@scenario
+def a_base_gate_killed_from_outside_is_unknown(root: Path) -> None:
+    # A configured gate command. a's base gate dies by a signal, as the OOM killer kills one
+    # (the job wrapper records 137); b, cut from a's merge, has its base gate's whole process
+    # group killed (no exit status). Neither base fails "the gate command": both are unknown,
+    # never red, so a and b go back told so, and land.
+    w = World(root, "killedbase")
+    command = shlex.join([sys.executable, "-S", str(FAKES), "ci", "--plain"])
+    w.script({"ci": {"a": ["fail", "pass"], "b": ["fail", "pass"], "base": ["kill", hold("fail")]}})
+    killed: list[str] = []
+
+    def tick(engine: engines.Engine) -> None:
+        job = engine.state["tasks"]["b"].get("job")
+        if not killed and job and job["kind"] == "base_gate" and len(base_calls(w)) == 2:
+            killed.append(job["sha"])
+            procs.signal_job(job, signal.SIGKILL)
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"},
+                              {"key": "b", "runtime": "codex", "depends_on": ["a"]}], gate={"command": command}))
+    e = w.run(run_dir, on_tick=tick)
+    check(phases(e) == {"a": "merged", "b": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    verdicts = [x.get("verdict") for x in happened(run_dir, "base-gated")]
+    check(verdicts == ["unknown", "unknown"] and len(base_calls(w)) == 2 and killed,
+          f"base verdicts {verdicts} over {len(base_calls(w))} base gates; b's killed: {killed}")
+    check(not happened(run_dir, "red-base"), "a base gate killed from outside was reported red")
+    for key, how in (("a", "by signal 9 (exit 137)"), ("b", "with no exit status")):
+        brief = w.prompts(key)[1]
+        check(f"could not be checked: the gate was killed {how}" in brief, f"{key}'s brief:\n{brief[-600:]}")
+
+
+@scenario
+def a_failed_fetch_of_the_base_is_tried_again(root: Path) -> None:
+    # a is held on a red base; c's merge fixes it, but the two fetches after that merge fail.
+    # The run neither ends with a held nor waits for another merge: it fetches again, backing
+    # off, re-checks the tip, and a goes back and lands.
+    w = World(root, "refetch")
+    w.script({"agent": {"a": ["ok", f"fix-if:{MERGE_BRIEF}"], "c": [hold()]},
+              "ci": {"a": ["fail", "pass"], "base": ["fail", "pass"]}})
+    fetches: list[str] = []
+    stuck: list[str] = []
+
+    def tick(engine: engines.Engine) -> None:
+        a = engine.state["tasks"]["a"]
+        if a["phase"] == "blocked" and a.get("held_on") and "base_tip" not in vars(engine):
+            fetch = engine.base_tip
+
+            def failing_twice() -> str:
+                fetches.append("failed" if len(fetches) < 2 else "fetched")
+                if fetches[-1] == "failed":
+                    raise gitops.GitError("fatal: unable to access the remote (scripted)")
+                return fetch()
+
+            setattr(engine, "base_tip", failing_twice)   # this engine only: the scenarios share the class
+            w.release("c")
+        due = engine.state.get("base_refetch")
+        if due and time.time() > due["at"] + hang_guard(10):
+            stuck.append(f"a fetch of the base due {time.time() - due['at']:.1f} s ago never ran")
+            raise engines.StopRun()
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "c", "runtime": "codex"}]))
+    e = w.run(run_dir, on_tick=tick)
+    check(not stuck, "; ".join(stuck))
+    check(phases(e) == {"a": "merged", "c": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    check(fetches[:3] == ["failed", "failed", "fetched"], f"fetches after c's merge: {fetches}")
+    waits = [x["detail"] for x in happened(run_dir, "base-unknown")]
+    check(len(waits) == 2 and all("fetching again in" in d for d in waits), f"base-unknown events: {waits}")
+    brief = w.prompts("a")[1]
+    check(len(base_calls(w)) == 2 and "no longer fails" in brief,
+          f"{len(base_calls(w))} base gates; a's brief:\n{brief[-500:]}")
+
+
+@scenario
+def a_fetch_that_keeps_failing_is_given_up(root: Path) -> None:
+    # As a unit, over an engine on a scratch run: after a merge, a held task's base fetch that
+    # keeps failing is tried again BASE_REFETCH_TRIES times, never before it is due, each wait
+    # no shorter than the last, and the run may not end meanwhile; then it gives up. With no
+    # held task, a failed fetch is not tried again.
+    w = World(root, "refetchbound")
+    run_dir = w.start(w.plan([{"key": "a"}]))
+    e = engines.Engine(run_dir, env=w.env(), scopes=False, probe=lambda: dict(HOST))
+    calls: list[int] = []
+
+    def broken() -> str:
+        calls.append(len(calls))
+        raise gitops.GitError("fatal: unable to access the remote (scripted)")
+
+    setattr(e, "base_tip", broken)
+    a = e.state["tasks"]["a"]
+    a["phase"], a["held_on"] = "blocked", "0" * 40
+    now = 1000.0
+    e.base_moved(now)
+    waits: list[float] = []
+    while e.state.get("base_refetch"):
+        check(len(calls) <= 1 + basecheck.BASE_REFETCH_TRIES, f"{len(calls)} fetches, and still trying")
+        check(not e.finished(), "the run may end while a fetch of the base is still to be tried")
+        due = e.state["base_refetch"]["at"]
+        waits.append(due - now)
+        e.base_refetch_due(due - 0.001)
+        check(len(calls) == len(waits), "a fetch of the base ran before it was due")
+        now = due
+        e.base_refetch_due(now)
+    check(len(calls) == 1 + basecheck.BASE_REFETCH_TRIES,
+          f"{len(calls)} fetches, not the first and {basecheck.BASE_REFETCH_TRIES} more")
+    check(waits == sorted(waits) and waits[0] < waits[-1], f"the waits did not grow: {waits}")
+    check(e.finished(), "the run may not end after its fetches gave up")
+    last = happened(run_dir, "base-unknown")[-1]["detail"]
+    check("gave up after" in last, f"the last base-unknown event: {last}")
+    a["held_on"] = None
+    calls.clear()
+    e.base_moved(now)
+    check(len(calls) == 1 and not e.state.get("base_refetch"), "a failed fetch with no held task is tried again")
