@@ -430,8 +430,8 @@ def ci(argv: list[str]) -> int:
         for named in (steps or "Tests/pytest").split("+"):
             job, _, step = named.partition("/")
             failed.append({"job": job, "workflow": "ci.yml", "step": step, "exit_code": 1,
-                                  "first_exit": 1, "reason": None, "command": f"{step} -q",
-                                  "output_tail": f"E   AssertionError: boom in {job} {step}\n1 failed"})
+                           "first_exit": 1, "reason": None, "command": f"{step} -q",
+                           "output_tail": f"E   AssertionError: boom in {job} {step}\n1 failed"})
     elif act == "flaky":
         out["flaky"] = [{"job": "Tests", "workflow": "ci.yml", "step": "pytest", "first_exit": 1,
                          "first_output_tail": "E   TimeoutError: flaked once"}]

@@ -36,7 +36,11 @@ own remote mid-run); a base FAIL that names no step being "unknown" (only a
 dirty tree makes one, and the fake ci always names a step); the removal of each
 base worktree once its verdict is in, which the end-of-run sweep would redo,
 and that sweep itself, which matters only after a crash or a stop left a base
-worktree behind (a check at the end cannot tell which of the two removed it).
+worktree behind (a check at the end cannot tell which of the two removed it);
+and the failed_at a hold records, which matters only when a released task's
+next worker commits nothing (an unblock clears it, and the release scenarios'
+workers commit), where after_worker's own rule, pinned by
+unchanged_head_is_not_tested_twice, takes over exactly as it does after retry.
 """
 
 from __future__ import annotations
@@ -201,6 +205,18 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("a configured gate command names its failing step, so its base is checked too",
          '"failed": [] if ok else [basecheck.GATE_COMMAND]}',
          '"failed": []}'),
+        ("no job passes on an inherited CLADE_FAST_RUN_BASE: only a base gate is the base",
+         '        env.pop("CLADE_FAST_RUN_BASE", None)   # set only on a base gate: a dispatcher run inside one must not pass it on',
+         "        pass"),
+        ("an unblock reaches a held task that a merge moved to a re-check",
+         '            if t["phase"] not in ("blocked", "failed") and not rechecking:',
+         '            if t["phase"] not in ("blocked", "failed"):'),
+        ("stop_jobs tells a job that ended on its own to start nothing after it",
+         "        self.stopping_jobs = True\n",
+         "        self.stopping_jobs = False\n"),
+        ("blockers.md lists a held task under its red base, not on a line of its own",
+         "            if t in held:\n                continue",
+         "            if False:\n                continue"),
     ],
     BASE: [
         ("check_base false keeps a red gate's old path: no base gate",
@@ -222,17 +238,26 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '        if reason.startswith(UNCHARGED):\n            self.event(None, "base-gate-interrupted"',
          '        if False:\n            self.event(None, "base-gate-interrupted"'),
         ("a base whose env bootstrap failed is unknown, never gated as if prepared",
-         "            if state == \"exited\" and rc == 0:\n                self.launch_base_gate(",
-         "            if True:\n                self.launch_base_gate("),
+         "            if state == \"exited\" and rc == 0:\n                if not self.stopping_jobs:",
+         "            if True:\n                if not self.stopping_jobs:"),
         ("the base gate runs as the base, not as the task carrying it",
          '        env.update({"CLADE_FAST_RUN_TASK": "", "CLADE_FAST_RUN_BASE": sha})',
          '        env.update({"CLADE_FAST_RUN_TASK": ""})'),
         ("a held task goes back only once the merged tip passes its steps",
-         '        if base["verdict"] == "unknown" or still:\n            self.base_block(t)',
-         "        if False:\n            self.base_block(t)"),
+         '        if base["verdict"] == "unknown" or still:\n            if not self.base_newer_tip(t, now):',
+         "        if False:\n            if not self.base_newer_tip(t, now):"),
         ("a task held after a merge in the run is checked against the merged tip at once",
-         "        if tip and tip != sha and self.base_behind(sha, tip):",
-         "        if False:"),
+         "        if not self.base_newer_tip(t, now):\n            self.base_block(t)\n\n    def base_newer_tip",
+         "        if True:\n            self.base_block(t)\n\n    def base_newer_tip"),
+        ("a re-check that stays red goes on to a newer tip another merge made meanwhile",
+         "            if not self.base_newer_tip(t, now):   # another merge landed while this tip was gated",
+         "            if True:"),
+        ("a merge that moves held tasks to a re-check rewrites blockers.md",
+         "            self.write_blockers()   # they wait on the new tip now; held again, block() lists them again",
+         "            pass"),
+        ("a run that is stopping starts no base gate when the base's bootstrap ends",
+         "                if not self.stopping_jobs:   # a run stopping now starts no gate: the next run prepares it again",
+         "                if True:"),
         ("a base gate waits on the load, as a task's gate does",
          '                   else self.admit("gate", load_matters=True))',
          "                   else None)"),

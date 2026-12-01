@@ -146,10 +146,15 @@ task that failed on that commit waits for the one result in `base_wait`.
   its `unblock` command.
 
 A merge in the run moves the base: the dispatcher fetches its tip and gates it
-once for every held task. A tip that no longer fails a held task's steps sends
-the task back to `queued`, told to merge the base; a tip that still fails them
-keeps it held, and reports nothing new. `unblock` releases a held task at once.
-`check_base: false` sends every red gate straight back, as before.
+once, for every task it holds. A tip that no longer fails a held task's steps
+sends the task back to `queued`, told to merge the base; a tip that still fails
+them, or whose gate could not say, keeps it held, and reports nothing new. A
+merge that lands while a tip is being gated is not missed: a task whose verdict
+comes from a tip the base has since moved past is checked again on the newest
+tip. `unblock` releases a held task at once, including one waiting on a
+re-check. A run that is stopping as a base's env bootstrap ends starts no gate
+on it; the next run prepares that base again. `check_base: false` sends every
+red gate straight back, as before.
 
 ## How it keeps going
 

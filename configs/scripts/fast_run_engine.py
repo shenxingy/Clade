@@ -145,6 +145,7 @@ class Engine(basecheck.BaseCheck):
         self.probe = probe   # the self-test's fixed host; None = measure this host
         self.popens: dict[int, Any] = {}
         self.stopping = False
+        self.stopping_jobs = False   # stop_jobs is reaping: a job that ended starts no follow-on
         self.last_shed = 0.0
         self.host: dict[str, Any] = {}
         commands = self.settings.get("commands") or {}
@@ -307,9 +308,13 @@ class Engine(basecheck.BaseCheck):
     def stop_jobs(self, reason: str) -> None:
         jobs = [t["job"] for t in self.state["tasks"].values() if t.get("job")]
         procs.terminate_all(jobs, reason, popens=self.popens)
-        for t in self.state["tasks"].values():
-            if t.get("job"):
-                self.poll_one(t, time.time())
+        self.stopping_jobs = True
+        try:
+            for t in self.state["tasks"].values():
+                if t.get("job"):
+                    self.poll_one(t, time.time())
+        finally:
+            self.stopping_jobs = False
 
     def finish(self) -> None:
         tasks = self.state["tasks"].values()
@@ -342,7 +347,8 @@ class Engine(basecheck.BaseCheck):
             if t.get("job"):
                 path.write_text(json.dumps(command))   # its job is still stopping: apply next tick
                 continue
-            if t["phase"] not in ("blocked", "failed"):
+            rechecking = t["phase"] == "base_wait" and t.get("held_on")   # a merge moved a held task here
+            if t["phase"] not in ("blocked", "failed") and not rechecking:
                 self.event(t["key"], "unblock-ignored", detail=f"the task is {t['phase']}, not blocked")
                 continue
             if t["phase"] == "failed" or command.get("reset_attempts"):
@@ -539,6 +545,7 @@ class Engine(basecheck.BaseCheck):
     def child_env(self, t: dict[str, Any], *, drop: bool = True) -> dict[str, str]:
         """A job's environment. Workers pass drop=False: agents.worker_env is their one filter."""
         env = {k: v for k, v in self.env.items() if not (drop and k in agents.DROP_ENV)}
+        env.pop("CLADE_FAST_RUN_BASE", None)   # set only on a base gate: a dispatcher run inside one must not pass it on
         env.update({"CLADE_FAST_RUN_RUN": self.run_id, "CLADE_FAST_RUN_TASK": t["key"]})
         return env
 

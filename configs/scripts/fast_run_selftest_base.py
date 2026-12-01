@@ -15,17 +15,35 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
-from fast_run_selftest import (FAKES, GIB, HOST, World, check, events, phases,  # noqa: E402
-                               scenario)
+from fast_run_selftest import (FAKES, GIB, HOST, World, check, events, hang_guard,  # noqa: E402
+                               phases, scenario)
 import fast_run_engine as engines  # noqa: E402
+import fast_run_procs as procs  # noqa: E402
 
 IGNORED_BLOCKERS = {".gitignore": ".claude/blockers.md\n"}   # the dispatcher appends only to an ignored file
 MERGE_BRIEF = "git fetch origin main && git merge origin/main"
 # What the base check adds to a brief; every brief already names the commit it was cut from.
 BASE_WORDS = ("the commit your branch is built on", "These steps fail on", "could not be checked", "no longer fails")
+
+
+def hold(then: str = "") -> str:
+    """A fake `hold` (fast_run_fakes.py) that waits for its release: its cap only catches a hang,
+    stretched on a loaded host as hang_guard stretches the run's own limit."""
+    return f"hold:{hang_guard(90):.0f}" + (f";{then}" if then else "")
+
+
+def remote_tip(w: World) -> str:
+    return w.git_remote("rev-parse", "main").stdout.strip()
+
+
+def unblock(run_dir: Path, key: str, note: str) -> None:
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / f"1-unblock-{key}.json").write_text(json.dumps(
+        {"op": "unblock", "task": key, "note": note, "reset_attempts": False, "clear_runtimes": False}))
 
 
 def base_calls(w: World) -> list[dict[str, Any]]:
@@ -82,22 +100,24 @@ def a_merge_in_the_run_releases_held_tasks(root: Path) -> None:
     # new tip's gate, for three ticks with both a and b waiting on it: one gate, not two.
     w = World(root, "release")
     fix = f"fix-if:{MERGE_BRIEF}"
-    w.script({"agent": {"a": ["ok", f"hold:20;{fix}"], "b": ["ok", f"hold:20;{fix}"],
-                        "c": ["hold:30"], "d": ["hold:30", fix]},
+    w.script({"agent": {"a": ["ok", hold(fix)], "b": ["ok", hold(fix)], "c": [hold()], "d": [hold(), fix]},
               "ci": {"a": ["fail", "pass"], "b": ["fail", "pass"], "d": ["fail", "pass"],
-                     "base": ["fail", "hold:20;pass"]}})
+                     "base": ["fail", hold("pass")]}})
     start = w.git("rev-parse", "HEAD")
-    both_waiting: list[int] = []
+    both_waiting: list[bool] = []   # one per tick: does blockers.md still list a red base?
+    tips: list[str] = []
 
     def tick(engine: engines.Engine) -> None:
         tasks = engine.state["tasks"]
         if all(tasks[k]["phase"] == "blocked" and tasks[k].get("held_on") for k in "ab"):
             w.release("c")
-        if all(tasks[k]["phase"] == "base_wait" for k in "ab"):
-            both_waiting.append(1)
+        if all(tasks[k]["phase"] == "base_wait" and (tasks[k].get("base_check") or {}).get("recheck") for k in "ab"):
+            both_waiting.append("Red base" in (run_dir / "blockers.md").read_text())
             if len(both_waiting) >= 3:
                 w.release("base")
         if tasks["c"]["phase"] == "merged":
+            if not tips:
+                tips.append(remote_tip(w))   # the tip c's merge made, which the re-check must gate
             w.release("d")
         if tasks["d"]["phase"] == "merged":
             w.release("a")
@@ -110,8 +130,9 @@ def a_merge_in_the_run_releases_held_tasks(root: Path) -> None:
           f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
     gated = [c["head"] for c in base_calls(w)]
     check(len(both_waiting) >= 3, "a and b never waited on the merged tip together")
-    check(len(gated) == 2 and gated[0] == start and gated[1] != start,
-          f"the base was gated on {gated}: once on {start[:12]}, then once on the merged tip")
+    check(not any(both_waiting), "blockers.md still listed a and b as held while they waited on the merged tip")
+    check(gated == [start, *tips[:1]],
+          f"the base was gated on {gated}: once on {start[:12]}, then once on the merged tip {tips[:1]}")
     check(len(happened(run_dir, "red-base")) == 1, "the red base was reported more than once")
     for key in "abd":
         brief = w.prompts(key)[1]
@@ -159,7 +180,7 @@ def configured_gate_command_red_on_the_base_holds(root: Path) -> None:
     w = World(root, "cmdbase")
     w.commit_push(IGNORED_BLOCKERS, "chore: ignore the blockers file")
     command = shlex.join([sys.executable, "-S", str(FAKES), "ci", "--plain"])
-    w.script({"agent": {"c": ["hold:30"]}, "ci": {"a": ["fail"], "c": ["pass"], "base": ["fail"]}})
+    w.script({"agent": {"c": [hold()]}, "ci": {"a": ["fail"], "c": ["pass"], "base": ["fail"]}})
 
     def tick(engine: engines.Engine) -> None:
         if engine.state["tasks"]["a"]["phase"] == "blocked":
@@ -214,8 +235,8 @@ def a_base_gate_holds_a_gate_slot_and_is_shed_like_one(root: Path) -> None:
     # the floor: the base gate, the only job, is shed, keeps no verdict, and runs again later.
     w = World(root, "baseslot")
     host = dict(HOST)
-    w.script({"agent": {"b": ["hold:30"]},
-              "ci": {"a": ["fail"], "b": ["pass"], "base": ["hold:20;fail", "fail"]}})
+    w.script({"agent": {"b": [hold()]},
+              "ci": {"a": ["fail"], "b": ["pass"], "base": [hold("fail"), "fail"]}})
     seen: list[tuple[bool, list[str]]] = []
     flags = {"waited": False, "low": False, "loaded": False, "load_waited": False}
 
@@ -259,12 +280,120 @@ def unblock_releases_a_held_task(root: Path) -> None:
     run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}]))
     e = w.run(run_dir)
     check(phases(e) == {"a": "blocked"} and e.state["tasks"]["a"]["held_on"], f"phases {phases(e)}")
-    (run_dir / "commands").mkdir(exist_ok=True)
-    (run_dir / "commands" / "1-unblock-a.json").write_text(json.dumps(
-        {"op": "unblock", "task": "a", "note": note, "reset_attempts": False, "clear_runtimes": False}))
+    unblock(run_dir, "a", note)
     e = w.run(run_dir)
     check(phases(e) == {"a": "merged"}, f"after unblock: phases {phases(e)}")
     brief = w.prompts("a")[1]
     check(note in brief and MERGE_BRIEF in brief, "the unblocked brief lost the note or the merge instruction")
     check(status_rows(run_dir)["a"]["held_on"] is None, "an unblocked task is still held on the base")
     check(len(base_calls(w)) == 1, f"the unblock gated the base again: {len(base_calls(w))} base gates")
+
+
+@scenario
+def a_merge_during_a_recheck_is_not_missed(root: Path) -> None:
+    # a is held on a red base. c merges without fixing it; while c's tip is gated (held), d
+    # merges and fixes it. c's tip still fails, so a goes straight on to d's tip, which
+    # passes: a is released and lands, held once, not left blocked to the end of the run.
+    w = World(root, "recheck")
+    w.script({"agent": {"a": ["ok", f"fix-if:{MERGE_BRIEF}"], "c": [hold()], "d": [hold()]},
+              "ci": {"a": ["fail", "pass"], "base": ["fail", hold("fail"), "pass"]}})
+    start = w.git("rev-parse", "HEAD")
+    tips: dict[str, str] = {}
+
+    def tick(engine: engines.Engine) -> None:
+        tasks = engine.state["tasks"]
+        a = tasks["a"]
+        if a["phase"] == "blocked" and a.get("held_on"):
+            w.release("c")
+        if a["phase"] == "base_wait" and (a.get("base_check") or {}).get("recheck") and a.get("job"):
+            w.release("d")   # c's tip is being gated
+        for key in "cd":
+            if tasks[key]["phase"] == "merged" and key not in tips:
+                tips[key] = remote_tip(w)
+        if "d" in tips:
+            w.release("base")
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "c", "runtime": "codex"},
+                              {"key": "d", "runtime": "kimi"}]))
+    e = w.run(run_dir, on_tick=tick)
+    check(phases(e) == {"a": "merged", "c": "merged", "d": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    gated = [c["head"] for c in base_calls(w)]
+    check(gated == [start, tips.get("c"), tips.get("d")],
+          f"the base was gated on {gated}, not on {start[:12]}, then c's tip, then d's ({tips})")
+    check(len(happened(run_dir, "blocked", "a")) == 1, "a was held again on c's tip although d's had passed")
+    brief = w.prompts("a")[1]
+    check("no longer fails" in brief and MERGE_BRIEF in brief, f"a's brief:\n{brief[-600:]}")
+
+
+@scenario
+def an_unblock_reaches_a_task_waiting_on_a_recheck(root: Path) -> None:
+    # a and b are held; c's merge moves both to a re-check of its tip, one carrying the base
+    # gate. An unblock of the other one then is not dropped: it goes back at once with the
+    # note. The carrier stays: the tip still fails its step, and so does the tip the
+    # unblocked task's own merge made, so it is held again.
+    w = World(root, "recheckunblock")
+    note = "the owner says go ahead"
+    w.script({"agent": {"a": ["ok", f"fix-if:{note}"], "b": ["ok", f"fix-if:{note}"], "c": [hold()]},
+              "ci": {"a": ["fail", "pass"], "b": ["fail", "pass"], "base": ["fail", hold("fail"), "fail"]}})
+    sent: list[str] = []
+
+    def tick(engine: engines.Engine) -> None:
+        tasks = engine.state["tasks"]
+        if all(tasks[k]["phase"] == "blocked" and tasks[k].get("held_on") for k in "ab"):
+            w.release("c")
+        waiting = [k for k in "ab" if tasks[k]["phase"] == "base_wait" and tasks[k].get("held_on")]
+        if not sent and len(waiting) == 2 and any(tasks[k].get("job") for k in waiting):
+            sent.append(next(k for k in waiting if not tasks[k].get("job")))
+            unblock(run_dir, sent[0], note)
+        if sent and (tasks[sent[0]]["phase"] == "merged" or happened(run_dir, "unblock-ignored")):
+            w.release("base")   # an ignored unblock ends the run at once, red, instead of at its limit
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"},
+                              {"key": "c", "runtime": "kimi"}]))
+    e = w.run(run_dir, on_tick=tick)
+    check(len(sent) == 1, "a and b never waited on c's tip together")
+    freed = sent[0]
+    carrier = "b" if freed == "a" else "a"
+    check(phases(e) == {freed: "merged", carrier: "blocked", "c": "merged"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    check(not happened(run_dir, "unblock-ignored"), f"the unblock of {freed}, waiting on a re-check, was dropped")
+    brief = w.prompts(freed)[1]
+    check(note in brief and MERGE_BRIEF in brief, f"{freed}'s brief lost the note or the merge instruction")
+    check(len(w.prompts(carrier)) == 1 and len(base_calls(w)) == 3 and len(happened(run_dir, "red-base")) == 1,
+          f"{len(w.prompts(carrier))} briefs for {carrier}, {len(base_calls(w))} base gates, "
+          f"{len(happened(run_dir, 'red-base'))} red-base reports")
+
+
+@scenario
+def a_stop_as_the_base_bootstrap_ends_starts_no_gate(root: Path) -> None:
+    # The base's env bootstrap ends on its own just as the run is stopped: stop_jobs reads it,
+    # and must not start the base's gate, which would outlive the stopped run. The run that
+    # resumes prepares and gates the base, once.
+    w = World(root, "basestop")
+    flag = shlex.quote(str(w.dir / "fake" / "release-boot"))
+    w.commit_push({"CLAUDE.md": f'# x\n- Env bootstrap: test -z "$CLADE_FAST_RUN_BASE" || {{ i=0; while '
+                                f'[ ! -e {flag} ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; }}\n'},
+                  "chore: a bootstrap the base waits in")
+    w.script({"ci": {"a": ["fail", "pass"], "base": ["pass"]}})
+    ended: list[tuple[str, int | None]] = []
+
+    def tick(engine: engines.Engine) -> None:
+        job = engine.state["tasks"]["a"].get("job")
+        if ended or not job or job["kind"] != "base_prepare":
+            return
+        w.release("boot")
+        deadline = time.time() + hang_guard(20)
+        while procs.job_state(job, engine.popens)[0] == "running" and time.time() < deadline:
+            time.sleep(0.02)
+        ended.append(procs.job_state(job, engine.popens))
+        raise engines.StopRun()
+
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}]))
+    e = w.run(run_dir, on_tick=tick)
+    check(ended and ended[0][0] == "exited", f"the base's bootstrap did not end before the stop: {ended}")
+    check(e.state["phase"] == "stopped" and e.state["tasks"]["a"]["job"] is None,
+          f"the stopped run left a job behind: {e.state['tasks']['a']['job']}")
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "merged"}, f"after resuming: phases {phases(e)}")
+    check(len(base_calls(w)) == 1, f"the base was gated {len(base_calls(w))} times")

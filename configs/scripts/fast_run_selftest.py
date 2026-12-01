@@ -146,7 +146,16 @@ def configure_env(root: Path) -> None:
                        "CLADE_FAST_RUN_SCOPES": "0",
                        "CLADE_FAST_RUN_FIXED_HOST": json.dumps(DAEMON_HOST),
                        # A worker must never inherit this: a nested `claude -p` refuses to start.
-                       "CLAUDECODE": "1"})
+                       "CLAUDECODE": "1",
+                       # What this self-test sees when a dispatcher gates a base commit of this very
+                       # repository: no job may pass it on, or every fake ci answers as the base.
+                       "CLADE_FAST_RUN_BASE": "an outer run's base commit",
+                       # And what it inherits inside a fast-run worker, whose brief runs this self-test.
+                       # Every job sets its own; a mutant that skips that once wrote "wrote b.txt (ok)"
+                       # into the real worker's report (2026-12-01). Now it can only reach this scratch dir.
+                       "CLADE_FAST_RUN_REPORT": str(root / "outer-worker-report.md"),
+                       "CLADE_FAST_RUN_RUN": "an outer run", "CLADE_FAST_RUN_TASK": "an outer task",
+                       "CLADE_WORKER_TASK_ID": "an outer worker"})
 
 
 # ─── A scenario's world ───────────────────────────────────────────────

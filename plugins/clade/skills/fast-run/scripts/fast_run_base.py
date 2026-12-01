@@ -20,8 +20,10 @@ attempt and report BLOCKED, and every task in flight does the same. With the
            told which of its failing steps fail on B too.
   release  a merge in this run gates the new base tip once; each held task none of
            whose steps fails there goes back to merge it, the others stay held with no
-           new report. A task held after such a merge is checked against that tip at
-           once. An unblock releases one by hand.
+           new report. A task that would be held on a commit older than the newest
+           merged tip (held after a merge, or re-checked on a tip another merge has
+           since passed) is checked against that tip at once. An unblock releases one
+           by hand, also while it waits on a re-check.
 
 Stdlib only.
 """
@@ -150,7 +152,8 @@ class BaseCheck:
         result: dict[str, Any]
         if job["kind"] == "base_prepare":
             if state == "exited" and rc == 0:
-                self.launch_base_gate(t, sha, Path(job["worktree"]))
+                if not self.stopping_jobs:   # a run stopping now starts no gate: the next run prepares it again
+                    self.launch_base_gate(t, sha, Path(job["worktree"]))
                 return
             what = f"was stopped ({reason})" if reason else f"exited {rc}"
             result = {"verdict": "unknown", "failed": [], "summary": f"the env bootstrap {what} (log: {job['log']})"}
@@ -238,13 +241,18 @@ class BaseCheck:
                          f"{'; '.join(check['failed'])}. Merge {r}/{b} into your branch "
                          f"(git fetch {r} {b} && git merge {r}/{b}), commit the merge, and fix what is still "
                          f"yours. If {r}/{b} still fails them, commit nothing and report BLOCKED.")
-        tip = self.state.get("base_tip")
-        if tip and tip != sha and self.base_behind(sha, tip):
-            check.update(sha=tip, recheck=True)   # a merge in this run already moved the base past it
-            self.event(t["key"], "base-recheck", detail=f"a merge in this run moved {self.base_where(tip)}")
-            self.base_wait(t, now)
-            return
-        self.base_block(t)
+        if not self.base_newer_tip(t, now):
+            self.base_block(t)
+
+    def base_newer_tip(self: Any, t: dict[str, Any], now: float) -> bool:
+        """A merge in this run moved the base past the commit t was checked on: check the tip."""
+        check, tip = t["base_check"], self.state.get("base_tip")
+        if not tip or tip == check["sha"] or not self.base_behind(check["sha"], tip):
+            return False
+        check.update(sha=tip, recheck=True)
+        self.event(t["key"], "base-recheck", detail=f"a merge in this run moved {self.base_where(tip)}")
+        self.base_wait(t, now)
+        return True
 
     def base_behind(self: Any, sha: str, tip: str) -> bool:
         try:
@@ -284,17 +292,21 @@ class BaseCheck:
             self.event(None, "base-unknown", detail=f"cannot fetch {self.base_where(None)} after a merge: {exc}")
             return
         self.state["base_tip"] = tip
-        for t in list(self.state["tasks"].values()):
-            if t["phase"] == "blocked" and t.get("held_on") and t.get("base_check"):
-                t["base_check"].update(sha=tip, recheck=True)
-                self.event(t["key"], "base-recheck", detail=f"a merge moved {self.base_where(tip)}")
-                self.base_wait(t, now)
+        moved = [t for t in self.state["tasks"].values()
+                 if t["phase"] == "blocked" and t.get("held_on") and t.get("base_check")]
+        for t in moved:
+            t["base_check"].update(sha=tip, recheck=True)
+            self.event(t["key"], "base-recheck", detail=f"a merge moved {self.base_where(tip)}")
+            self.base_wait(t, now)
+        if moved:
+            self.write_blockers()   # they wait on the new tip now; held again, block() lists them again
 
     def base_rechecked(self: Any, t: dict[str, Any], base: dict[str, Any], now: float) -> None:
         check = t["base_check"]
         still = set(check["failed"]) & set(base.get("failed") or [])
         if base["verdict"] == "unknown" or still:
-            self.base_block(t)   # held again; its red base was reported already
+            if not self.base_newer_tip(t, now):   # another merge landed while this tip was gated
+                self.base_block(t)   # held again; its red base was reported already
             return
         r, b = self.remote, self.base
         t["feedback"] = (f"{check['feedback']}\n\n{r}/{b} at {check['sha'][:12]} no longer fails "
