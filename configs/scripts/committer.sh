@@ -8,7 +8,7 @@
 # This script forces explicit file specification, preventing cross-agent contamination.
 #
 # Convention: conventional commit format required (feat/fix/refactor/test/chore/docs/perf)
-# In progress: while a merge, cherry-pick, revert or rebase is stopped, the index
+# In progress: while a merge, cherry-pick, revert, rebase or am is stopped, the index
 #   holds its result, so committer keeps it and adds the named files to it;
 #   git refuses the commit while a path is still unmerged.
 # Push: on by default, and ONLY to the remote branch with the same name as the
@@ -127,7 +127,7 @@ export GIT_AUTHOR_EMAIL="$PINNED_GIT_EMAIL"
 export GIT_COMMITTER_NAME="$PINNED_GIT_NAME"
 export GIT_COMMITTER_EMAIL="$PINNED_GIT_EMAIL"
 
-# A merge, cherry-pick, revert or rebase in progress has staged its own result,
+# A merge, cherry-pick, revert, rebase or am in progress has staged its own result,
 # and the index is the only place it lives. Resetting it committed the named
 # files alone, and git still made a merge commit with both parents: on
 # 2026-11-30 a merge of main committed this way kept the branch's side of every
@@ -137,10 +137,14 @@ export GIT_COMMITTER_EMAIL="$PINNED_GIT_EMAIL"
 IN_PROGRESS=""
 for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do
   if git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
-    IN_PROGRESS="$ref"
+    IN_PROGRESS="$ref is set"
     break
   fi
 done
+# `git am` sets none of those refs; its stopped state is a file in rebase-apply/.
+if [[ -z "$IN_PROGRESS" && -f "$(git rev-parse --git-path rebase-apply/applying 2>/dev/null)" ]]; then
+  IN_PROGRESS="git am is stopped"
+fi
 
 # Reset staging area — clear any previously staged files from other agents
 if [[ -z "$IN_PROGRESS" ]]; then
@@ -162,7 +166,7 @@ fi
 
 # Show exactly what will be committed
 if [[ -n "$IN_PROGRESS" ]]; then
-  echo "$IN_PROGRESS is set: committing the index the operation staged, with the named files added."
+  echo "$IN_PROGRESS: committing the index the operation staged, with the named files added."
 fi
 echo "Staged changes:"
 git --no-pager diff --cached --stat

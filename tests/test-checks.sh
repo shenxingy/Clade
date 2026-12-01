@@ -340,7 +340,7 @@ assert_eq 2 "$(commit_count "$D")" "clean commit landed"
 ( cd "$D" && bash "$COMMITTER" "not-a-type: nope" file.txt --no-push ) >/dev/null 2>&1
 assert_eq 1 $? "committer still rejects non-conventional messages (via checks.sh)"
 
-# ─── committer.sh while a merge, cherry-pick, revert or rebase is stopped ──
+# ─── committer.sh while a merge, cherry-pick, revert, rebase or am is stopped
 echo "── committer.sh keeps the index an operation in progress staged ──"
 # Each operation below stops on a conflict in a.txt after staging the other
 # side's b.txt, and the index is the only place that b.txt is staged.
@@ -372,6 +372,7 @@ op_stopped() {  # OP — prints a repo where OP stopped on a.txt, b.txt staged
         merge) git merge other ;;
         cherry-pick) git cherry-pick other ;;
         rebase) git checkout -q other && git rebase "$base" ;;
+        am) git format-patch -1 --stdout other > "$d.patch" && git am -3 "$d.patch" ;;
       esac
     fi
   ) >/dev/null 2>&1
@@ -379,7 +380,7 @@ op_stopped() {  # OP — prints a repo where OP stopped on a.txt, b.txt staged
 }
 in_progress_cases() {  # COMMITTER
   local c="$1" op d want out
-  for op in merge cherry-pick revert rebase; do
+  for op in merge cherry-pick revert rebase am; do
     d="$(op_stopped "$op")"
     want="theirs-b"; [[ "$op" == revert ]] && want="base-b"
     printf 'resolved\n' > "$d/a.txt"
@@ -419,7 +420,7 @@ in_progress_cases() {  # COMMITTER
   fi
 }
 IP_OUT="$(in_progress_cases "$COMMITTER")"
-for ip_case in merge cherry-pick revert rebase unmerged abort; do
+for ip_case in merge cherry-pick revert rebase am unmerged abort; do
   TESTS_RUN=$((TESTS_RUN + 1))
   if grep -qx "ok $ip_case" <<< "$IP_OUT"; then
     pass "committer keeps the index a stopped operation staged: $ip_case"
@@ -474,6 +475,9 @@ committer_mutation red "a revert counted as in progress" \
 committer_mutation red "a rebase counted as in progress" \
   'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD; do' \
   'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do'
+committer_mutation red "a stopped git am counted as in progress" \
+  'if [[ -z "$IN_PROGRESS" && -f "$(git rev-parse --git-path rebase-apply/applying 2>/dev/null)" ]]; then' \
+  'if false; then'
 committer_mutation red "the index kept before the named files are staged" \
   '# Reset staging area — clear any previously staged files from other agents
 if [[ -z "$IN_PROGRESS" ]]; then
