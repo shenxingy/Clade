@@ -88,7 +88,7 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '            if kind == "rate_limit":',
          "            if False:"),
         ("a rate-limited runtime is cooled down for rate_limit_cooldown_seconds",
-         '        r["cooldown_until"] = now + min(base * 2 ** (r["strikes"] - 1), 3600.0)',
+         '        r["cooldown_until"] = now + backoff(base, r["strikes"], 3600.0)',
          '        r["cooldown_until"] = now + 1.0'),
         ("a BLOCKED report stops the task for a human",
          '        if report.startswith("BLOCKED:"):',
@@ -138,6 +138,24 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("refused lands do not use up the git or gh retries",
          '        tries = t["land_tries"] - int(t.get("land_refused_tries") or 0)',
          '        tries = t["land_tries"]'),
+        # A doubling wait stops at its cap: past a count of 1,024, 2 ** (n - 1) no longer converts to a
+        # float. backoff() must stop the exponent, and each of the three waits must go through it.
+        ("a doubling wait stops growing at its cap",
+         "    return min(base * 2 ** min(n - 1, 64), cap)",
+         "    return min(base * 2 ** (n - 1), cap)"),
+        ("a refused merge's wait goes through backoff()",
+         '        delay = backoff(float(self.settings["backoff_seconds"]), refusals,\n'
+         '                        float(self.settings["backoff_cap_seconds"]))',
+         '        delay = min(float(self.settings["backoff_seconds"]) * 2 ** (refusals - 1),\n'
+         '                    float(self.settings["backoff_cap_seconds"]))'),
+        ("an abnormal exit's wait goes through backoff()",
+         '            delay = backoff(float(self.settings["backoff_seconds"]), t["abnormal_streak"],\n'
+         '                            float(self.settings["backoff_cap_seconds"]))',
+         '            delay = min(float(self.settings["backoff_seconds"]) * 2 ** (t["abnormal_streak"] - 1),\n'
+         '                        float(self.settings["backoff_cap_seconds"]))'),
+        ("a rate-limited runtime's rest goes through backoff()",
+         '        r["cooldown_until"] = now + backoff(base, r["strikes"], 3600.0)',
+         '        r["cooldown_until"] = now + min(base * 2 ** (r["strikes"] - 1), 3600.0)'),
         # The rest of the engine.
         ("the worker's environment goes through worker_env",
          "        env = agents.worker_env(self.child_env(t, drop=False),",

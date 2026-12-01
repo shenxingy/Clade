@@ -109,6 +109,14 @@ def last_lines(text: str, count: int = 40, limit: int = 4000) -> str:
     return out[-limit:]
 
 
+def backoff(base: float, n: int, cap: float) -> float:
+    """The nth wait of a doubling backoff: base, twice base, four times base and so on, never more
+    than cap. The exponent stops at 64, where every base the settings allow is already past every
+    cap they allow. Without that stop, 2 ** 1024 does not convert to a float, and the OverflowError
+    ended the dispatcher at every restart until the run was marked crash-looping."""
+    return min(base * 2 ** min(n - 1, 64), cap)
+
+
 def gate_command(ci_cmd: list[str]) -> list[str]:
     """ci-local.py's command line; its --json record is the job's stdout."""
     return [*ci_cmd, "--json"]
@@ -781,8 +789,8 @@ class Engine(basecheck.BaseCheck):
             self.write_blockers()
             return
         if abnormal:
-            delay = min(float(self.settings["backoff_seconds"]) * 2 ** (t["abnormal_streak"] - 1),
-                        float(self.settings["backoff_cap_seconds"]))
+            delay = backoff(float(self.settings["backoff_seconds"]), t["abnormal_streak"],
+                            float(self.settings["backoff_cap_seconds"]))
         else:
             delay = min(1.0, float(self.settings["backoff_seconds"]))
         self.setphase(t, "queued", not_before=now + delay)
@@ -792,7 +800,7 @@ class Engine(basecheck.BaseCheck):
         r = self.state["runtimes"][runtime]
         r["strikes"] = r.get("strikes", 0) + 1
         base = float(self.settings["rate_limit_cooldown_seconds"])
-        r["cooldown_until"] = now + min(base * 2 ** (r["strikes"] - 1), 3600.0)
+        r["cooldown_until"] = now + backoff(base, r["strikes"], 3600.0)
 
     # ─── Verify ──────────────────────────────────────────────────────
 
@@ -1144,8 +1152,8 @@ class Engine(basecheck.BaseCheck):
         t["land_refused_since"] = t.get("land_refused_since") or now
         t["land_refusals"] = refusals = int(t.get("land_refusals") or 0) + 1
         window = float(self.settings.get("land_refused_minutes", 60)) * 60
-        delay = min(float(self.settings["backoff_seconds"]) * 2 ** (refusals - 1),
-                    float(self.settings["backoff_cap_seconds"]))
+        delay = backoff(float(self.settings["backoff_seconds"]), refusals,
+                        float(self.settings["backoff_cap_seconds"]))
         said = short(tail[-600:], 600) or "(no output)"
         elapsed = now - t["land_refused_since"]
         retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits
