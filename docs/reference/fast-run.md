@@ -31,6 +31,7 @@ python3 $F validate plan.json        # the checks start runs, plus the width per
 python3 $F start plan.json           # import the graph, launch the daemon, return at once
 python3 $F status                    # every task's phase, and what needs you (newest run)
 python3 $F unblock --run ID --task KEY --note "the token is in the vault now"
+python3 $F unblock --run ID --task KEY --own docs/facts.json --note "the script count is yours too"
 python3 $F stop --run ID             # stop the daemon and its jobs; the work stays in the worktrees
 python3 $F resume --run ID           # start a stopped or crashed run again
 python3 $F list                      # this repository's runs
@@ -39,7 +40,8 @@ python3 $F list                      # this repository's runs
 Every command takes `--repo` (any checkout of the repository; default the
 current directory). `start` and `validate` take `--slots claude=4,codex=4,kimi=2`;
 `start` also takes `--ledger auto|beads|local`, `--remote`, `--foreground` and
-`--no-systemd`. A refusal exits 2 and says what to change.
+`--no-systemd`; `unblock` takes `--own PATH` (repeatable), `--reset-attempts` and
+`--clear-runtimes`. A refusal exits 2 and says what to change.
 
 ## The plan
 
@@ -171,6 +173,18 @@ red gate straight back, as before.
   runtime with a free slot, through a ledger handoff.
 - **A worker that writes `BLOCKED: <reason>`** as its report's first line stops
   the task for a human. Independent tasks keep running; only its dependents wait.
+- **A task that needs a file outside its `owns`**, such as a test, a lockfile, a
+  generated file or a count the repository states about itself, comes back from
+  the scope check, or its worker reports `BLOCKED:` naming the file. A run's
+  plan is fixed, and a follow-up run for that file is refused while the task
+  stays unfinished, so the owner widens the task instead: `unblock --own PATH`
+  lets it change PATH for the rest of the run. The scope check, the next brief
+  and the PR body read the widened list, and the PR body names what the owner
+  added. `--own` is refused while an unfinished task that may run at the same
+  time holds the path: one of this run that no dependency orders with this task,
+  or one of another run. The run holds the path from the moment the unblock is
+  queued. The `/tasks` ledger keeps the plan's `owns`, so a session coordinating
+  through `/tasks` alone does not see the added path.
 - **A worker that exits 0 with no new commit** after a failed verify, gate or
   merge stops the task the same way, with its report as the reason: the usual
   cause lies outside the task, such as a test that fails on the base too, or a

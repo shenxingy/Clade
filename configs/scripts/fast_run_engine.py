@@ -41,6 +41,7 @@ Stdlib only.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -189,7 +190,7 @@ class Engine(basecheck.BaseCheck):
                 "not_before": 0.0, "feedback": None, "failed_at": None, "head": None, "submitted_head": None,
                 "submitted_by": None, "pushed_head": None, "pr": None, "pr_url": None,
                 "gate": None, "land_tries": 0, "land_refused_tries": 0, "land_refused_since": None,
-                "land_refusals": 0, "reason": None, "resume_phase": None,
+                "land_refusals": 0, "reason": None, "resume_phase": None, "owns_added": [],
                 "note": None, "waiting_for": None, "history": [], "live": None,
                 "last_event": None, "heartbeat_at": 0.0, "ledger_error_since": None, "peaks": {},
                 "held_on": None, "base_check": None}
@@ -206,7 +207,11 @@ class Engine(basecheck.BaseCheck):
             self.state["tasks"][key]["last_event"] = f"{kind}: {short(detail.get('detail', ''), 160)}".rstrip(": ")
 
     def spec(self, key: str) -> plans.TaskSpec:
-        return self.plan.task(key)
+        """The plan's task, owning also the paths an `unblock --own` added (state: owns_added),
+        so the scope check, the worker's brief and the PR body all read one list."""
+        spec = self.plan.task(key)
+        added = [p for p in self.state["tasks"][key].get("owns_added") or [] if p not in spec.owns]
+        return dataclasses.replace(spec, owns=[*spec.owns, *added]) if added else spec
 
     def setphase(self, t: dict[str, Any], phase: str, **fields: Any) -> None:
         if t["phase"] != phase:
@@ -347,6 +352,12 @@ class Engine(basecheck.BaseCheck):
             if t.get("job"):
                 path.write_text(json.dumps(command))   # its job is still stopping: apply next tick
                 continue
+            own = [p for p in command.get("own") or [] if p not in (t.get("owns_added") or [])]
+            if own and t["phase"] != "merged":
+                # Checked by the CLI against every task that may run at the same time. Applied even
+                # when a second unblock finds the task already back at work: the paths are the owner's.
+                t["owns_added"] = sorted({*(t.get("owns_added") or []), *own})
+                self.event(t["key"], "owns-added", detail=", ".join(own))
             rechecking = t["phase"] == "base_wait" and t.get("held_on")   # a merge moved a held task here
             if t["phase"] not in ("blocked", "failed") and not rechecking:
                 self.event(t["key"], "unblock-ignored", detail=f"the task is {t['phase']}, not blocked")
@@ -917,6 +928,10 @@ class Engine(basecheck.BaseCheck):
         else:
             gate_line, unverified = "pending", "the repository gate (running after this PR opened)"
         owns = ", ".join(f"`{p}`" for p in spec.owns)
+        added = t.get("owns_added") or []
+        if added:
+            owns += (f" ({', '.join(f'`{p}`' for p in added)} added by the owner with "
+                     f"`unblock --own` after the plan was made)")
         body = [spec.description.strip(), "", f"**Acceptance:** {spec.acceptance.strip()}", "",
                 "## What the dispatcher checked", "",
                 f"- Scope: every changed path is inside {owns}.",

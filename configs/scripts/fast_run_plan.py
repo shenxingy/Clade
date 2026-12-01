@@ -137,6 +137,18 @@ class Plan:
                 return spec
         raise KeyError(key)
 
+    def upstream(self, key: str) -> set[str]:
+        """Every task `key` waits for, directly or through others. Two tasks may own the same
+        path when one is upstream of the other: they never run at once (tasks.py's rule)."""
+        found: set[str] = set()
+        stack = list(self.task(key).depends_on)
+        while stack:
+            dep = stack.pop()
+            if dep not in found:
+                found.add(dep)
+                stack.extend(self.task(dep).depends_on)
+        return found
+
     def ledger_plan(self) -> dict[str, Any]:
         """The graph tasks.py imports: its seven fields only, in plan order."""
         return {"plan_id": self.plan_id,
@@ -164,6 +176,17 @@ class Plan:
 
 def _norm(path: str) -> PurePosixPath:
     return PurePosixPath(path)
+
+
+def owns_entry_problem(path: Any) -> str | None:
+    """Why `path` cannot be an owns entry, or None: tasks.py's rule (a literal relative path,
+    without parent traversal or globs), and never the repository root. `unblock --own` takes
+    a path no compiler sees, so this is the whole check there."""
+    if not isinstance(path, str) or not path or _norm(path) == PurePosixPath("."):
+        return f"owns entry {path!r} must name a real path, not the repository root"
+    if _norm(path).is_absolute() or ".." in _norm(path).parts or any(c in path for c in "*?[]\\"):
+        return f"owns entry {path!r} must be a literal relative path, without parent traversal or globs"
+    return None
 
 
 def in_scope(path: str, owns: list[str]) -> bool:
@@ -274,8 +297,9 @@ def _task_problems(index: int, raw: Any) -> list[str]:
                         "nothing cannot change anything")
     else:
         for path in owns:
-            if not isinstance(path, str) or not path or _norm(path) == PurePosixPath("."):
-                problems.append(f"{where}: owns entry {path!r} must name a real path, not the repository root")
+            problem = owns_entry_problem(path)
+            if problem:
+                problems.append(f"{where}: {problem}")
     runtime = raw.get("runtime", "any")
     if runtime != "any" and runtime not in RUNTIMES:
         problems.append(f"{where}: runtime must be any or one of {list(RUNTIMES)}")
