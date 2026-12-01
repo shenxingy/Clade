@@ -4886,9 +4886,85 @@ Left out of it on purpose:
   self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
   a small plan (two levels, four or more tasks) with the real `gh` and
   `land-pr.py`, on a repository bound to Beads through `/tasks`.
+  **2026-11-30, the owner's first real runs:** ten runs in three private
+  repositories, all with the real `gh`.
+  - In two of them `land-pr.py` merged 18 pull requests from four runs. Claude
+    workers made 12, Codex 3 and Kimi 3.
+  - One of those four was a two-level plan of three tasks. A three-level plan of
+    four tasks was still running.
+  - The third repository lands through its own command, which holds each
+    merge for a release slot (the exit 18 item below).
+  - Still not covered: every run kept the local ledger, so a run bound to Beads
+    through `/tasks` is untested. Every run gated with its repository's own gate
+    command, not `ci-local.py`.
+  - The runs found the defect fixed by #329 (a failed head tested again with
+    nothing changed) and the next two items.
+  **2026-12-01, a run on this repository:** two tasks in two levels (task
+  `red-base` depended on `land-refused`), bound to Beads through `/tasks`,
+  gated with `ci-local.py`, and landed with the real `gh` and `land-pr.py`.
+  - Both tasks merged, as #331 and #342, 11 hours after the run started. For
+    5 h 42 min of that the run waited for the owner, over two blocks.
+  - Both blocks were right. `land-refused` blocked because the base failed
+    the gate: the self-test timed the loaded host (fixed by #340). `red-base`
+    blocked because its plan did not own the three files that state the
+    script count. `unblock --own` (#341) gave them to it, and its next
+    attempt merged.
+  - Still not covered: two tasks of one Beads-bound run at once (this plan was
+    a chain), and Codex or Kimi workers here (both tasks ran on Claude).
+- [x] 🟠 **A base that fails the gate fails every task.** On 2026-11-30 the base
+  itself failed the gate in two private repositories: a UI test in one, a
+  browser test in the other.
+  - In one, both tasks gated so far went red on that test, after 14 min 40 s
+    and 18 min 29 s. One task's next worker showed that the test fails on the
+    base too, and committed nothing. The owner stopped the run before the
+    other task's worker finished.
+  - In the other, four tasks' workers each found the same browser test failing
+    outside their files, two of them on a clean checkout of the base, and
+    blocked with `BLOCKED:`.
+  - Each worker had to find the same fact on its own, one attempt at a time.
+  - Agreed by the owner on 2026-11-30, and being built by a fast-run run on
+    this repository (task `red-base`): when a gate fails, run the same gate
+    once on the task's base commit. A head that fails exactly the steps the
+    base fails is held, and the red base is reported once per run. A head
+    that fails other steps goes back to its worker, told which steps fail on
+    the base too. A merge in the run checks the base again and releases the
+    tasks it fixed. Reading a `mainline-ci.py` record instead of running the
+    gate on the base is left for later.
+  **Done 2026-12-01 (#342)**, built by that run's task `red-base`, behind the
+  new setting `check_base` (default true). The base is gated once per base
+  commit per run. Each red base is reported once, however many tasks it
+  holds, and a merge in the run gates the new tip and releases every held
+  task whose steps pass there.
+- [ ] 🔵 **The base check could read a `mainline-ci.py` record.** When a gate
+  fails, fast-run gates the task's base commit itself (#342), which costs one
+  full gate per red base. Where `mainline-ci.py` already holds a record of
+  that exact tree, read its verdict and failed steps instead.
+- [x] 🟡 **A forge refusal (`land-pr.py` exit 18) blocks the task.** On
+  2026-11-30, one repository's land command refused merges until a release
+  slot was free. Four tasks there blocked after a green gate, and wait for
+  `unblock`. Agreed by the owner on 2026-11-30, and being built by the same
+  run (task `land-refused`): on exit 18, run the land again with the same gate
+  record after a growing delay, and block only after `land_refused_minutes`.
+  **Done 2026-12-01 (#331)**, built by that run's task `land-refused`.
 - [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
   against new runs' overlap check until it is resumed or its run directory is
   deleted by hand.
+- [ ] 🟡 **A scoped job can be measured by the dispatcher's own scope.** This
+  was found by reading the code on 2026-12-01. It was not observed.
+  - `job_usage()` keeps the first cgroup path it reads for a scoped job if that
+    path ends in `.scope`.
+  - The job's pid is `systemd-run --scope` itself. It sits in the dispatcher's
+    cgroup until it moves itself into the new scope.
+  - Under `systemd --user`, the normal path, the dispatcher's cgroup ends in
+    `.service` and is ignored.
+  - A dispatcher started with `--no-systemd` from a terminal runs in a `.scope`
+    of its own. If it reads before the move, it measures its own CPU and memory
+    as the worker's. The stall check reads that CPU time, and the memory peak
+    feeds the estimate admission uses for the next job of that kind.
+  - `job_lifecycle` in the self-test only checks that the path ends in
+    `.scope`, so it cannot tell the two apart.
+  - Fix: never accept the dispatcher's own cgroup as the job's. Test it by
+    giving `job_cgroup` the parent's scope on its first read.
 - [ ] 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
   override the private config, so a plan can raise `worker_memory_max_gib` or
   the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
