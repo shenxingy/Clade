@@ -103,6 +103,33 @@ def flow_names(text: str) -> list[str]:
     return [name for name, _ in flow_items(text)]
 
 
+def block_text(lines: list[str], folded: bool = False) -> str:
+    """The value of a `|` or `>` block scalar, from the raw lines under its key.
+
+    Dedented, and for `>` folded as YAML folds it: the break between two lines
+    that start without a space becomes one space, a break before blank lines is
+    dropped and each blank line stays a newline, and a more-indented line keeps
+    the breaks on both sides. ci-local.py ran a `run: >-` step as the bare
+    redirect `>-`, which exits 0, so the step passed without running."""
+    body = [ln for ln in lines if ln.strip()]
+    if not body:
+        return ""
+    pad = min(_indent(ln) for ln in body)
+    text = "\n".join(ln[pad:] if ln.strip() else "" for ln in lines).strip("\n")
+    if not folded:
+        return text
+    out, gap, last = "", "", ""
+    for line in text.split("\n"):
+        if not line:
+            gap += "\n"
+            continue
+        if out:
+            plain = not last[:1].isspace() and not line[:1].isspace()
+            out += (gap or " ") if plain else "\n" + gap
+        out, gap, last = out + line, "", line
+    return out
+
+
 # ─── 1. Runner labels ────────────────────────────────────────────────────────
 # A label names an OS when it holds one of these words, whatever its case:
 # the self-hosted OS labels (macOS, Linux, Windows), the hosted images
