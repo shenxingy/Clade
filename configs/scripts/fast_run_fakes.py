@@ -194,6 +194,9 @@ def agent(argv: list[str]) -> int:
         rc = 1
     elif name == "blocked":
         report.write_text(f"BLOCKED: {arg}\nI stopped here.\n")
+    elif name == "decline":
+        # Judges the failure not its own (red on the base too, say): reports why, commits nothing.
+        report.write_text(f"{arg}\nNo code changes in this attempt.\n")
     elif name == "crash":
         sys.stderr.write("Traceback (most recent call last):\nRuntimeError: the fake agent crashed\n")
         rc = 2

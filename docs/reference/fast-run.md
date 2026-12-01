@@ -99,7 +99,9 @@ A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
 (lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then
 lands with `land-pr.py --allow-partial`. One gate per head: a conflict
 resolution is a new head and gets a new gate, and nothing is re-gated because
-main moved.
+main moved. Nor is a head tested again after it failed: an attempt that commits
+nothing after a failed verify, gate or merge is not verified, gated or landed a
+second time.
 
 ## How it keeps going
 
@@ -116,6 +118,11 @@ main moved.
   runtime with a free slot, through a ledger handoff.
 - **A worker that writes `BLOCKED: <reason>`** as its report's first line stops
   the task for a human. Independent tasks keep running; only its dependents wait.
+- **A worker that exits 0 with no new commit** after a failed verify, gate or
+  merge stops the task the same way, with its report as the reason: the usual
+  cause lies outside the task, such as a test that fails on the base too, or a
+  broken machine. `unblock` lets that same commit run once more. A worker that
+  crashed, or was stopped, before committing goes back with the same failure.
 - **A dispatcher crash or reboot** loses nothing: state is written every tick,
   and a restarted daemon re-adopts jobs that are still running (by pid, process
   start time and boot id) instead of starting them again. Under systemd the
