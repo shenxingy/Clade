@@ -14,9 +14,11 @@ network, the owner's git config, ~/.clade, or systemd (the daemon scenario runs
 it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's memory or
 load: every dispatcher measures a fixed host instead (the daemon `unblock`
 starts gets one through CLADE_FAST_RUN_FIXED_HOST), and the admission gates are
-checked against fixed hosts of their own. No check times this host either: a
-check reads the dispatcher's own record, and a limit on a whole run only
-catches a hang, stretched on a loaded host (hang_guard).
+checked against fixed hosts of their own. Nor does a check time this host: it
+reads the dispatcher's own record. The waits left on this host's clock allow far
+more than a busy host needs: a limit on a whole run only catches a hang and
+stretches on a loaded host (hang_guard), a TERM has 3 s to stop a job that the
+KILL would stop at 10, and two workers have 10 s to meet.
 
     python3 fast-run.py <the self-test flag> [--only NAME,NAME] [--keep]
 
