@@ -11,7 +11,8 @@ once, or which head a gate checked.
 
   agent   a worker: reads its brief on stdin, finds its owned file in it, and
           commits, stalls, rate-limits or reports BLOCKED as scripted
-  gh      pr list | create | edit | view, over a JSON file instead of a forge
+  gh      pr list | create | view, and the REST body edit (api PATCH .../pulls/N), over a JSON
+          file instead of a forge; `pr edit` fails as gh 2.45 does on GitHub today
   land    land-pr.py's contract: refuses a red, stale or uncertified record (its
           exit codes), merges with `git merge-tree` (17 on a conflict) and squashes
           onto the remote's main
@@ -286,9 +287,27 @@ def gh(argv: list[str]) -> int:
         print(f"https://example.invalid/pull/{n}")
         return 0
     if argv[:2] == ["pr", "edit"]:
+        # What gh 2.45 answers to every `pr edit` since GitHub retired Projects (classic), read back from
+        # `gh pr view N --json projectCards`. The engine must change a body without it.
+        sys.stderr.write("GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience, "
+                         "see: https://github.blog/changelog/2024-05-23-sunset-notice-projects-classic/. "
+                         "(repository.pullRequest.projectCards)\n")
+        return 1
+    if argv[:1] == ["api"]:
+        # Only the call fast_run_git.edit_pr_body makes:
+        #   api --method PATCH repos/{owner}/{repo}/pulls/N -F body=@FILE --silent
+        prefix = "repos/{owner}/{repo}/pulls/"
+        if (len(argv) != 7 or argv[1:3] != ["--method", "PATCH"] or not argv[3].startswith(prefix)
+                or not argv[3][len(prefix):].isdigit() or argv[4] != "-F" or not argv[5].startswith("body=@")
+                or argv[6] != "--silent"):
+            sys.stderr.write(f"fake gh: unsupported api call {argv}\n")
+            return 2
         with Forge() as forge:
-            pr = forge["prs"][argv[2]]
-            pr["body"] = Path(flag(argv, "--body-file")).read_text()
+            pr = forge["prs"].get(argv[3][len(prefix):])
+            if pr is None:
+                sys.stderr.write("gh: Not Found (HTTP 404)\n")
+                return 1
+            pr["body"] = Path(argv[5][len("body=@"):]).read_text()
             pr["edits"] += 1
         return 0
     if argv[:2] == ["pr", "view"]:

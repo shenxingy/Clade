@@ -287,6 +287,7 @@ versioning for the `clade-mcp` Python package and tagged public releases.
   history keeps (`--usage ~/.claude.json`) or the stock situation
   (`--no-overrides`). After the change a 200k Haiku session picked the intended
   skill for all seven prompts aimed at the newest skills.
+- fast-run changes an open pull request's body through the REST API (`gh api --method PATCH repos/{owner}/{repo}/pulls/N -F body=@file`) instead of `gh pr edit`. gh 2.45, the version an Ubuntu package still ships, asks GraphQL for the pull request's `projectCards` on every `pr edit`; GitHub refuses that field since it retired Projects (classic), so the edit always failed. The dispatcher retries the pull request step every 30 seconds and never blocks it, so a task whose body had to change after its pull request opened (the gate's result, a new attempt) waited forever with nothing to say so. On 2026-12-01, in a private repository, one such task waited 12 minutes on this step, from its push (03:17:38Z) to a daemon restart with a REST wrapper as its gh (03:29:28Z), and would have waited on. The self-test's fake gh now answers `pr edit` with gh 2.45's error, so a return to `gh pr edit` turns `attempts_run_out` red; that mutation is in `orchestrator/tests/can_fire/fast_run.py`. A run already started keeps the code it loaded: give it `settings.commands.gh` pointing at a wrapper, or restart its daemon after reinstalling.
 
 ### Added
 

@@ -251,6 +251,7 @@ semantic versioning。
   展示本机历史会保留什么（`--usage ~/.claude.json`）或默认情况
   （`--no-overrides`）。改动后，200k 的 Haiku 会话对七条针对最新技能的请求
   全部选中了预期技能。
+- fast-run 改用 REST 接口（`gh api --method PATCH repos/{owner}/{repo}/pulls/N -F body=@file`）更新已打开的 pull request 的描述，不再用 `gh pr edit`。gh 2.45（Ubuntu 软件包仍在发的版本）每次 `pr edit` 都会向 GraphQL 查询 pull request 的 `projectCards`；GitHub 停用 Projects (classic) 后拒绝这个字段，所以编辑总是失败。调度器每 30 秒重试一次 pull request 这一步，且从不把任务标为阻塞，于是 pull request 打开后描述还要再改的任务（门禁结果、新的一次尝试）会一直等下去，没有任何提示。2026-12-01 在一个私有仓库里，这样一个任务在这一步等了 12 分钟：从推送（03:17:38Z）到换上 REST 包装脚本作为 gh 并重启守护进程（03:29:28Z）；不处理的话会一直等下去。自测里的假 gh 现在对 `pr edit` 返回 gh 2.45 的报错，因此改回 `gh pr edit` 会让 `attempts_run_out` 变红；这个变异登记在 `orchestrator/tests/can_fire/fast_run.py`。已经启动的 run 仍用它加载时的代码：给它的 `settings.commands.gh` 指向一个包装脚本，或在重新安装后重启它的守护进程。
 
 ### 新增
 

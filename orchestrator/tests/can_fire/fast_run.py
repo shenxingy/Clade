@@ -184,6 +184,10 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("a worktree whose directory is gone is still removed",
          "    if path.exists() or registered_ref(repo, path) is not None:",
          "    if path.exists() or str(path) in registered_worktrees(repo):"),
+        ("a pull request body is replaced through the REST API, since gh 2.45 fails every `gh pr edit`",
+         '    gh(argv0, ["api", "--method", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-F", f"body=@{body}",\n'
+         '               "--silent"], cwd, env)',
+         '    gh(argv0, ["pr", "edit", str(number), "--body-file", str(body)], cwd, env)'),
     ],
     PLAN: [
         ("a task title must be a Conventional Commit",
