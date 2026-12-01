@@ -423,11 +423,13 @@ check "both identical-subset legacy entries gain markers" \
 section "dry-run parity — links at a second legacy key the migration did not retire"
 # The aries run: a basename entry held the links, the path-keyed entry migrated,
 # and the new key then claimed every linked slug. "ink" sorts before repo-...,
-# so the basename entry also links the unlinked profile first.
+# which in glob order alone let the basename entry take the unlinked profile
+# too (3 conflicts); named entries now link first, so the new key takes it and
+# the basename entry finds it taken.
 parity_fixture ink ink
-assert_parity "basename second key" 3
-assert_eq "$(target_of "$H/.claude-profiles/p2/projects/$(slug_of "$P")/memory")" "$L2" \
-  "the basename entry linked the empty profile before the new key reached it"
+assert_parity "basename second key" 2
+assert_eq "$(target_of "$H/.claude-profiles/p2/projects/$(slug_of "$P")/memory")" "$E" \
+  "the new key linked the empty profile although the basename entry sorts first"
 
 section "dry-run parity — two path-keyed entries, the linked one blocked by a clash"
 parity_fixture ink projects-ink2
@@ -464,6 +466,25 @@ printf 'test-host\tprojects/a.b\ntest-host\tprojects/a-b\n' > "$E/.project-paths
 assert_parity "one slug, two checkouts" 0
 assert_eq "$(target_of "$(memdir "$H" "$H/projects/a-b")")" "$E" "the shared slug is linked once, to the entry"
 
+section "dry-run parity — a planned key sorting before an existing named claimant"
+# Named entries link before basename ones, so glob order decides only among
+# named entries. projects/a.b and projects/a-b share one slug: the migration's
+# new key (owner/ab) sorts before the entry recording a-b (owner/zz), so the real
+# run links the new key; a dry run listing its planned key last would not.
+new_home
+PM="$H/store/projects-memory"
+git_repo "$H/projects/a.b"; git -C "$H/projects/a.b" remote add origin git@github.com:owner/ab.git
+git_repo "$H/projects/a-b"; git -C "$H/projects/a-b" remote add origin git@github.com:owner/zz.git
+L1="$PM/projects-a-b"; E="$PM/$(remote_key_of 'github.com/owner/ab')"; Z="$PM/$(remote_key_of 'github.com/owner/zz')"
+mkdir -p "$L1" "$Z" "$(dirname "$(memdir "$H" "$H/projects/a.b")")"
+printf 'projects/a.b\n' > "$L1/.project-path"; printf 'ab\n' > "$L1/ab.md"
+printf 'github.com/owner/zz\n' > "$Z/.project-remote"; printf 'test-host\tprojects/a-b\n' > "$Z/.project-paths"
+printf 'zz\n' > "$Z/zz.md"
+check "precondition: the planned key sorts before the existing named entry" \
+  test "$(printf '%s\n' "$Z/" "$E/" | sort | head -1)" = "$E/"
+assert_parity "planned key before a named claimant" 1
+assert_eq "$(target_of "$(memdir "$H" "$H/projects/a.b")")" "$E" "the planned key, first in glob order, took the shared slug"
+
 section "dry-run parity — a migration into an EXISTING entry, links at a basename key"
 # The destination is on disk (another host's checkout only), so the planned
 # migration must not list it a second time: a second visit would reach every
@@ -471,7 +492,7 @@ section "dry-run parity — a migration into an EXISTING entry, links at a basen
 parity_fixture ink ink
 mkdir -p "$E"; printf 'github.com/owner/ink\n' > "$E/.project-remote"
 printf 'other-host\tprojects/ink\n' > "$E/.project-paths"
-assert_parity "existing destination, basename second key" 3
+assert_parity "existing destination, basename second key" 2
 
 section "dry-run parity — an adoption, then its link in another profile"
 # A host's first run: the new entry an adoption creates is linked into every
@@ -643,7 +664,7 @@ new_home
 PM="$H/store/projects-memory"
 parity_project ink ink
 parity_project zap zap
-assert_parity "two aries-shaped projects" 5
+assert_parity "two aries-shaped projects" 4
 
 section "dry-run parity — two projects, each adopted from two profiles"
 # Each project's second copy is compared with the copy planned into its own key,
