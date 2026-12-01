@@ -14,7 +14,11 @@ network, the owner's git config, ~/.clade, or systemd (the daemon scenario runs
 it with CLADE_FAST_RUN_SCOPES=0), and no scenario waits on this host's memory or
 load: every dispatcher measures a fixed host instead (the daemon `unblock`
 starts gets one through CLADE_FAST_RUN_FIXED_HOST), and the admission gates are
-checked against fixed hosts of their own.
+checked against fixed hosts of their own. Nor does a check time this host: it
+reads the dispatcher's own record. The waits left on this host's clock allow far
+more than a busy host needs: a limit on a whole run only catches a hang and
+stretches on a loaded host (hang_guard), a TERM has 3 s to stop a job that the
+KILL would stop at 10, and two workers have 10 s to meet.
 
     python3 fast-run.py <the self-test flag> [--only NAME,NAME] [--keep]
 
@@ -35,9 +39,12 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 HERE = Path(__file__).absolute().parent
 if str(HERE) not in sys.path:
@@ -83,6 +90,23 @@ def check(condition: Any, message: str) -> None:
         raise Failure(message)
 
 
+def hang_guard(seconds: float) -> float:
+    """A limit that only catches a hang: `seconds`, stretched up to 3 times on a loaded host.
+
+    Every scenario runs at once, beside whatever else the host runs, and no check may time the
+    host instead of the dispatcher. Measured 2026-12-01 on a 32-core host: with eight
+    self-tests at once, the slowest scenario took 30 s at 3.3 to 4.6 per CPU, and about 50 s
+    at 4.4 to 5.7, past 45 s; fixed limits of 15 s had already failed correct runs. The
+    stretch starts at 2 per CPU, and a hang still fails within 135 s, inside the 180 s that
+    test_self_tests_can_fire.py gives a whole self-test.
+    """
+    try:
+        per_cpu = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (AttributeError, OSError):   # no load average on this platform, or none readable
+        per_cpu = 0.0
+    return seconds * min(3.0, max(1.0, per_cpu / 2))
+
+
 def refused(call: Callable[[], Any], *needles: str, kind: type[BaseException] = Exception) -> str:
     """Run `call`, require it to raise `kind` whose text holds every needle; return the text."""
     try:
@@ -124,7 +148,16 @@ def configure_env(root: Path) -> None:
                        "CLADE_FAST_RUN_SCOPES": "0",
                        "CLADE_FAST_RUN_FIXED_HOST": json.dumps(DAEMON_HOST),
                        # A worker must never inherit this: a nested `claude -p` refuses to start.
-                       "CLAUDECODE": "1"})
+                       "CLAUDECODE": "1",
+                       # What this self-test sees when a dispatcher gates a base commit of this very
+                       # repository: no job may pass it on, or every fake ci answers as the base.
+                       "CLADE_FAST_RUN_BASE": "an outer run's base commit",
+                       # And what it inherits inside a fast-run worker, whose brief runs this self-test.
+                       # Every job sets its own; a mutant that skips that once wrote "wrote b.txt (ok)"
+                       # into the real worker's report (2026-12-01). Now it can only reach this scratch dir.
+                       "CLADE_FAST_RUN_REPORT": str(root / "outer-worker-report.md"),
+                       "CLADE_FAST_RUN_RUN": "an outer run", "CLADE_FAST_RUN_TASK": "an outer task",
+                       "CLADE_WORKER_TASK_ID": "an outer worker"})
 
 
 # ─── A scenario's world ───────────────────────────────────────────────
@@ -211,13 +244,14 @@ class World:
         return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick,
                               probe=probe or (lambda: dict(HOST)))
 
-    def run(self, run_dir: Path, *, seconds: float = 45, on_tick=None,
+    def run(self, run_dir: Path, *, on_tick=None,
             probe: Callable[[], dict[str, Any]] | None = None) -> engines.Engine:
         engine = self.engine(run_dir, on_tick, probe)
+        seconds = hang_guard(45)
         rc = engine.run(deadline=time.time() + seconds)
         if ABORT.is_set():
             raise Aborted()
-        check(rc == 0, f"the run did not finish within {seconds:g} s; phases {phases(engine)}; "
+        check(rc == 0, f"the run did not finish within {seconds:.0f} s; phases {phases(engine)}; "
                        f"waiting for {waits(engine.state)}; "
                        f"last events {[e['event'] for e in events(run_dir)[-8:]]}")
         failures = self.jsonl("git-failures")
@@ -240,6 +274,13 @@ class World:
     def gh(self) -> dict[str, Any]:
         path = self.dir / "fake" / "gh.json"
         return json.loads(path.read_text()) if path.is_file() else {"prs": {}}
+
+    def release(self, key: str) -> None:
+        """Let task `key`'s worker scripted `hold:N` go on (fast_run_fakes.py)."""
+        path = self.dir / "fake" / f"release-{key}"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
 
 
 def phases(engine: engines.Engine) -> dict[str, str]:
@@ -375,15 +416,20 @@ def red_verify_goes_back_with_its_output(root: Path) -> None:
 
 @scenario
 def stalled_worker_is_stopped_and_continued(root: Path) -> None:
+    """A worker silent for stall_seconds (1 s) is stopped by the stall check, not by its 9 s timeout.
+
+    The kill reason is the proof: had the timeout come first, it would have named itself. Until
+    2026-12-01 the scenario also had to end within 8 s of this host's clock, both attempts,
+    verify, gate and land; a loaded host took 14.3 s, on an unchanged base too. That timed the
+    host. Stopping a job on TERM, not on the KILL ten seconds later, is job_lifecycle's check.
+    """
     w = World(root, "stall")
     w.script({"agent": {"a": ["stall:60", "ok"]}})
-    started = time.time()
     e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}], stall_seconds=1.0)))
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
     first = e.state["tasks"]["a"]["history"][0]
     check((first.get("kill") or "").startswith("stall:"), f"attempt 1 ended by {first.get('kill')}, not the stall check")
     check("was stopped (stall:" in w.prompts("a")[1], "attempt 2 was not told why attempt 1 stopped")
-    check(time.time() - started < 8, f"a 1 s stall took {time.time() - started:.1f} s to clear")
 
 
 @scenario
@@ -425,7 +471,11 @@ def rate_limit_moves_to_another_runtime_free(root: Path) -> None:
     check([h["runtime"] for h in t["history"]] == ["claude", "codex"], f"runtimes {[h['runtime'] for h in t['history']]}")
     check(t["history"][0]["outcome"] == "rate-limited", f"attempt 1 outcome {t['history'][0]['outcome']}")
     check(t["attempt"] == 1, f"a rate limit spent an attempt: {t['attempt']} counted")
-    check(e.state["runtimes"]["claude"]["cooldown_until"] > time.time() + 30, "claude was not cooled down")
+    # Counted from when the dispatcher saw the limit, not from the end of the scenario, which a
+    # loaded host can reach more than 30 s later (2026-12-01).
+    seen = datetime.fromisoformat(t["history"][0]["ended"]).timestamp()
+    cooled = e.state["runtimes"]["claude"]["cooldown_until"] - seen
+    check(cooled >= 59, f"claude was cooled down for {cooled:.0f} s after its rate limit, not the 60 s set")
     handoff = ledger_task(run_dir, e, "a")["metadata"].get("clade_handoff") or {}
     check(handoff.get("from", "").startswith("claude-") and handoff.get("to", "").startswith("codex-"),
           f"the ledger shows no claude → codex handoff: {handoff}")
@@ -443,8 +493,10 @@ def red_and_flaky_gates_go_back(root: Path) -> None:
     check(len(prompts) == 3, f"{len(prompts)} attempts for a red, a flaky and a green gate")
     check("The repository gate is FAIL" in prompts[1], "attempt 2 was not told the gate failed")
     check("The repository gate is FLAKY" in prompts[2], "attempt 3 was not told the gate was flaky")
-    heads = [c["head"] for c in w.jsonl("ci-calls")]
+    heads = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
     check(len(heads) == 3 and len(set(heads)) == 3, f"the gate ran {len(heads)} times on {len(set(heads))} heads")
+    # The red gate also gated a's base once (green: the brief above is what it always was); FLAKY never does.
+    check([c["key"] for c in w.jsonl("ci-calls")].count("base") == 1, "the FAIL did not gate the base once")
     check(len([c for c in w.jsonl("gh-calls") if c["op"] == "create"]) == 1, "a second pull request was opened")
     task = ledger_task(run_dir, e, "a")
     check(task["status"] == "closed" and task["metadata"].get("clade_review"), "request-changes never reached the ledger")
@@ -469,6 +521,169 @@ def merge_conflict_goes_back(root: Path) -> None:
 
 
 @scenario
+def unchanged_head_is_not_tested_twice(root: Path) -> None:
+    # After a failed verify, gate or merge, an attempt that commits nothing leaves the same commit,
+    # which would fail the same way (2026-11-30: a test red on the base sent a worker back, it
+    # rightly changed nothing, and the dispatcher verified the same head again and would have
+    # re-run a 15-minute gate). Exit 0 blocks with the worker's report; a crash goes back without
+    # a verify or gate; the owner's unblock lets the same commit run once more. Runtimes are
+    # pinned because the fake's script counts calls per runtime.
+    w = World(root, "unchanged")
+    w.script({"agent": {"a": ["ok", "decline:testRelaunch fails on the base too"],
+                        "b": ["ok", "crash", "ok"],
+                        "c": ["bad", "decline:the verify fails on the base too"],
+                        "d": ["ok", "decline:the conflict is outside my files"]},
+              "ci": {"a": ["fail", "pass"], "b": ["fail", "pass"]},
+              "land": {"d": ["exit:17"]}})
+    run_dir = w.start(w.plan([{"key": "a", "runtime": "claude"}, {"key": "b", "runtime": "codex"},
+                              {"key": "c", "runtime": "claude"}, {"key": "d", "runtime": "codex"}]))
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked", "b": "merged", "c": "blocked", "d": "blocked"},
+          f"phases {phases(e)}; reasons {[t['reason'] for t in e.state['tasks'].values()]}")
+    for key, what, said in (("a", "gate", "testRelaunch fails on the base too"),
+                            ("c", "verify", "the verify fails on the base too"),
+                            ("d", "merge", "the conflict is outside my files")):
+        reason = e.state["tasks"][key]["reason"] or ""
+        check(f"committed nothing after the {what} failed" in reason and said in reason,
+              f"{key} blocked with {reason!r}")
+    seen = events(run_dir)
+
+    def ran(key: str, kind: str) -> int:
+        return sum(1 for x in seen if x.get("task") == key and x.get("event") == kind)
+
+    gates = {k: [c["head"] for c in w.jsonl("ci-calls") if c["key"] == k] for k in "abcd"}
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "d"]
+    check(ran("a", "verify") == 1 and len(gates["a"]) == 1,
+          f"a's unchanged head ran again: {ran('a', 'verify')} verifies, gates on {gates['a']}")
+    check(ran("c", "verify") == 1, f"c's unchanged head was verified {ran('c', 'verify')} times")
+    check(ran("d", "verify") == 1 and len(gates["d"]) == 1 and len(lands) == 1,
+          f"d's unchanged head ran again: {ran('d', 'verify')} verifies, {len(gates['d'])} gates, {len(lands)} lands")
+    check(ran("b", "verify") == 2 and len(gates["b"]) == 2 and len(set(gates["b"])) == 2,
+          f"b's crash was verified or gated: {ran('b', 'verify')} verifies, gates on {gates['b']}")
+    brief = w.prompts("b")[2]
+    check("committed nothing, so this still stands" in brief and "AssertionError: boom" in brief,
+          "b's third brief lost the gate failure it was given")
+    check("not tested again on the same commit" in w.prompts("a")[1], "a retry's brief does not say so")
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / "1-unblock-a.json").write_text(json.dumps(
+        {"op": "unblock", "task": "a", "note": "testRelaunch is fixed on main", "reset_attempts": False,
+         "clear_runtimes": False}))
+    e = w.run(run_dir)
+    gated = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
+    check(e.state["tasks"]["a"]["phase"] == "merged" and len(gated) == 2 and len(set(gated)) == 1,
+          f"after unblock: a is {e.state['tasks']['a']['phase']}, gated on {gated}")
+    check("testRelaunch is fixed on main" in w.prompts("a")[2], "the unblock note did not reach the worker")
+
+
+FORGE_SAID = "Required status check \"build\" is expected; merging is blocked"
+
+
+@scenario
+def refused_merge_is_landed_again_without_a_new_gate(root: Path) -> None:
+    # land-pr exit 18 is the forge refusing the merge: a required check still running, a review
+    # not given yet, a merge window (2026-11-30: four tasks of one run blocked at once on it while
+    # they waited for a release slot). The dispatcher lands again with the same gate record after
+    # a growing delay, and blocks with the forge's last answer only after land_refused_minutes.
+    # Runtimes are pinned because the fakes count calls per runtime. No check here times the host:
+    # task a gets the default hour, so its two retries never race the window, and b's window is
+    # read back from the dispatcher's own land-refused records.
+    refusal = f"exit:18:{FORGE_SAID}"
+
+    def lands(w: World, key: str) -> list[dict[str, Any]]:
+        return [c for c in w.jsonl("land-calls") if c["key"] == key]
+
+    def gates(w: World, key: str) -> list[str]:
+        return [c["head"] for c in w.jsonl("ci-calls") if c["key"] == key]
+
+    def landed_once_gated_once(w: World, key: str) -> None:
+        check(len(gates(w, key)) == 1 and len(w.prompts(key)) == 1,
+              f"{key}'s refused merge ran a new gate or worker: gates on {gates(w, key)}, "
+              f"{len(w.prompts(key))} briefs")
+        records = {c["argv"][c["argv"].index("--record") + 1] for c in lands(w, key)}
+        check(len(records) == 1, f"{key} landed with more than one gate record: {records}")
+
+    def refusals(run_dir: Path, key: str, since: int = 0) -> list[dict[str, Any]]:
+        return [x for x in events(run_dir)[since:] if x.get("task") == key and x.get("event") == "land-refused"]
+
+    wa = World(root, "refused")
+    wa.script({"land": {"a": [refusal, refusal, "merge"]}})
+    run_a = wa.start(wa.plan([{"key": "a", "runtime": "claude"}]))
+    e = wa.run(run_a)
+    check(phases(e) == {"a": "merged"}, f"phases {phases(e)}; reason {e.state['tasks']['a']['reason']}")
+    landed_once_gated_once(wa, "a")
+    check(len(lands(wa, "a")) == 3, f"a was landed {len(lands(wa, 'a'))} times, not 3")
+    seen_a = refusals(run_a, "a")
+    check(len(seen_a) == 2 and all(x.get("retry") for x in seen_a) and FORGE_SAID in seen_a[-1].get("detail", ""),
+          f"a's refusals were not logged, retried, with the forge's answer: {seen_a}")
+
+    w = World(root, "refused-window")
+    w.script({"land": {"b": [refusal]}})
+    run_dir = w.start(w.plan([{"key": "b", "runtime": "codex"}], land_refused_minutes=0.05))
+    e = w.run(run_dir)
+    check(phases(e) == {"b": "blocked"}, f"phases {phases(e)}; reason {e.state['tasks']['b']['reason']}")
+    landed_once_gated_once(w, "b")
+    b = e.state["tasks"]["b"]
+    reason = b["reason"] or ""
+    count = len(lands(w, "b"))
+    seen = refusals(run_dir, "b")
+    # The first refusal always fits the window (its delay is shorter), so b is landed at least twice
+    # however slow the host is; every land is one record, and only the last one stops retrying.
+    check(count >= 2 and [x.get("refusal") for x in seen] == list(range(1, count + 1)),
+          f"b was landed {count} times with refusal records {[x.get('refusal') for x in seen]}")
+    early = [x for x in seen[:-1]
+             if not (x["retry"] and x["window"] == 3.0 and x["elapsed"] + x["delay"] <= x["window"])]
+    check(not early, f"b blocked or retried against its window before it had passed: {early}")
+    last = seen[-1]
+    check(not last["retry"] and last["elapsed"] + last["delay"] > last["window"],
+          f"b's last refusal did not end its window: {last}")
+    check(f"refused to merge PR #{b['pr']} {count} time(s)" in reason and FORGE_SAID in reason,
+          f"b blocked after {count} lands with {reason!r}")
+    check(b["resume_phase"] == "landing", f"b resumes in {b['resume_phase']}, not landing")
+
+    # The unblock resets the clock: the forge refuses once more, and that is retried, not blocked.
+    w.script({"land": {"b": [refusal] * (count + 1) + ["merge"]}})
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / "1-unblock-b.json").write_text(json.dumps(
+        {"op": "unblock", "task": "b", "note": "the build check is required again", "reset_attempts": False,
+         "clear_runtimes": False}))
+    before = len(events(run_dir))
+    e = w.run(run_dir)
+    after = events(run_dir)[before:]
+    check(e.state["tasks"]["b"]["phase"] == "merged" and len(lands(w, "b")) == count + 2,
+          f"after unblock: b is {e.state['tasks']['b']['phase']} ({e.state['tasks']['b']['reason']}) "
+          f"after {len(lands(w, 'b')) - count} more lands")
+    again = refusals(run_dir, "b", before)
+    check([(x.get("refusal"), x.get("retry")) for x in again] == [(1, True)]
+          and not any(x.get("task") == "b" and x.get("event") == "blocked" for x in after),
+          f"b's refusal after the unblock was not retried on a fresh clock: {again}")
+    landed_once_gated_once(w, "b")
+
+    # Refused lands are counted apart: a git or gh failure after two refusals is still retried.
+    t = e.state["tasks"]["b"]
+    log = w.dir / "land-20.log"
+    log.write_text("land: gh failed\n")
+    for refused_tries, retried in ((2, True), (0, False)):
+        probe = dict(t, phase="landing", land_tries=3, land_refused_tries=refused_tries, not_before=0.0,
+                     waiting_for=None)
+        e.state["tasks"]["b"] = probe
+        e.after_land(probe, {"log": str(log)}, "exited", 20, time.time())
+        check((probe["phase"] == "landing" and probe["not_before"] > 0) == retried,
+              f"exit 20 on the third land with {refused_tries} refused: {probe['phase']} "
+              f"({probe.get('waiting_for') or probe.get('reason')})")
+
+
+@scenario
+def refused_merge_blocks_at_once_without_a_window(root: Path) -> None:
+    w = World(root, "refused0")
+    w.script({"land": {"a": [f"exit:18:{FORGE_SAID}", "merge"]}})
+    e = w.run(w.start(w.plan([{"key": "a", "runtime": "claude"}], land_refused_minutes=0)))
+    reason = e.state["tasks"]["a"]["reason"] or ""
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "a"]
+    check(phases(e) == {"a": "blocked"} and len(lands) == 1 and "1 time(s)" in reason and FORGE_SAID in reason,
+          f"land_refused_minutes 0: a is {phases(e)['a']} after {len(lands)} lands, reason {reason!r}")
+
+
+@scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")
     note = "the staging password is in the team vault"
@@ -484,8 +699,8 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     check(summary[2] == "**1 of 3 tasks merged; 1 need you and 1 wait on them.**", f"summary opens with {summary[:3]}")
     # The owner answers: `unblock` starts a real daemon process, as it would for them.
     CLI.cmd_unblock(SimpleNamespace(repo=str(w.repo), run="st-blocked", task="b", note=note,
-                                    reset_attempts=False, clear_runtimes=False, no_systemd=True))
-    deadline = time.time() + 45
+                                    reset_attempts=False, clear_runtimes=False, own=[], no_systemd=True))
+    deadline = time.time() + hang_guard(45)
     state: dict[str, Any] = {}
     while time.time() < deadline:
         state = json.loads((run_dir / "state.json").read_text())
@@ -516,12 +731,73 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     check(w.remote_file("c.txt") == "good\n", "c did not run once b merged")
 
 
+@contextmanager
+def daemon_lock_held(run_dir: Path) -> Iterator[None]:
+    """Another process holds the run's daemon lock, as a live dispatcher does, so the CLI's
+    `unblock` only queues its command and starts no daemon of its own."""
+    holder = subprocess.Popen([sys.executable, "-S", "-c",
+                               "import fcntl, sys; f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+                               "print('held', flush=True); sys.stdin.read()", str(run_dir / "daemon.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout is not None and holder.stdin is not None  # both are PIPE above
+    try:
+        check(holder.stdout.readline().strip() == "held", "the lock-holder fixture did not take the lock")
+        yield
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+
+
+@scenario
+def unblock_adds_a_file_to_a_task(root: Path) -> None:
+    """A worker that needs a file outside its task reports BLOCKED, and `unblock --own` lets it in.
+
+    Until 2026-12-01 nothing could: the scope check reads the whole branch, so a file the owner
+    committed for the task went back as out of scope, and a follow-up run for the file was
+    refused while the blocked task held the rest. That day a worker stopped at a count of
+    scripts that docs/facts.json states, a file its task did not own.
+    """
+    w = World(root, "own")
+    w.script({"agent": {"a": ["blocked:other.txt is outside my files", "outside"], "b": ["blocked:needs a key"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b"}, {"key": "c", "depends_on": ["a"]}]))
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked", "b": "blocked", "c": "waiting"}, f"phases {phases(e)}")
+    # Refused, with nothing queued: a path b holds (nothing orders a and b), the root, a path
+    # outside the repository, and a path an unfinished task of another run holds.
+    w.start(w.plan([{"key": "x", "owns": ["held.txt"]}], plan_id="st-own-2"))
+    for paths, needles in ((["b.txt"], ("task b (blocked)", "b.txt")), (["."], ("repository root",)),
+                           (["../up.txt"], ("parent traversal",)), (["held.txt"], ("run st-own-2", "held.txt"))):
+        refused(partial(CLI.queue_unblock, run_dir, "a", own=paths), *needles, kind=CLI.Refused)
+    check(not list((run_dir / "commands").glob("*")), "a refused unblock --own queued a command")
+    # Accepted through the command line: other.txt, and c.txt, which c owns but c waits for a.
+    # a.txt is a's already and adds nothing.
+    with daemon_lock_held(run_dir):
+        rc = CLI.main(["unblock", "--repo", str(w.repo), "--run", "st-own", "--task", "a", "--note",
+                       "other.txt is yours now", "--own", "other.txt", "--own", "c.txt", "--own", "a.txt"])
+    check(rc == 0, f"unblock --own exited {rc}")
+    queued = [json.loads(p.read_text()) for p in (run_dir / "commands").glob("*.json")]
+    check([q.get("own") for q in queued] == [["c.txt", "other.txt"]], f"queued {queued}")
+    # The run holds other.txt from the moment the owner asks, not from the daemon's next tick.
+    refused(lambda: w.start(w.plan([{"key": "y", "owns": ["other.txt"]}], plan_id="st-own-3")),
+            "run st-own task a", "other.txt", kind=CLI.Refused)
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "merged", "b": "blocked", "c": "merged"}, f"after unblock --own: phases {phases(e)}")
+    check(w.remote_file("other.txt") == "not mine\n", "the file the owner added did not reach main")
+    check(e.state["tasks"]["a"]["owns_added"] == ["c.txt", "other.txt"],
+          f"owns_added {e.state['tasks']['a']['owns_added']}")
+    check("  - other.txt" in w.prompts("a")[1], "the brief after unblock --own does not list the added file")
+    body = (run_dir / "pr" / "a.md").read_text()
+    check("`other.txt`" in body and "added by the owner" in body, f"the PR body hides the added files: {body[:700]}")
+    check(any(x["event"] == "owns-added" and "other.txt" in x.get("detail", "") for x in events(run_dir)),
+          "no owns-added event")
+
+
 @scenario
 def attempts_run_out(root: Path) -> None:
     w = World(root, "exhausted")
     w.script({"agent": {"a": ["nocommit"]}})
     run_dir = w.start(w.plan([{"key": "a"}], max_attempts=2))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "failed"}, f"phases {phases(e)}")
     check(len(w.jsonl("agent-calls")) == 2, f"{len(w.jsonl('agent-calls'))} attempts with max_attempts 2")
     summary = (run_dir / "summary.md").read_text().splitlines()
@@ -536,7 +812,7 @@ def attempts_run_out(root: Path) -> None:
     (run_dir / "commands").mkdir(exist_ok=True)
     (run_dir / "commands" / "1-unblock-a.json").write_text(json.dumps(
         {"op": "unblock", "task": "a", "note": "fixed", "reset_attempts": False, "clear_runtimes": False}))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "merged"}, f"after unblock: phases {phases(e)}")
     t = e.state["tasks"]["a"]
     check(t["attempt"] == 1, f"an unblocked failed task restarts its count; attempt {t['attempt']}")
@@ -555,6 +831,10 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
             "st-overlap-1", "a.txt", kind=CLI.Refused)
     check(not (first.parent / "st-overlap-2").exists(), "a refused start left a run directory")
     w.start(w.plan([{"key": "y", "owns": ["b.txt"]}], plan_id="st-overlap-3"))
+    # A path an `unblock --own` added is held as the plan's own paths are, until the task merges.
+    (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "blocked", "owns_added": ["more.txt"]}}}))
+    refused(lambda: w.start(w.plan([{"key": "m", "owns": ["more.txt"]}], plan_id="st-overlap-7")),
+            "st-overlap-1", "more.txt", kind=CLI.Refused)
     (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "merged"}}}))
     w.start(w.plan([{"key": "x", "owns": ["a.txt"]}], plan_id="st-overlap-4"))
     refused(lambda: w.start(w.plan([{"key": "a"}], plan_id="st-overlap-1")), "already exists", kind=CLI.Refused)
@@ -588,8 +868,14 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
 
 @scenario
 def restarted_dispatcher_adopts_its_worker(root: Path) -> None:
+    """A dispatcher that restarts while its worker runs adopts it and launches no second one.
+
+    The worker holds until the restarted dispatcher has ticked once, so it is still running
+    when that dispatcher starts. Until 2026-12-01 it slept 1.5 s, and on a loaded host it
+    had ended before the restart came up: no `adopted` event, on an unchanged base too.
+    """
     w = World(root, "restart")
-    w.script({"agent": {"a": ["slow:1.5"]}})
+    w.script({"agent": {"a": ["hold:30"]}})
     run_dir = w.start(w.plan([{"key": "a"}]))
 
     class Crash(Exception):
@@ -601,15 +887,17 @@ def restarted_dispatcher_adopts_its_worker(root: Path) -> None:
 
     first = w.engine(run_dir, crash)
     try:
-        first.run(deadline=time.time() + 30)
-        if ABORT.is_set():
-            raise Aborted()
-        raise Failure("the first dispatcher never crashed")
-    except Crash:
-        pass
-    try:
-        e = w.run(run_dir)
+        try:
+            first.run(deadline=time.time() + hang_guard(30))
+            if ABORT.is_set():
+                raise Aborted()
+            raise Failure("the first dispatcher never crashed")
+        except Crash:
+            pass
+        # A dispatcher adopts its jobs before its first tick, so the release comes after that.
+        e = w.run(run_dir, on_tick=lambda engine: w.release("a"))
     finally:
+        w.release("a")   # a failure above must not leave the held worker waiting out its 30 s
         for proc in first.popens.values():
             proc.wait(timeout=30)
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
@@ -661,7 +949,7 @@ def logged_out_runtime_blocks_with_a_reason(root: Path) -> None:
     w = World(root, "auth")
     w.script({"agent": {"a": ["auth"]}})
     run_dir = w.start(w.plan([{"key": "a"}], slots={"claude": 1, "codex": 0, "kimi": 0}))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check(len(w.jsonl("agent-calls")) == 1, "a logged-out runtime was launched again")
     blockers = (run_dir / "blockers.md").read_text()
@@ -673,7 +961,7 @@ def partial_gate_blocks_without_opt_in(root: Path) -> None:
     w = World(root, "partial")
     w.script({"ci": {"a": ["partial"]}})
     run_dir = w.start(w.plan([{"key": "a"}]))
-    e = w.run(run_dir, seconds=15)
+    e = w.run(run_dir)
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check("macOS" in (e.state["tasks"]["a"]["reason"] or ""), f"reason {e.state['tasks']['a']['reason']}")
     check(not w.jsonl("land-calls"), "a PARTIAL gate reached land-pr")
@@ -714,6 +1002,7 @@ def plan_rules(root: Path) -> None:
     bad([raw_task("a")], "allows no worker", settings={"slots": {"claude": 0, "codex": 0, "kimi": 0}})
     bad([raw_task("a")], "unknown keys", settings={"speed": "max"})
     bad([raw_task("a")], "allow_partial", settings={"allow_partial": "yes"})
+    bad([raw_task("a")], "check_base must be true or false", settings={"check_base": "yes"})
     check(CLI.parse_slots("claude=1,codex=0") == {"claude": 1, "codex": 0}, "slot overrides misparsed")
     refused(lambda: CLI.parse_slots("gpt=3"), "runtime=count", kind=CLI.Refused)
     check(plans.in_scope("src/a.py", ["src"]) and not plans.in_scope("srcx/a.py", ["src"]), "in_scope is a prefix match")
@@ -859,15 +1148,22 @@ def job_lifecycle(root: Path) -> None:
           "status_file": str(folder / "done.status")}
     check(procs.job_state(me) == ("exited", 0), "a job whose status file exists still reads as running")
     if procs.systemd_user_ok():
-        scoped = procs.launch(["sleep", "1"], cwd=folder, env=dict(os.environ), log=folder / "scoped.log",
-                              status_file=folder / "scoped.status", wrapper=wrapper, scope=True, memory_max_gib=1,
-                              popens=popens)
-        usage = None
-        for _ in range(40):
-            usage = procs.job_usage(scoped)
-            if usage and scoped.get("cgroup"):
-                break
-            time.sleep(0.02)
+        # The job runs until its cgroup has been read. It was `sleep 1` until 2026-12-01, and on a
+        # loaded host it could end first: an ended scope's path reads "... (deleted)", so no
+        # cgroup was found.
+        go = folder / "scoped.go"
+        wait = 'n=0; while [ ! -e "$1" ] && [ "$n" -lt 1500 ]; do sleep 0.02; n=$((n + 1)); done'
+        scoped = procs.launch(["sh", "-c", wait, "sh", str(go)], cwd=folder, env=dict(os.environ),
+                              log=folder / "scoped.log", status_file=folder / "scoped.status", wrapper=wrapper,
+                              scope=True, memory_max_gib=1, popens=popens)
+        try:
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if procs.job_usage(scoped) and scoped.get("cgroup"):
+                    break
+                time.sleep(0.02)
+        finally:
+            go.touch()
         check(scoped["scoped"] and (scoped.get("cgroup") or "").endswith(".scope"), f"scoped job {scoped}")
         check(settle(scoped, popens) == ("exited", 0), "a scoped job did not exit 0")
 
@@ -979,6 +1275,17 @@ def git_paths_and_env_links(root: Path) -> None:
     check(not problems and not gitops.branch_exists(repo, "fast-run/t/x")
           and gitops.registered_ref(repo, worktree) is None,
           f"a worktree whose directory is gone was not cleaned up: {problems}")
+    # The base check's tree: detached at exactly the commit asked for. A leftover at another
+    # commit, or one with an untracked file, is replaced; the same clean tree is reused.
+    detached, later = root / "git-base", gitops.head(repo)
+    gitops.add_detached_worktree(repo, detached, base)
+    (detached / "stray.txt").write_text("left by a crash\n")
+    gitops.add_detached_worktree(repo, detached, base)
+    check(not (detached / "stray.txt").exists(), "a base worktree left dirty was reused")
+    gitops.add_detached_worktree(repo, detached, later)
+    check(gitops.head(detached) == later and gitops.registered_ref(repo, detached) == "",
+          f"a base worktree left at {base[:12]} was reused for {later[:12]}: HEAD {gitops.head(detached)[:12]}")
+    check(gitops.is_ancestor(repo, base, later) and not gitops.is_ancestor(repo, later, base), "is_ancestor misjudged")
     for line, want in (("- Env bootstrap: [the command]", None), ("- Env bootstrap: N/A", None),
                        ("- Env bootstrap: make deps", "make deps")):
         (repo / "CLAUDE.md").write_text(f"# x\n{line}\n")
@@ -993,6 +1300,7 @@ def main(argv: list[str]) -> int:
     if "--only" in argv:
         only = set(argv[argv.index("--only") + 1].split(","))
     keep = "--keep" in argv
+    import fast_run_selftest_base  # noqa: F401,E402  (the base check's scenarios register on import)
     selected = [fn for fn in SCENARIOS if not only or fn.__name__ in only]
     unknown = only - {fn.__name__ for fn in SCENARIOS}
     if unknown:

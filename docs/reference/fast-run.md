@@ -14,6 +14,7 @@ plan, validates it and starts it with the commands below.
 - [Quick start](#quick-start)
 - [The plan](#the-plan)
 - [What happens to one task](#what-happens-to-one-task)
+- [A red base](#a-red-base)
 - [How it keeps going](#how-it-keeps-going)
 - [How wide it runs](#how-wide-it-runs)
 - [Effort](#effort)
@@ -30,6 +31,7 @@ python3 $F validate plan.json        # the checks start runs, plus the width per
 python3 $F start plan.json           # import the graph, launch the daemon, return at once
 python3 $F status                    # every task's phase, and what needs you (newest run)
 python3 $F unblock --run ID --task KEY --note "the token is in the vault now"
+python3 $F unblock --run ID --task KEY --own docs/facts.json --note "the script count is yours too"
 python3 $F stop --run ID             # stop the daemon and its jobs; the work stays in the worktrees
 python3 $F resume --run ID           # start a stopped or crashed run again
 python3 $F list                      # this repository's runs
@@ -38,7 +40,8 @@ python3 $F list                      # this repository's runs
 Every command takes `--repo` (any checkout of the repository; default the
 current directory). `start` and `validate` take `--slots claude=4,codex=4,kimi=2`;
 `start` also takes `--ledger auto|beads|local`, `--remote`, `--foreground` and
-`--no-systemd`. A refusal exits 2 and says what to change.
+`--no-systemd`; `unblock` takes `--own PATH` (repeatable), `--reset-attempts` and
+`--clear-runtimes`. A refusal exits 2 and says what to change.
 
 ## The plan
 
@@ -80,7 +83,8 @@ these phases:
 | `working` | A headless worker runs the brief: `claude -p`, `codex exec` or `kimi -p`. |
 | `verifying` | The dispatcher checks the tree, then runs `verify`. |
 | `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
-| `landing` | `land-pr.py` merges the pull request into the current default branch. |
+| `base_wait` | The gate failed on named steps, and the commit the branch was built on is being gated too, once per run: [a red base](#a-red-base). |
+| `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18) waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
 | `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
 | `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
 | `failed` | `max_attempts` attempts did not pass. |
@@ -97,9 +101,62 @@ summary.
 
 A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
 (lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then
-lands with `land-pr.py --allow-partial`. One gate per head: a conflict
+lands with `land-pr.py --allow-partial`. A red gate first asks whether the
+base fails the same steps ([a red base](#a-red-base)). One gate per head: a conflict
 resolution is a new head and gets a new gate, and nothing is re-gated because
-main moved.
+main moved. Nor is a head tested again after it failed: an attempt that commits
+nothing after a failed verify, gate or merge is not verified, gated or landed a
+second time.
+
+`land-pr.py`'s exit decides what follows a land that did not merge. A conflict
+(17) or a failed merge check (22) goes back to a worker. A git or gh failure (20)
+or a merge the forge never confirmed (19) is retried until three lands have run. A merge
+the forge refused (18: a required check still running, a review not yet given, a
+branch rule that admits merges only at certain times) is landed again with the
+same gate record, after `backoff_seconds` doubling up to `backoff_cap_seconds`,
+and runs no worker, verify or gate. It blocks only once the forge has kept
+refusing for `land_refused_minutes`, and the reason quotes the forge's last
+answer; 0 blocks on the first refusal. Each refusal is a `land-refused` event in
+`events.jsonl` that carries the numbers that decided it (`refusal`, `elapsed`,
+`delay`, `window`, `retry`), the one that blocks too. Refusals do not use up the
+three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
+other exit blocks.
+
+## A red base
+
+A gate that fails on named steps (a `ci-local.py` record names
+`<workflow> › <job> › <step>`; a configured gate command is one step, "the gate
+command") may be failing on the base too, and then no attempt of the task can
+pass. So with `check_base` on, the dispatcher fetches the base branch and gates
+`merge-base(head, <remote>/<base>)` with the same gate: once per base commit per
+run, in a detached worktree under `<worktree_root>/<run_id>/.bases/`, holding a
+gate slot and shed like a gate, its record in `gates/base-<sha12>.json`. Every
+task that failed on that commit waits for the one result in `base_wait`.
+
+- **The base passes, or the base gate could not say** (it timed out, its env
+  bootstrap failed, its record is unreadable): the task goes back to a worker
+  as before, with a line saying why the base could not be checked.
+- **The base fails a different set of steps:** the task goes back, and the
+  brief says which of its steps fail on the base too and which pass there, so
+  are its own.
+- **The base fails exactly the same steps:** the task is held: blocked, not
+  sent back, so no attempt goes on a failure it cannot fix, and the next brief
+  tells the worker to merge the base and report `BLOCKED` if it still fails
+  them. A red base is reported once, however many tasks it holds: one
+  `red-base` event, one entry in the repository's `.claude/blockers.md`, and
+  the run's `blockers.md` lists every task it holds under that base, each with
+  its `unblock` command.
+
+A merge in the run moves the base: the dispatcher fetches its tip and gates it
+once, for every task it holds. A tip that no longer fails a held task's steps
+sends the task back to `queued`, told to merge the base; a tip that still fails
+them, or whose gate could not say, keeps it held, and reports nothing new. A
+merge that lands while a tip is being gated is not missed: a task whose verdict
+comes from a tip the base has since moved past is checked again on the newest
+tip. `unblock` releases a held task at once, including one waiting on a
+re-check. A run that is stopping as a base's env bootstrap ends starts no gate
+on it; the next run prepares that base again. `check_base: false` sends every
+red gate straight back, as before.
 
 ## How it keeps going
 
@@ -116,6 +173,26 @@ main moved.
   runtime with a free slot, through a ledger handoff.
 - **A worker that writes `BLOCKED: <reason>`** as its report's first line stops
   the task for a human. Independent tasks keep running; only its dependents wait.
+- **A task that needs a file outside its `owns`**, such as a test, a lockfile, a
+  generated file or a count the repository states about itself, comes back from
+  the scope check, or its worker reports `BLOCKED:` naming the file. A run's
+  plan is fixed, and a follow-up run for that file is refused while the task
+  stays unfinished, so the owner widens the task instead: `unblock --own PATH`
+  lets it change PATH for the rest of the run. The scope check, the next brief
+  and the PR body read the widened list, and the PR body names what the owner
+  added. `--own` is refused while an unfinished task that may run at the same
+  time holds the path: one of this run that no dependency orders with this task,
+  or one of another run. The run holds the path from the moment the unblock is
+  queued. The `/tasks` ledger keeps the plan's `owns`, so a session coordinating
+  through `/tasks` alone does not see the added path.
+- **A worker that exits 0 with no new commit** after a failed verify, gate or
+  merge stops the task the same way, with its report as the reason: the usual
+  cause lies outside the task, such as a test that fails on the base too, or a
+  broken machine. `unblock` lets that same commit run once more. A worker that
+  crashed, or was stopped, before committing goes back with the same failure.
+  A failure that does not repeat gets no second run either: a pass on a rerun
+  of the same commit is a flaky pass, which fast-run sends back as it does a
+  FLAKY gate.
 - **A dispatcher crash or reboot** loses nothing: state is written every tick,
   and a restarted daemon re-adopts jobs that are still running (by pid, process
   start time and boot id) instead of starting them again. Under systemd the
@@ -177,9 +254,11 @@ models, a gate command), so they stay out of the repository.
 | `rate_limit_cooldown_seconds` | 300 | First cooldown of a rate-limited runtime. |
 | `gate` | `"ci-local"` | Or `{"command": "<shell command>"}`, run in the worktree. |
 | `allow_partial` | false | Land a PARTIAL gate instead of blocking on it. |
+| `check_base` | true | Gate a red gate's base commit once per run, and hold the tasks that fail only what the base fails ([a red base](#a-red-base)); false sends every red gate straight back. |
 | `verify_timeout_minutes` | 30 | Cap of one verify run. |
 | `gate_timeout_minutes` | 180 | Cap of one gate run. |
 | `land_timeout_minutes` | 30 | Cap of one `land-pr.py` run. |
+| `land_refused_minutes` | 60 | How long a merge the forge refuses (`land-pr.py` exit 18) is landed again before the task blocks; 0 blocks at once. |
 | `worktree_root` | `<repo>-fast-run` beside the repository | Where task worktrees go. |
 | `models` | none | A model per runtime, passed as its `--model`/`-m`. |
 | `commands` | none | Command overrides: `claude`, `codex`, `kimi`, `tasks_helper`, `gh`, `land`, `ci_local`, `git`. |
@@ -196,7 +275,7 @@ worktree of the repository:
 | `events.jsonl` | One line per event, append-only. |
 | `status.json`, `summary.md`, `blockers.md` | What `status` prints; the verdict first; what needs you, with the commands. |
 | `attempts/<key>/` | Each attempt's brief, log and report. |
-| `gates/`, `land/`, `pr/` | Gate records and logs, land logs, pull request bodies. |
+| `gates/`, `land/`, `pr/` | Gate records and logs (a base commit's as `base-<sha12>.json`), land logs, pull request bodies. |
 | `env.json` | The environment captured at start (mode 600), deleted when the run finishes. |
 | `ledger.json` | The local ledger, when the repository is not bound to Beads. |
 
@@ -209,7 +288,8 @@ other repository gets the local ledger, which applies the same guards.
 `python3 configs/scripts/fast-run.py --self-test` runs every end-to-end scenario
 and unit group at once, in seconds: real git, worktrees, ledger, jobs and
 liveness, with `fast_run_fakes.py` standing in for the agent CLIs, gh,
-`land-pr.py` and `ci-local.py`. Every dispatcher in it, the detached daemon
+`land-pr.py` and `ci-local.py`; the red-base scenarios are in
+`fast_run_selftest_base.py`. Every dispatcher in it, the detached daemon
 `unblock` starts included, measures a fixed host, so it passes on a busy host
 and under a 4 GiB cgroup cap. `orchestrator/tests/can_fire/fast_run.py`
 removes the dispatcher's guards one at a time and requires the self-test to go

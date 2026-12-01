@@ -30,7 +30,10 @@ python3 configs/scripts/ci-local.py --json   # machine-readable, for /green
 ```
 
 It stands in for `actions/setup-python` with a cached venv outside the tree, so
-`pip install` steps work on a PEP 668 system Python, and it closes stdin the way
+`pip install` steps work on a PEP 668 system Python. The venv is made by the
+`pythonX.Y` on `PATH` that the step's `python-version` names; with none there
+the job runs on the interpreter running the gate, and the JSON lists it under
+`other_python`. It closes stdin the way
 a runner does — inheriting the terminal's instead made one suite hang for 13
 minutes at 9% CPU. Each job gets what a runner gives it: an empty
 `$RUNNER_TEMP`, `$GITHUB_WORKSPACE`, and its own `$GITHUB_ENV`, `$GITHUB_PATH`,
@@ -77,6 +80,9 @@ is a `git clone --shared` of the checkout on the same branch name, with its
 upstream, the checkout's remotes and their tracking refs, the tracked
 changes, staged or not, and the untracked files git does not ignore; ignored
 files (build output, a venv, `node_modules`) stay behind, as on a runner.
+A partial clone's promisor settings (`remote.<name>.promisor`,
+`remote.<name>.partialclonefilter`, `extensions.partialclone`) come too, so an
+object the checkout never fetched is fetched into the copy when a job reads it.
 Each copied job gets its own python env and, under `--clean-home`, its own
 HOME, all removed when the run ends or is stopped, and its lines print
 together when it ends. A SIGTERM or Ctrl-C stops the run: no step starts
@@ -132,7 +138,9 @@ use a secret, gate on `schedule`/`workflow_dispatch`, which is harmless.
 `tests/lib/ci-local-runner.sh`, the skipped-unsafe steps in
 `tests/lib/ci-local-host-mutation.sh`, the record's head, dirty flag and clean
 stdout in `tests/lib/ci-local-record.sh`, the default exit 2 and `--no-strict`
-in `tests/lib/ci-local-strict.sh`, all of which it sources) and removes each
+in `tests/lib/ci-local-strict.sh`, the failure lines above a failed step's tail
+in `tests/lib/ci-local-failure-lines.sh`, and a folded `run: >` block in
+`tests/lib/ci-local-folded.sh`, all of which it sources) and removes each
 guard from a copy of the runner to show the suite notices.
 
 The list below is the EXPLANATION — why each gate exists and what it caught.

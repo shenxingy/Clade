@@ -157,9 +157,13 @@ reported (the run directory's `summary.md`).
   runtime, or blocked when none was left. Log it in (`claude`, `codex login`,
   `kimi login`), then `unblock --clear-runtimes`.
 - **A task keeps coming back with "changed paths are outside the files you
-  own".** Its `owns` is too narrow, often a test, a lockfile or a generated
-  file. A run's plan is fixed: let that task fail, then start a follow-up run
-  for it with the corrected `owns`.
+  own", or its worker reports `BLOCKED:` naming a file it does not own.** Its
+  `owns` is too narrow, often a test, a lockfile, a generated file or a count
+  the repository states about itself. When the task does need the path,
+  `unblock --run <id> --task <key> --own <path> --note "<why>"` adds it for
+  the rest of the run, after the overlap checks `start` makes. Do not start a
+  follow-up run for those files instead: it is refused while this task stays
+  unfinished.
 
 ## Additional skill reference
 

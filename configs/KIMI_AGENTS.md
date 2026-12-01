@@ -81,12 +81,12 @@ scheduler is a named gap, never a pass.
 
 ## Verification Discipline
 
-- The local run is the gate; hosted CI is the receipt. Run the repository's real
-  documented gates before publication. Use `Skill(skill="green")` when installed
-  to derive runnable jobs from GitHub Actions instead of maintaining a second
-  checklist. In Clade, inspect with `python3 configs/scripts/ci-local.py --list`,
-  then run `python3 configs/scripts/ci-local.py`; elsewhere use the installed
-  `~/.claude/scripts/ci-local.py` when present.
+- The local run is the gate; hosted CI is the receipt. A job runs where it is
+  free unless that is much slower: a private repository's on your own servers,
+  a public one's on hosted runners. Run the real documented gates before you
+  publish; `Skill(skill="green")` derives runnable jobs from GitHub Actions. In
+  Clade, inspect with `python3 configs/scripts/ci-local.py --list`, then run it
+  without `--list`; elsewhere use `~/.claude/scripts/ci-local.py` if present.
 - Never weaken, skip, ignore, or mask a gate merely to make it green. Do not
   append `|| true`, pipe a failing gate into a successful final command, or
   treat an unavailable lane as passing.

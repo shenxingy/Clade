@@ -53,9 +53,9 @@ repositories get standard runners free; private ones do not, and that is where
 the bill comes from.
 
 So the default is inverted from the usual habit: **the local run is the gate,
-and the hosted run is the receipt.** Push only after a full local pass. This is
-not only about money — a local run answers in seconds and needs no push to
-start, which is the larger saving on a public repo where the minutes are free.
+and the hosted run is the receipt.** Push only after a full local pass. A job
+runs where it is free unless that is much slower (owner, 2026-11-30): a private
+repository's on your own servers, a public one's on the hosted runners.
 
 **Run the real gates, not a remembered subset:**
 

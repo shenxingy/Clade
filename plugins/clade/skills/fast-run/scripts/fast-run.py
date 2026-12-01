@@ -40,7 +40,7 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 HERE = Path(__file__).absolute().parent
@@ -160,28 +160,46 @@ def runtime_problems(plan: plans.Plan) -> tuple[dict[str, list[str]], list[str]]
     return exes, problems
 
 
-def other_runs_overlap(common: Path, run_id: str, plan: plans.Plan) -> list[str]:
-    """Files this plan owns that an unfinished task of another fast-run run still holds."""
+def holds(run_dir: Path) -> dict[str, tuple[str, list[str]]]:
+    """What each unmerged task of a run holds: key -> (phase, paths). That is the plan's owns,
+    the paths an `unblock --own` added, and those a queued one is adding: a run holds a path
+    from the moment the owner asks for it, not from the daemon's next tick."""
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    state_file = run_dir / "state.json"
+    tasks = json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}
+    queued: dict[str, list[str]] = {}
+    for path in sorted((run_dir / "commands").glob("*.json")):
+        try:
+            command = json.loads(path.read_text())
+        except (OSError, ValueError):   # consumed, or half-written: the next reader sees it whole
+            continue
+        if command.get("op") == "unblock":
+            queued.setdefault(command.get("task"), []).extend(command.get("own") or [])
+    held = {}
+    for spec in manifest["plan"]["tasks"]:
+        t = tasks.get(spec["key"], {})
+        # A run whose daemon has not written state yet holds every file it owns.
+        phase = t.get("phase", "waiting")
+        if phase == "merged":
+            continue
+        held[spec["key"]] = (phase, [*spec.get("owns", []), *(t.get("owns_added") or []),
+                                     *queued.get(spec["key"], [])])
+    return held
+
+
+def other_runs_overlap(common: Path, run_id: str, owned: dict[str, list[str]]) -> list[str]:
+    """Paths in `owned` (task key -> paths) that an unfinished task of another fast-run run still holds."""
     found = []
     for manifest_file in sorted(runs_root(common).glob("*/manifest.json")):
         other = manifest_file.parent.name
         if other == run_id:
             continue
-        manifest = json.loads(manifest_file.read_text())
-        state_file = manifest_file.with_name("state.json")
-        # A run whose daemon has not written state yet holds every file it owns.
-        phases = {k: v.get("phase") for k, v in
-                  (json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}).items()}
-        owns = {t["key"]: t.get("owns", []) for t in manifest["plan"]["tasks"]}
-        for key in owns:
-            task = {"phase": phases.get(key, "waiting")}
-            if task["phase"] == "merged":
-                continue
-            for spec in plan.tasks:
-                pairs = plans.overlapping(spec.owns, owns.get(key, []))
+        for key, (phase, paths) in holds(manifest_file.parent).items():
+            for mine, wanted in owned.items():
+                pairs = plans.overlapping(wanted, paths)
                 if pairs:
-                    found.append(f"{spec.key} owns {pairs[0][0]}, which run {other} task {key} "
-                                 f"({task.get('phase')}) still holds as {pairs[0][1]}")
+                    found.append(f"{mine} owns {pairs[0][0]}, which run {other} task {key} "
+                                 f"({phase}) still holds as {pairs[0][1]}")
     return found
 
 
@@ -219,7 +237,7 @@ def prepare_run(plan_path: Path, repo: Path, *, slots: dict[str, int] | None = N
     if run_dir.exists():
         raise Refused(f"run {plan.plan_id} already exists ({run_dir}). See it with "
                       f"`fast-run.py status --run {plan.plan_id}`; resume it, or give the plan a new plan_id")
-    overlap = other_runs_overlap(common, plan.plan_id, plan)
+    overlap = other_runs_overlap(common, plan.plan_id, {spec.key: spec.owns for spec in plan.tasks})
     if overlap:
         raise Refused("another fast-run run still holds files this plan owns:\n" + "\n".join(overlap))
     if ledger_kind == "auto":
@@ -486,19 +504,59 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_unblock(args: argparse.Namespace) -> int:
-    run_dir = find_run(Path(args.repo), args.run)
+def owns_to_add(run_dir: Path, key: str, paths: list[str]) -> list[str]:
+    """The paths `unblock --own` adds to task `key`, judged as start judges a plan's owns:
+    each a literal relative path, and none held by an unfinished task that may run at the
+    same time, in this run (no dependency orders the two) or in another run."""
+    if not paths:
+        return []
+    problems = [problem for problem in map(plans.owns_entry_problem, paths) if problem]
+    if problems:
+        raise Refused("; ".join(problems))
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    plan = plans.from_manifest(manifest["plan"], manifest["settings"])
+    mine = plan.task(key).owns
+    paths = sorted({str(PurePosixPath(p)) for p in paths if not plans.in_scope(p, mine)})
+    if not paths:
+        return []
+    clashes = []
+    for other, (phase, held) in holds(run_dir).items():
+        if other == key or other in plan.upstream(key) or key in plan.upstream(other):
+            continue
+        pairs = plans.overlapping(paths, held)
+        if pairs:
+            clashes.append(f"{key} would own {pairs[0][0]}, which task {other} ({phase}) of this run "
+                           f"holds as {pairs[0][1]}, and neither task waits for the other")
+    clashes += other_runs_overlap(Path(manifest["common_dir"]), run_dir.name, {key: paths})
+    if clashes:
+        raise Refused("--own would let two tasks change the same files at once:\n" + "\n".join(clashes))
+    return paths
+
+
+def queue_unblock(run_dir: Path, key: str, *, note: str | None = None, reset_attempts: bool = False,
+                  clear_runtimes: bool = False, own: list[str] | None = None) -> Path:
+    """Check an unblock and leave it in the run's inbox for the daemon's next tick."""
     state = json.loads((run_dir / "state.json").read_text())
-    task = state["tasks"].get(args.task)
+    task = state["tasks"].get(key)
     if task is None:
-        raise Refused(f"run {run_dir.name} has no task {args.task}")
+        raise Refused(f"run {run_dir.name} has no task {key}")
     if task["phase"] not in ("blocked", "failed"):
-        raise Refused(f"task {args.task} is {task['phase']}, not blocked or failed")
+        raise Refused(f"task {key} is {task['phase']}, not blocked or failed")
+    command = {"op": "unblock", "task": key, "note": note, "reset_attempts": reset_attempts,
+               "clear_runtimes": clear_runtimes, "own": owns_to_add(run_dir, key, own or [])}
     inbox = run_dir / "commands"
     inbox.mkdir(exist_ok=True)
-    command = {"op": "unblock", "task": args.task, "note": args.note,
-               "reset_attempts": args.reset_attempts, "clear_runtimes": args.clear_runtimes}
-    (inbox / f"{time.time_ns()}-unblock-{args.task}.json").write_text(json.dumps(command))
+    path = inbox / f"{time.time_ns()}-unblock-{key}.json"
+    partial = path.with_suffix(".part")   # holds() reads the inbox too: it sees a command whole or not at all
+    partial.write_text(json.dumps(command))
+    partial.replace(path)
+    return path
+
+
+def cmd_unblock(args: argparse.Namespace) -> int:
+    run_dir = find_run(Path(args.repo), args.run)
+    queue_unblock(run_dir, args.task, note=args.note, reset_attempts=args.reset_attempts,
+                  clear_runtimes=args.clear_runtimes, own=args.own)
     if daemon_alive(run_dir):
         print(f"fast-run {run_dir.name}: {args.task} goes back to work on the daemon's next tick")
         return 0
@@ -546,6 +604,9 @@ def parser() -> argparse.ArgumentParser:
     u.add_argument("--reset-attempts", action="store_true", help="give the task a fresh attempt budget")
     u.add_argument("--clear-runtimes", action="store_true",
                    help="forget runtimes marked unavailable (after logging them in) and their cooldowns")
+    u.add_argument("--own", action="append", default=[], metavar="PATH",
+                   help="let the task also change PATH for the rest of this run (repeatable); refused "
+                        "while an unfinished task that may run at the same time holds it")
     u.add_argument("--no-systemd", action="store_true")
     d = sub.add_parser("run", help="the dispatcher daemon (start and resume launch it)")
     d.add_argument("--run-dir", required=True)

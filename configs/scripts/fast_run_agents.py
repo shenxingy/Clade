@@ -204,6 +204,10 @@ def render_prompt(spec: Any, ctx: dict[str, Any]) -> str:
             "An attempt that was stopped can also leave uncommitted changes: read `git status` first,",
             "keep what belongs to the task and delete the rest.",
             "Continue from that work; start over only where it is wrong.",
+            f"If what failed is not caused by your change (it fails on origin/{ctx['base']} too, or the",
+            "machine failed), do not work around it: commit nothing, and make the FIRST line of your",
+            "report `BLOCKED: <what fails, and your evidence>`. After a failed verify, gate or merge, an",
+            "attempt that commits nothing is not tested again on the same commit: the task waits for the owner.",
         ]
     if ctx.get("note"):
         lines += ["", "## Note from the owner", "", str(ctx["note"]).strip()]

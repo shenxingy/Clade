@@ -11,6 +11,9 @@ through these phases, each in its own worktree and branch, without a human:
   verifying  the DISPATCHER runs the task's verify command (worker reports are not evidence)
   gate_wait  submitted and pushed; its pull request waits for a gate slot
   gating     the repository's full gate (ci-local.py --json, or a configured command)
+  base_wait  the gate failed on named steps; the commit the branch was built on is gated
+             once per run (fast_run_base.py): red on the same steps holds the task as
+             blocked, reported once per red base, and anything else sends it back
   landing    land-pr.py merges the pull request into the current default branch
   merged     accepted in the ledger; dependents become ready, worktree removed
   blocked    needs a human (the reason and the unblock command are in blockers.md)
@@ -38,6 +41,7 @@ Stdlib only.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -51,14 +55,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 import fast_run_agents as agents
+import fast_run_base as basecheck
 import fast_run_git as gitops
 import fast_run_ledger as ledgers
 import fast_run_plan as plans
 import fast_run_procs as procs
 
-ACTIVE = ("queued", "preparing", "working", "verifying", "gate_wait", "gating", "landing")
+ACTIVE = ("queued", "preparing", "working", "verifying", "gate_wait", "gating", "base_wait", "landing")
 TERMINAL = ("merged", "blocked", "failed")
-UNCHARGED = ("shed", "stop", "restart")           # kill reasons that do not spend an attempt
+UNCHARGED: tuple[str, ...] = basecheck.UNCHARGED  # kill reasons that do not spend an attempt
 GIB = 1024 ** 3
 DEFAULT_ESTIMATE_GIB = {"prepare": 2.0, "worker": 2.0, "verify": 4.0, "gate": 8.0, "land": 0.5}
 LEDGER_REFUSALS = ("not ready or another session holds it", "owner or status changed",
@@ -120,7 +125,7 @@ class StopRun(Exception):
     """Raised inside a tick to end the loop cleanly (a stop request)."""
 
 
-class Engine:
+class Engine(basecheck.BaseCheck):
     def __init__(self, run_dir: Path, *, env: dict[str, str] | None = None, scopes: bool = True,
                  on_tick: Callable[["Engine"], None] | None = None,
                  probe: Callable[[], dict[str, Any]] | None = None):
@@ -141,6 +146,7 @@ class Engine:
         self.probe = probe   # the self-test's fixed host; None = measure this host
         self.popens: dict[int, Any] = {}
         self.stopping = False
+        self.stopping_jobs = False   # stop_jobs is reaping: a job that ended starts no follow-on
         self.last_shed = 0.0
         self.host: dict[str, Any] = {}
         commands = self.settings.get("commands") or {}
@@ -155,6 +161,7 @@ class Engine:
         self.ledger = self._open_ledger()
         loaded = read_json(self.run_dir / "state.json")
         self.state = loaded if isinstance(loaded, dict) else self._new_state()
+        self.state.setdefault("bases", {})   # a state written before the base check has none
         for spec in self.plan.tasks:    # a task added by no one cannot appear; a missing one is new
             self.state["tasks"].setdefault(spec.key, self._new_task(spec))
 
@@ -172,7 +179,7 @@ class Engine:
                 "started": time.time(), "updated": time.time(), "tasks": {},
                 "runtimes": {r: {"cooldown_until": 0.0, "strikes": 0, "unavailable": None}
                              for r in agents.PREFERENCE},
-                "measured": {}, "daemon": {"starts": [], "clean_exit": True}}
+                "measured": {}, "daemon": {"starts": [], "clean_exit": True}, "bases": {}}
 
     def _new_task(self, spec: plans.TaskSpec) -> dict[str, Any]:
         return {"key": spec.key, "task_id": self.manifest["task_ids"][spec.key], "phase": "waiting",
@@ -180,11 +187,13 @@ class Engine:
                 "fail_streak": 0, "runtime": None, "sessions": {}, "worktree": None,
                 "branch": f"fast-run/{self.run_id}/{spec.key}", "base_sha": None,
                 "env_links": [], "prepared": False, "claimed": False, "job": None,
-                "not_before": 0.0, "feedback": None, "head": None, "submitted_head": None,
+                "not_before": 0.0, "feedback": None, "failed_at": None, "head": None, "submitted_head": None,
                 "submitted_by": None, "pushed_head": None, "pr": None, "pr_url": None,
-                "gate": None, "land_tries": 0, "reason": None, "resume_phase": None,
+                "gate": None, "land_tries": 0, "land_refused_tries": 0, "land_refused_since": None,
+                "land_refusals": 0, "reason": None, "resume_phase": None, "owns_added": [],
                 "note": None, "waiting_for": None, "history": [], "live": None,
-                "last_event": None, "heartbeat_at": 0.0, "ledger_error_since": None, "peaks": {}}
+                "last_event": None, "heartbeat_at": 0.0, "ledger_error_since": None, "peaks": {},
+                "held_on": None, "base_check": None}
 
     def save(self) -> None:
         self.state["updated"] = time.time()
@@ -198,7 +207,11 @@ class Engine:
             self.state["tasks"][key]["last_event"] = f"{kind}: {short(detail.get('detail', ''), 160)}".rstrip(": ")
 
     def spec(self, key: str) -> plans.TaskSpec:
-        return self.plan.task(key)
+        """The plan's task, owning also the paths an `unblock --own` added (state: owns_added),
+        so the scope check, the worker's brief and the PR body all read one list."""
+        spec = self.plan.task(key)
+        added = [p for p in self.state["tasks"][key].get("owns_added") or [] if p not in spec.owns]
+        return dataclasses.replace(spec, owns=[*spec.owns, *added]) if added else spec
 
     def setphase(self, t: dict[str, Any], phase: str, **fields: Any) -> None:
         if t["phase"] != phase:
@@ -277,6 +290,7 @@ class Engine:
         self.release_ready()
         self.dispatch(now)
         self.start_verifies(now)
+        self.start_base_gates(now)
         self.start_gates(now)
         self.start_lands(now)
         self.write_status()
@@ -299,9 +313,13 @@ class Engine:
     def stop_jobs(self, reason: str) -> None:
         jobs = [t["job"] for t in self.state["tasks"].values() if t.get("job")]
         procs.terminate_all(jobs, reason, popens=self.popens)
-        for t in self.state["tasks"].values():
-            if t.get("job"):
-                self.poll_one(t, time.time())
+        self.stopping_jobs = True
+        try:
+            for t in self.state["tasks"].values():
+                if t.get("job"):
+                    self.poll_one(t, time.time())
+        finally:
+            self.stopping_jobs = False
 
     def finish(self) -> None:
         tasks = self.state["tasks"].values()
@@ -309,6 +327,7 @@ class Engine:
         self.state["phase"] = "finished"
         self.state["outcome"] = "merged" if merged == len(self.state["tasks"]) else ("partial" if merged else "none")
         self.state["daemon"]["clean_exit"] = True
+        self.remove_base_worktrees()
         self.write_status()
         self.write_blockers()
         self.write_summary()
@@ -333,13 +352,23 @@ class Engine:
             if t.get("job"):
                 path.write_text(json.dumps(command))   # its job is still stopping: apply next tick
                 continue
-            if t["phase"] not in ("blocked", "failed"):
+            own = [p for p in command.get("own") or [] if p not in (t.get("owns_added") or [])]
+            if own and t["phase"] != "merged":
+                # Checked by the CLI against every task that may run at the same time. Applied even
+                # when a second unblock finds the task already back at work: the paths are the owner's.
+                t["owns_added"] = sorted({*(t.get("owns_added") or []), *own})
+                self.event(t["key"], "owns-added", detail=", ".join(own))
+            rechecking = t["phase"] == "base_wait" and t.get("held_on")   # a merge moved a held task here
+            if t["phase"] not in ("blocked", "failed") and not rechecking:
                 self.event(t["key"], "unblock-ignored", detail=f"the task is {t['phase']}, not blocked")
                 continue
             if t["phase"] == "failed" or command.get("reset_attempts"):
                 t["attempt"], t["launches"], t["abnormal_streak"], t["fail_streak"] = 0, 0, 0, 0
             t["note"] = command.get("note") or t.get("note")
             t["reason"], t["ledger_error_since"] = None, None
+            t["failed_at"] = None   # the owner says something changed: the same commit may run again
+            t["land_refused_since"], t["land_refusals"] = None, 0   # and a refused merge gets a full window
+            t["held_on"], t["base_check"] = None, None   # a held task goes back, whatever the base says
             resume = t.get("resume_phase") or "queued"
             if command.get("clear_runtimes"):
                 for r in self.state["runtimes"].values():
@@ -527,17 +556,20 @@ class Engine:
     def child_env(self, t: dict[str, Any], *, drop: bool = True) -> dict[str, str]:
         """A job's environment. Workers pass drop=False: agents.worker_env is their one filter."""
         env = {k: v for k, v in self.env.items() if not (drop and k in agents.DROP_ENV)}
+        env.pop("CLADE_FAST_RUN_BASE", None)   # set only on a base gate: a dispatcher run inside one must not pass it on
         env.update({"CLADE_FAST_RUN_RUN": self.run_id, "CLADE_FAST_RUN_TASK": t["key"]})
         return env
 
     def launch(self, t: dict[str, Any], kind: str, argv: list[str], cwd: Path, log: Path, *,
                env: dict[str, str] | None = None, stdin: Path | None = None,
-               out: Path | None = None) -> dict[str, Any]:
+               out: Path | None = None, fields: dict[str, Any] | None = None) -> dict[str, Any]:
         status = log.with_name(log.name + ".status")
-        fuse = float(self.settings["worker_memory_max_gib"]) if kind in ("worker", "prepare", "verify") else 0.0
+        fuse = (float(self.settings["worker_memory_max_gib"])
+                if kind in ("worker", "prepare", "verify", "base_prepare") else 0.0)
         job = procs.launch(argv, cwd=cwd, env=env or self.child_env(t), log=log, status_file=status,
                            wrapper=self.wrapper, stdin_path=stdin, out_path=out, memory_max_gib=fuse,
                            scope=self.scopes, kind=kind, popens=self.popens)
+        job.update(fields or {})
         t["job"] = job
         self.save()   # a dispatcher that dies right now must find this job and adopt it
         return job
@@ -601,6 +633,9 @@ class Engine:
         t["job"] = None
         kind = job["kind"]
         self.note_peak(t, kind)
+        if kind in basecheck.BASE_KINDS:
+            self.after_base_job(t, job, state, rc, now)   # whatever became of the task carrying it
+            return
         if t["phase"] in TERMINAL:
             return   # stopped because the task was blocked; nothing to move
         if kind == "prepare":
@@ -667,6 +702,24 @@ class Engine:
             return   # check_tree blocked the task
         how = ("exited 0" if not failed_exit else
                (f"was stopped ({reason})" if reason else f"exited {rc}" if state == "exited" else "was killed"))
+        failed = t.get("failed_at") or {}
+        if not problems and failed.get("head") == t["head"]:
+            # Nothing was committed since the verify, gate or merge failed at this head, so running
+            # them again tests the same tree and fails the same way (a red base, a broken machine),
+            # holding a gate slot others wait for. A worker that chose to change nothing hands the
+            # task to the owner with its report; one that crashed or was stopped tries again.
+            if failed_exit:
+                record["outcome"] = "rejected"
+                self.retry(t, f"The previous attempt (on {runtime}) {how} and committed nothing, so this still "
+                              f"stands:\n{failed.get('feedback') or '(no detail recorded)'}\n\n"
+                              f"The last lines of its log:\n{last_lines(log_tail, 25, 2500)}",
+                           abnormal=True, now=now)
+                return
+            record["outcome"] = "blocked"
+            self.block(t, f"attempt {t['attempt']} committed nothing after the {failed.get('what')} failed at "
+                          f"{t['head'][:12]}, and fast-run never tests the same commit twice on its own. "
+                          f"The worker's report: {short(report, 500) if report else '(none)'}", resume="queued")
+            return
         if not problems:
             record["outcome"] = "checked"
             t["abnormal_streak"] = 0
@@ -711,8 +764,13 @@ class Engine:
             self.block(t, f"git failed while checking the worktree: {exc}", resume="verifying")
             return None
 
-    def retry(self, t: dict[str, Any], feedback: str, *, abnormal: bool, now: float) -> None:
+    def retry(self, t: dict[str, Any], feedback: str, *, abnormal: bool, now: float,
+              failed: str | None = None) -> None:
+        """Send the task back to a worker. `failed` names the check (verify, gate, merge) that failed
+        at the current head: after_worker refuses to run that head again unchanged."""
         limit = int(self.settings["max_attempts"])
+        if failed:
+            t["failed_at"] = {"head": t["head"], "what": failed, "feedback": feedback}
         t["feedback"] = feedback
         t["fail_streak"] += 1
         t["abnormal_streak"] = t["abnormal_streak"] + 1 if abnormal else 0
@@ -775,7 +833,7 @@ class Engine:
         if state != "exited" or rc != 0:
             what = f"was stopped ({reason})" if reason else (f"exited {rc}" if state == "exited" else "was killed")
             self.retry(t, f"The dispatcher ran the verify command in your worktree and it {what}:\n"
-                          f"$ {spec.verify}\n{output}", abnormal=False, now=now)
+                          f"$ {spec.verify}\n{output}", abnormal=False, now=now, failed="verify")
             return
         try:
             dirty, head = gitops.dirty_paths(wt), gitops.head(wt)
@@ -870,6 +928,10 @@ class Engine:
         else:
             gate_line, unverified = "pending", "the repository gate (running after this PR opened)"
         owns = ", ".join(f"`{p}`" for p in spec.owns)
+        added = t.get("owns_added") or []
+        if added:
+            owns += (f" ({', '.join(f'`{p}`' for p in added)} added by the owner with "
+                     f"`unblock --own` after the plan was made)")
         body = [spec.description.strip(), "", f"**Acceptance:** {spec.acceptance.strip()}", "",
                 "## What the dispatcher checked", "",
                 f"- Scope: every changed path is inside {owns}.",
@@ -899,8 +961,19 @@ class Engine:
 
     # ─── Gate ────────────────────────────────────────────────────────
 
+    def launch_gate(self, t: dict[str, Any], kind: str, wt: Path, record: Path, *,
+                    env: dict[str, str] | None = None, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run the repository gate in `wt`: ci-local.py --json (the record is its stdout), or the configured command."""
+        record.parent.mkdir(parents=True, exist_ok=True)
+        gate = self.settings["gate"]
+        if gate == "ci-local":
+            return self.launch(t, kind, gate_command(self.ci_cmd), wt, record.with_suffix(".log"), out=record,
+                               env=env, fields=fields)
+        return self.launch(t, kind, ["/bin/sh", "-c", gate["command"]], wt, record.with_suffix(".log"),
+                           env=env, fields=fields)
+
     def start_gates(self, now: float) -> None:
-        slots = int(self.settings["gate_slots"]) - sum(t["phase"] == "gating" for t in self.state["tasks"].values())
+        slots = int(self.settings["gate_slots"]) - self.gate_jobs()   # base gates hold slots too
         for t in self.state["tasks"].values():
             if t["phase"] != "gate_wait" or t["not_before"] > now:
                 continue
@@ -913,21 +986,17 @@ class Engine:
             if refused:
                 t["waiting_for"] = refused
                 continue
-            wt = Path(t["worktree"])
             record = self.run_dir / "gates" / f"{t['key']}-{t['head'][:12]}.json"
-            record.parent.mkdir(parents=True, exist_ok=True)
-            gate = self.settings["gate"]
-            if gate == "ci-local":
-                job = self.launch(t, "gate", gate_command(self.ci_cmd), wt, record.with_suffix(".log"), out=record)
-            else:
-                job = self.launch(t, "gate", ["/bin/sh", "-c", gate["command"]], wt, record.with_suffix(".log"))
-            job["record"], job["head"] = str(record), t["head"]
+            job = self.launch_gate(t, "gate", Path(t["worktree"]), record,
+                                   fields={"record": str(record), "head": t["head"]})
             self.setphase(t, "gating", job=job)
             slots -= 1
+            gate = self.settings["gate"]
             self.event(t["key"], "gate", detail="ci-local.py --json" if gate == "ci-local" else gate["command"])
 
     def read_gate(self, job: dict[str, Any], state: str, rc: int | None) -> dict[str, Any]:
-        """{"verdict", "summary", "feedback", "unproven"} from the job's record."""
+        """{"verdict", "summary", "feedback", "unproven", "failed"} from the job's record; `failed`
+        names each failing step ("<workflow> › <job> › <step>"), which the base check compares."""
         record_path = Path(job["record"])
         if self.settings["gate"] != "ci-local":
             ok = state == "exited" and rc == 0
@@ -936,7 +1005,7 @@ class Engine:
                                      "summary": "custom gate exit 0" if ok else f"custom gate exit {rc}",
                                      "ended": iso()})
             return {"verdict": "pass" if ok else "fail", "summary": f"the gate command exited {rc}",
-                    "feedback": tail, "unproven": None}
+                    "feedback": tail, "unproven": None, "failed": [] if ok else [basecheck.GATE_COMMAND]}
         data = read_json(record_path)
         if not isinstance(data, dict) or "verdict" not in data:
             tail = last_lines(procs.tail(job["log"], 8000), 30, 2500)
@@ -967,7 +1036,9 @@ class Engine:
                              for u in data.get("unproven") or []) or None
         seconds = data.get("seconds")
         summary = f"ci-local {verdict}" + (f" in {seconds:.0f} s" if isinstance(seconds, (int, float)) else "")
-        return {"verdict": verdict, "summary": summary, "feedback": "\n".join(lines)[-6000:], "unproven": unproven}
+        failed = sorted({basecheck.step_name(item) for item in data.get("failed") or []}) if verdict == "fail" else []
+        return {"verdict": verdict, "summary": summary, "feedback": "\n".join(lines)[-6000:], "unproven": unproven,
+                "failed": failed}
 
     def after_gate(self, t: dict[str, Any], job: dict[str, Any], state: str, rc: int | None, now: float) -> None:
         reason = job.get("kill_reason") or ""
@@ -985,16 +1056,25 @@ class Engine:
         self.event(t["key"], "gated", detail=result["summary"])
         if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):
             self.publish(t, now)    # refresh the body with the gate's line
-            self.setphase(t, "landing", job=None, land_tries=0)
+            self.setphase(t, "landing", job=None, land_tries=0, land_refused_tries=0,
+                          land_refused_since=None, land_refusals=0)
             return
         if verdict in ("fail", "flaky"):
-            self.request_changes(t, f"gate {verdict}: {result['summary']}")
-            self.retry(t, f"The repository gate is {verdict.upper()} on your branch at {t['head'][:12]} "
-                          f"({result['summary']}):\n{result['feedback']}", abnormal=False, now=now)
+            review = f"gate {verdict}: {result['summary']}"
+            feedback = (f"The repository gate is {verdict.upper()} on your branch at {t['head'][:12]} "
+                        f"({result['summary']}):\n{result['feedback']}")
+            if verdict == "fail" and self.base_check(t, result, review, feedback, now):
+                return   # it waits for the base's verdict, or was resolved from one
+            self.send_back(t, review, feedback, now)
             return
         detail = result["unproven"] or result["summary"]
         self.block(t, f"the gate could not prove the change here ({verdict}): {short(detail, 500)}. Prove those "
                       "lanes where they can run, or set allow_partial and unblock", resume="gate_wait")
+
+    def send_back(self, t: dict[str, Any], review: str, feedback: str, now: float) -> None:
+        """A red gate goes back to a worker, remembered at its head."""
+        self.request_changes(t, review)
+        self.retry(t, feedback, abnormal=False, now=now, failed="gate")
 
     # ─── Land ────────────────────────────────────────────────────────
 
@@ -1042,13 +1122,47 @@ class Engine:
             fix = (f"Merge {self.remote}/{self.base} into your branch (git fetch {self.remote} {self.base} && "
                    f"git merge {self.remote}/{self.base}), resolve the conflicts inside the files you own, "
                    "and commit the merge." if rc == 17 else "Fix what the merge check reports.")
-            self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now)
+            self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now,
+                       failed="merge")
             return
-        if rc in (19, 20) and t["land_tries"] < 3:
-            t["not_before"] = now + 30 * t["land_tries"]
+        if state == "exited" and rc == 18:
+            self.land_refused(t, tail, now)
+            return
+        # Refused lands are counted apart, so they never use up these three tries.
+        tries = t["land_tries"] - int(t.get("land_refused_tries") or 0)
+        if rc in (19, 20) and tries < 3:
+            t["not_before"] = now + 30 * tries
             t["waiting_for"] = f"land-pr: {meaning}; retrying"
             return
         self.block(t, f"land-pr did not merge PR #{t['pr']}: {meaning}. {short(tail, 600)}", resume="landing")
+
+    def land_refused(self, t: dict[str, Any], tail: str, now: float) -> None:
+        """land-pr exit 18: the forge refused the merge. Usually that passes (a required check still
+        running, a review not yet given, a merge window), so land again with the same gate record,
+        waiting longer each time, and block only once the refusals outlast land_refused_minutes."""
+        t["land_refused_tries"] = int(t.get("land_refused_tries") or 0) + 1
+        t["land_refused_since"] = t.get("land_refused_since") or now
+        t["land_refusals"] = refusals = int(t.get("land_refusals") or 0) + 1
+        window = float(self.settings.get("land_refused_minutes", 60)) * 60
+        delay = min(float(self.settings["backoff_seconds"]) * 2 ** (refusals - 1),
+                    float(self.settings["backoff_cap_seconds"]))
+        said = short(tail[-600:], 600) or "(no output)"
+        elapsed = now - t["land_refused_since"]
+        retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits
+        # Every refusal is recorded with the numbers that decided it, the last one too, so a reader
+        # (and the self-test) can check the window from this record instead of timing the host.
+        self.event(t["key"], "land-refused", refusal=refusals, elapsed=elapsed, delay=delay,
+                   window=window, retry=retry,
+                   detail=f"refusal {refusals}, " + (f"again in {delay:g} s" if retry else "blocking") + f": {said}")
+        if retry:
+            t["not_before"] = now + delay
+            t["waiting_for"] = (f"the forge refused to merge PR #{t['pr']} (refusal {refusals}); "
+                                f"landing again at {iso(now + delay)}")
+            return
+        minutes = elapsed / 60
+        self.block(t, f"the forge refused to merge PR #{t['pr']} {refusals} time(s) over {minutes:.1f} minutes "
+                      f"(land_refused_minutes is {self.settings.get('land_refused_minutes', 60):g}); its last "
+                      f"answer: {said}", resume="landing")
 
     def merged(self, t: dict[str, Any], how: str) -> None:
         review = (f"merged by fast-run {self.run_id}: verify passed, the gate was "
@@ -1065,6 +1179,7 @@ class Engine:
         self.setphase(t, "merged", reason=None)
         self.event(t["key"], "merged", detail=how)
         self.cleanup(t)
+        self.base_moved(time.time())   # held tasks are checked against the new base
 
     def cleanup(self, t: dict[str, Any]) -> None:
         if not t.get("worktree"):
@@ -1083,7 +1198,8 @@ class Engine:
         interval = max(0.05, min(30.0, stall / 5))
         limits = {"verify": float(self.settings["verify_timeout_minutes"]) * 60,
                   "gate": float(self.settings["gate_timeout_minutes"]) * 60,
-                  "land": float(self.settings["land_timeout_minutes"]) * 60, "prepare": 300.0}
+                  "land": float(self.settings["land_timeout_minutes"]) * 60, "prepare": 300.0,
+                  "base_gate": float(self.settings["gate_timeout_minutes"]) * 60, "base_prepare": 300.0}
         due = []
         for t in self.state["tasks"].values():
             job = t.get("job")
@@ -1181,13 +1297,15 @@ class Engine:
         t["waiting_for"] = f"the task ledger failed, retrying: {short(message, 200)}"
         return False
 
-    def block(self, t: dict[str, Any], reason: str, *, resume: str) -> None:
+    def block(self, t: dict[str, Any], reason: str, *, resume: str, report: bool = True) -> None:
+        """Stop for a human. report=False: a hold on a red base, which report_red_base reports once."""
         if t.get("job"):
             procs.request_stop(t["job"], "stop: the task is blocked")
         self.setphase(t, "blocked", reason=reason, resume_phase=resume)
         self.event(t["key"], "blocked", detail=reason)
         self.write_blockers()
-        self.append_repo_blocker(t, reason)
+        if report:
+            self.append_repo_blocker(t, reason)
 
     # ─── Reports ─────────────────────────────────────────────────────
 
@@ -1204,25 +1322,32 @@ class Engine:
             if r.get("unavailable"):
                 lines.append(f"- Runtime {name}: {r['unavailable']}. Log it in, then unblock a task with "
                              "`--clear-runtimes`.")
+        held = [t for t in rows if t["phase"] == "blocked" and t.get("held_on")]
         for t in rows:
+            if t in held:
+                continue
             lines.append(f"- {t['key']} ({t['phase']}): {t['reason']}")
             lines.append(f"  Then: `{self.unblock_command(t['key'])}`")
+        lines += self.held_lines(held)
         lines += [f"- {item}" for item in extra or []]
         if len(lines) == 2:
             lines.append("Nothing needed from you.")
         (self.run_dir / "blockers.md").write_text("\n".join(lines) + "\n")
 
     def append_repo_blocker(self, t: dict[str, Any], reason: str) -> None:
-        """Also add to the repository's .claude/blockers.md, only where git ignores that file."""
+        self.append_repo_note(f"fast-run {self.run_id}, task {t['key']}: {reason}\n"
+                              f"Tried: {t['attempt']} attempt(s); details in {self.run_dir}/blockers.md\n"
+                              f"Then: `{self.unblock_command(t['key'])}`\n")
+
+    def append_repo_note(self, body: str) -> None:
+        """Add one entry to the repository's .claude/blockers.md, only where git ignores that file."""
         target = self.repo / ".claude" / "blockers.md"
         check = gitops.run(["git", "check-ignore", "-q", str(target)], cwd=self.repo)
         if check.returncode != 0:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "a", encoding="utf-8") as stream:
-            stream.write(f"\n## Blocker {iso()}\nfast-run {self.run_id}, task {t['key']}: {reason}\n"
-                         f"Tried: {t['attempt']} attempt(s); details in {self.run_dir}/blockers.md\n"
-                         f"Then: `{self.unblock_command(t['key'])}`\n")
+            stream.write(f"\n## Blocker {iso()}\n{body}")
 
     def write_status(self) -> None:
         tasks = self.state["tasks"]
@@ -1243,7 +1368,7 @@ class Engine:
             "tasks": [{"key": k, "title": self.spec(k).title, "phase": t["phase"], "runtime": t["runtime"],
                        "attempt": t["attempt"], "pr": t["pr"], "pr_url": t["pr_url"], "since": iso(t["since"]),
                        "waiting_for": t.get("waiting_for"), "reason": t.get("reason"),
-                       "last_event": t.get("last_event")} for k, t in tasks.items()],
+                       "held_on": t.get("held_on"), "last_event": t.get("last_event")} for k, t in tasks.items()],
         }
         write_json(self.run_dir / "status.json", status)
 

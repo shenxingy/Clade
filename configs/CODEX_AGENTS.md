@@ -76,10 +76,10 @@ is a named gap, never a pass.
 
 ## Verification Discipline
 
-- The local run is the gate; hosted CI is the receipt. Run the repository's
-  real documented gates before publication. Use `$clade:green` when installed
-  to derive runnable jobs from GitHub Actions instead of maintaining a second
-  checklist.
+- The local run is the gate; hosted CI is the receipt. A job runs where it is
+  free unless that is much slower: a private repository's on your own servers,
+  a public one's on hosted runners. Run the real documented gates before you
+  publish; `$clade:green` derives runnable jobs from GitHub Actions.
 - Never weaken, skip, ignore, or mask a gate merely to make it green. Do not
   append `|| true`, pipe a failing gate into a successful final command, or
   treat an unavailable lane as passing.

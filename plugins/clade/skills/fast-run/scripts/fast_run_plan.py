@@ -74,9 +74,11 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "rate_limit_cooldown_seconds": 300,  # a rate-limited runtime rests this long, doubling per strike (cap 1 h)
     "gate": "ci-local",            # or {"command": "<shell command>"}: exit 0 is green
     "allow_partial": False,        # land a PARTIAL gate (land-pr --allow-partial); off: PARTIAL blocks
+    "check_base": True,            # a red gate also gates the base once; red there too: hold, report once
     "verify_timeout_minutes": 30,
     "gate_timeout_minutes": 180,
     "land_timeout_minutes": 30,
+    "land_refused_minutes": 60,    # a merge the forge refuses (land-pr exit 18) is retried this long; 0 = block at once
     "worktree_root": None,         # default: <repo parent>/<repo name>-fast-run
     "models": {"claude": None, "codex": None, "kimi": None},
     # Executables and argv templates. Real runs leave these empty; the self-test
@@ -91,6 +93,7 @@ NUMERIC_RANGES: dict[str, tuple[float, float]] = {
     "worker_memory_max_gib": (0, 4096), "max_load_per_cpu": (0.1, 1000),
     "verify_timeout_minutes": (0.01, 1440), "gate_timeout_minutes": (0.01, 1440),
     "land_timeout_minutes": (0.01, 1440), "rate_limit_cooldown_seconds": (0.01, 86400),
+    "land_refused_minutes": (0, 1440),
 }
 COMMAND_KEYS = ("claude", "codex", "kimi", "tasks_helper", "gh", "land", "ci_local", "git")
 
@@ -134,6 +137,18 @@ class Plan:
                 return spec
         raise KeyError(key)
 
+    def upstream(self, key: str) -> set[str]:
+        """Every task `key` waits for, directly or through others. Two tasks may own the same
+        path when one is upstream of the other: they never run at once (tasks.py's rule)."""
+        found: set[str] = set()
+        stack = list(self.task(key).depends_on)
+        while stack:
+            dep = stack.pop()
+            if dep not in found:
+                found.add(dep)
+                stack.extend(self.task(dep).depends_on)
+        return found
+
     def ledger_plan(self) -> dict[str, Any]:
         """The graph tasks.py imports: its seven fields only, in plan order."""
         return {"plan_id": self.plan_id,
@@ -161,6 +176,17 @@ class Plan:
 
 def _norm(path: str) -> PurePosixPath:
     return PurePosixPath(path)
+
+
+def owns_entry_problem(path: Any) -> str | None:
+    """Why `path` cannot be an owns entry, or None: tasks.py's rule (a literal relative path,
+    without parent traversal or globs), and never the repository root. `unblock --own` takes
+    a path no compiler sees, so this is the whole check there."""
+    if not isinstance(path, str) or not path or _norm(path) == PurePosixPath("."):
+        return f"owns entry {path!r} must name a real path, not the repository root"
+    if _norm(path).is_absolute() or ".." in _norm(path).parts or any(c in path for c in "*?[]\\"):
+        return f"owns entry {path!r} must be a literal relative path, without parent traversal or globs"
+    return None
 
 
 def in_scope(path: str, owns: list[str]) -> bool:
@@ -214,6 +240,8 @@ def settings_problems(settings: dict[str, Any]) -> list[str]:
             problems.append(f"settings.{name} must be a number {low:g}-{high:g}")
     if not isinstance(settings.get("allow_partial"), bool):
         problems.append("settings.allow_partial must be true or false")
+    if not isinstance(settings.get("check_base"), bool):
+        problems.append("settings.check_base must be true or false")
     gate = settings.get("gate")
     if gate != "ci-local" and not (isinstance(gate, dict) and set(gate) == {"command"}
                                    and isinstance(gate["command"], str) and gate["command"].strip()):
@@ -269,8 +297,9 @@ def _task_problems(index: int, raw: Any) -> list[str]:
                         "nothing cannot change anything")
     else:
         for path in owns:
-            if not isinstance(path, str) or not path or _norm(path) == PurePosixPath("."):
-                problems.append(f"{where}: owns entry {path!r} must name a real path, not the repository root")
+            problem = owns_entry_problem(path)
+            if problem:
+                problems.append(f"{where}: {problem}")
     runtime = raw.get("runtime", "any")
     if runtime != "any" and runtime not in RUNTIMES:
         problems.append(f"{where}: runtime must be any or one of {list(RUNTIMES)}")
