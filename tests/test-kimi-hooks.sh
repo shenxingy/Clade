@@ -922,9 +922,70 @@ chmod +x "$PLAIN"
 RUN_OUT=$(prompt_payload session_plain "continue" | HOME="$RUN_HOME" "$ADAPTER" "$PLAIN")
 RUN_RC=$?
 assert_eq "$RUN_OUT" "plain prompt context" "plain stdout uses Kimi's prompt-context channel unchanged"
-RUN_OUT=$(printf '{}' | "$ADAPTER" "$TMP_ROOT/does-not-exist" 2>/dev/null)
-RUN_RC=$?
-assert_eq "$RUN_RC|$RUN_OUT" "0|" "missing wrapped hook fails open"
+# A payload larger than any pipe buffer blocks its writer until the reader takes
+# it, so an adapter, or a wrapped hook, that leaves stdin unread hands its writer
+# SIGPIPE on every run. A two-byte payload did so on about one run in 400, which
+# is how this case failed a gate once and passed on its rerun.
+BIG_PAYLOAD=$(printf '{"hook_event_name":"PreToolUse","session_id":"s","cwd":"%s","tool_name":"Write","tool_input":{"path":"%s/big.txt","content":"%s"}}' \
+  "$PROJ" "$PROJ" "$(head -c 262144 /dev/zero | tr '\0' x)")
+NO_JQ_BIN="$TMP_ROOT/no-jq-bin"
+mkdir -p "$NO_JQ_BIN"
+ln -sf "$(command -v bash)" "$NO_JQ_BIN/bash"
+ln -sf "$(command -v cat)" "$NO_JQ_BIN/cat"
+DENY_UNREAD="$TMP_ROOT/deny-unread.sh"
+cat > "$DENY_UNREAD" <<'EOF'
+#!/usr/bin/env bash
+printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied unread"}}'
+EOF
+chmod +x "$DENY_UNREAD"
+unread_cases() {  # ADAPTER — one line per case: "ok <case>" or "FAIL <case>: <why>"
+  local adapter="$1" out rc
+  out=$(printf '%s' "$BIG_PAYLOAD" | HOME="$RUN_HOME" "$adapter" "$TMP_ROOT/does-not-exist" 2>/dev/null)
+  rc=$?
+  if [[ "$rc|$out" == "0|" ]]; then echo "ok missing"; else echo "FAIL missing: rc=$rc"; fi
+  out=$(printf '%s' "$BIG_PAYLOAD" | HOME="$RUN_HOME" PATH="$NO_JQ_BIN" "$adapter" "$PLAIN" 2>/dev/null)
+  rc=$?
+  if [[ "$rc|$out" == "0|" ]]; then echo "ok no-jq"; else echo "FAIL no-jq: rc=$rc"; fi
+  out=$(printf '%s' "$BIG_PAYLOAD" | HOME="$RUN_HOME" "$adapter" "$DENY_UNREAD" 2>/dev/null)
+  rc=$?
+  if [[ "$rc" == 0 && "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<< "$out" 2>/dev/null)" == deny ]]; then
+    echo "ok deny-unread"
+  else
+    echo "FAIL deny-unread: rc=$rc, the deny was dropped"
+  fi
+}
+UNREAD_OUT=$(unread_cases "$ADAPTER")
+assert_contains "$UNREAD_OUT" "ok missing" "missing wrapped hook fails open, reading the whole payload"
+assert_contains "$UNREAD_OUT" "ok no-jq" "missing jq fails open, reading the whole payload"
+assert_contains "$UNREAD_OUT" "ok deny-unread" "a deny from a hook that never reads its large payload still blocks"
+# Each guard can go red: a copy of the installed adapter with one removed must
+# fail a case above.
+unread_mutation() {  # NAME OLD NEW — literal text, replaced exactly once
+  local mutant="$TMP_ROOT/adapter-mutant-$1.sh" first
+  if ! python3 - "$ADAPTER" "$mutant" "$2" "$3" <<'PY'
+import sys
+from pathlib import Path
+source, dest, old, new = sys.argv[1:]
+text = Path(source).read_text(encoding="utf-8")
+if text.count(old) != 1:
+    sys.exit(1)
+Path(dest).write_text(text.replace(old, new), encoding="utf-8")
+PY
+  then
+    fail "adapter mutation $1 goes red" "its text no longer matches the adapter exactly once"
+    return 0
+  fi
+  chmod +x "$mutant"
+  first=$(unread_cases "$mutant" | grep -m1 '^FAIL')
+  if [[ -n "$first" ]]; then pass "adapter mutation $1 goes red: $first"
+  else fail "adapter mutation $1 goes red" "every case stayed green"; fi
+}
+unread_mutation drain '  cat >/dev/null 2>&1' '  :'
+unread_mutation missing-hook-drain 'if [[ -z "$WRAPPED" || ! -x "$WRAPPED" ]] || ! command' \
+  '[[ -n "$WRAPPED" && -x "$WRAPPED" ]] || exit 0; if ! command'
+unread_mutation no-jq-drain ']] || ! command -v jq >/dev/null 2>&1; then' \
+  ']] || { command -v jq >/dev/null 2>&1 || exit 0; false; }; then'
+unread_mutation wrapped-status '; exit "${PIPESTATUS[1]}")' ')'
 NONZERO="$TMP_ROOT/nonzero-hook.sh"
 cat > "$NONZERO" <<'EOF'
 #!/usr/bin/env bash
