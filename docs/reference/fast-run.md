@@ -123,6 +123,9 @@ second time.
   cause lies outside the task, such as a test that fails on the base too, or a
   broken machine. `unblock` lets that same commit run once more. A worker that
   crashed, or was stopped, before committing goes back with the same failure.
+  A failure that does not repeat gets no second run either: a pass on a rerun
+  of the same commit is a flaky pass, which fast-run sends back as it does a
+  FLAKY gate.
 - **A dispatcher crash or reboot** loses nothing: state is written every tick,
   and a restarted daemon re-adopts jobs that are still running (by pid, process
   start time and boot id) instead of starting them again. Under systemd the
