@@ -359,6 +359,11 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("a zombie is not a live job",
          '    if len(parts) != 2 or parts[0].startswith("Z"):',
          "    if len(parts) != 2:"),
+        # job_lifecycle checks it with a job record whose pid is the self-test's own, so it needs
+        # /proc and cgroup v2, not a user manager: it fires in a .scope and in a .service alike.
+        ("a scoped job is never measured by the dispatcher's own cgroup",
+         "            if path and own and path != own:",
+         "            if path and own:"),
     ],
     AGENTS: [
         ("a worker never inherits the parent session's CLAUDECODE",

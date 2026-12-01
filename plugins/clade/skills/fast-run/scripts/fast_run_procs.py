@@ -278,13 +278,17 @@ def job_usage(job: dict[str, Any]) -> dict[str, float] | None:
     """CPU seconds and resident bytes of everything the job started, or None when unmeasurable.
 
     A scoped job is measured by its scope's cgroup, which counts every descendant even
-    if it left the process group. Otherwise the process group is summed.
+    if it left the process group. Otherwise the process group is summed, and so is a
+    scoped job's until it is in its scope: its pid is systemd-run's, which starts in the
+    dispatcher's own cgroup and moves itself into the scope before it execs the command.
+    That cgroup is never the job's, whatever it is called; a dispatcher started from a
+    terminal runs in a ".scope" of its own.
     """
     if job.get("scoped"):
         if not job.get("cgroup"):
-            path = job_cgroup(job["pid"])
-            if path and path.endswith(".scope"):
-                job["cgroup"] = path   # systemd-run moves itself in before it execs the command
+            path, own = job_cgroup(job["pid"]), job_cgroup(os.getpid())
+            if path and own and path != own:
+                job["cgroup"] = path
         if job.get("cgroup"):
             node = Path("/sys/fs/cgroup") / job["cgroup"].lstrip("/")
             try:

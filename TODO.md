@@ -4972,7 +4972,7 @@ Left out of it on purpose:
 - [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
   against new runs' overlap check until it is resumed or its run directory is
   deleted by hand.
-- [ ] 🟡 **A scoped job can be measured by the dispatcher's own scope.** This
+- [x] 🟡 **A scoped job can be measured by the dispatcher's own scope.** This
   was found by reading the code on 2026-12-01. It was not observed.
   - `job_usage()` keeps the first cgroup path it reads for a scoped job if that
     path ends in `.scope`.
@@ -4988,6 +4988,12 @@ Left out of it on purpose:
     `.scope`, so it cannot tell the two apart.
   - Fix: never accept the dispatcher's own cgroup as the job's. Test it by
     giving `job_cgroup` the parent's scope on its first read.
+  **Done 2026-12-01**: `job_usage()` takes a scoped job's cgroup only once it
+  differs from the dispatcher's own, whatever either is called. `job_lifecycle`
+  checks it on any Linux with a job record whose pid is the self-test's own.
+  On the old code that check fails wherever the self-test runs in a `.scope`
+  (a tmux session, or `systemd-run --scope`), and passes under a `.service`,
+  the one case the old code got right.
 - [ ] 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
   override the private config, so a plan can raise `worker_memory_max_gib` or
   the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
