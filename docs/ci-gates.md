@@ -330,7 +330,9 @@ python3 configs/scripts/regen-settings-example.py --check   # regenerate without
 
 # 8c. Skill overrides drift gate — configs/settings-skill-overrides.json is
 #     GENERATED from the skills tree: every hub-family sub-skill (blog-*, seo-*,
-#     ads-*) listed `name-only`, plus the skillListingBudgetFraction that fits.
+#     ads-*) listed `name-only`, plus the skillListingBudgetFraction that fits,
+#     and `"ship-local": "off"` while configs/skills/ship exists: Claude Code
+#     2.1.334's built-in /ship blocks a user /ship ("Not loaded: your /ship").
 #     Why it exists: Claude Code lists skills to the model inside a character
 #     budget of window × bytes/token × fraction (default 1% = 8,000 chars on a
 #     200k model) and, over budget, keeps descriptions by USAGE score — a skill
