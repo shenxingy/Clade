@@ -178,12 +178,13 @@ tested after it merges.
   2026-11-10: each PR ran about three full suites, its head plus re-gates
   after main moved, at 17 min each on a 14-worker host.
 - **Test every new main tree after the merge.** `mainline-ci.py tick` on a
-  timer (`configs/templates/mainline-ci.{service,timer}.example`) runs the
-  gate once per new tree, re-runs a red one to tell a flake, bisects the
-  first-parent merges since the last green record (log2 n runs, at most
-  `--max-probes`) and writes `red/<sha8>.json` naming the culprit. Fix
-  forward. A red main does not stop other PRs while `mainline-ci.py status`
-  finds a green record inside its window (36 h by default).
+  timer (`configs/templates/mainline-ci.*.example`) runs the gate once per
+  new tree, re-runs a red one to tell a flake, bisects the first-parent
+  merges since the last green record (log2 n runs, at most `--max-probes`)
+  and names the culprit in `red/<sha8>.json` only if the pair it ends on
+  reproduces. Fix forward. A red main blocks no PR while
+  `mainline-ci.py status` finds a green record in its window (36 h by
+  default).
 - **Narrowed presubmit selection is valid only while that backstop is
   fresh**; without a fresh green, run the full gate. Selection is no
   substitute for dropping re-gates: in the same repository, coverage-based

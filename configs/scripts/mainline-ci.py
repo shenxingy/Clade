@@ -30,11 +30,15 @@ One tick:
      nobody explained, never a culprit.
   5. Still red: bisects the first-parent commits after the newest green record
      (the merges, never a side branch's own commits), at most --max-probes gate
-     runs (log2 n are needed), and writes red/<sha8>.json naming the culprit, or
-     `unbisected` with the reason: no green record, a green record that is not
-     an ancestor, or the probe budget spent. Rewritten after every probe, so a
-     killed run leaves its evidence. With --blockers, appends one line there.
-     Exit 1.
+     runs (log2 n are needed). Then gates the pair it ended on again, back to
+     back: a failure outside the tree (a download, a service, the host) can
+     start or stop between runs that are minutes or hours apart, so a culprit
+     is named only if the commit before it is green and it is red now. Writes
+     red/<sha8>.json naming the culprit, or `unbisected` with the reason: no
+     green record, a green record that is not an ancestor, a head that is the
+     last green commit itself, the probe budget spent, or a pair that did not
+     reproduce. Rewritten after every probe, so a killed run leaves its
+     evidence. With --blockers, appends one line there. Exit 1.
 Each tick appends its record to history.jsonl and replaces latest.json
 atomically: {kind, head, tree, status, exit, summary, started, ended, seconds, log}.
 
@@ -229,6 +233,11 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
     commits = git(repo, "rev-list", "--first-parent", "--reverse", f"{good}..{head}").split()
     out["candidates"] = len(commits)
     out["needed_probes"] = math.ceil(math.log2(len(commits))) if commits else 0
+    if not commits:
+        # Only the last green commit itself has nothing after it: main was moved back to
+        # it. The same tree passed there before, so no commit in it is to blame.
+        return finish("unbisected", f"{head[:12]} is the last green commit itself: the same tree passed "
+                                    "before, so something outside the tree changed, or the gate flakes")
     lo, hi = -1, len(commits) - 1  # commits[lo] (or the last green) passes, commits[hi] fails
     while hi - lo > 1 and len(out["probes"]) < args.max_probes:
         mid = (lo + hi) // 2
@@ -241,8 +250,18 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
             hi = mid
     out["range"] = [commits[lo] if lo >= 0 else good, commits[hi]] if commits else [good, head]
     if commits and hi - lo == 1:
+        # The pair's two verdicts can be hours apart, and the red one may be the head's,
+        # from before the bisect. Blamed on a merge, an outage that started or ended in
+        # between names an innocent one, so gate both again, back to back.
+        before = run_gate(repo, state, out["range"][0], args.gate, args.timeout, "confirm")
+        after = run_gate(repo, state, commits[hi], args.gate, args.timeout, "confirm")
+        out["confirm"] = [{k: r[k] for k in ("sha", "exit", "status", "seconds", "log")} for r in (before, after)]
+        if before["status"] != "green" or after["status"] != "red":
+            return finish("unbisected", f"the pair did not reproduce: {before['sha'][:12]} is {before['status']} "
+                                        f"and {after['sha'][:12]} {after['status']} now; something outside the "
+                                        "tree changed between the runs, or one of them flakes")
         out["culprit"] = {"sha": commits[hi], "subject": subject(repo, commits[hi])}
-        return finish("culprit", f"first red first-parent commit after {good[:12]}")
+        return finish("culprit", f"first red first-parent commit after {good[:12]}; the pair reproduced")
     return finish("unbisected", f"probe budget of {args.max_probes} spent with {hi - lo} commits left "
                                 f"between {out['range'][0][:12]} and {out['range'][1][:12]}")
 
@@ -448,7 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     tick.add_argument("--gate", default=os.environ.get("MAINLINE_CI_GATE", DEFAULT_GATE),
                       help="shell command run in the worktree (default: ci-local.py --json; env MAINLINE_CI_GATE)")
     tick.add_argument("--timeout", type=int, default=3 * 3600, help="seconds per gate run (default 10800)")
-    tick.add_argument("--max-probes", type=int, default=6, help="gate runs the bisect may spend (default 6: 64 merges)")
+    tick.add_argument("--max-probes", type=int, default=6,
+                      help="gate runs the bisect may spend, besides the two that confirm the pair it ends on "
+                           "(default 6: 64 merges)")
     tick.add_argument("--no-rerun", action="store_true", help="a red run is red at once; no flaky check")
     tick.add_argument("--blockers", help="append one line per red tree to this file (e.g. .claude/blockers.md)")
     tick.add_argument("--github-status", metavar="CONTEXT",
