@@ -25,6 +25,16 @@ Two levers are official settings (read from the binary's own settings schema,
 - `skillListingBudgetFraction` is raised to the value check-skill-listing.py
   proves sufficient for the whole model-facing listing on a 200k model.
 
+A third entry is not about the budget. Claude Code 2.1.334 ships a built-in
+`/ship` (skill id `ship-local`) and REFUSES to load a user skill of that name:
+the session starts with "Not loaded: your /ship" and Clade's release cut is
+gone. `"ship-local": "off"` turns off only the built-in, so Clade's `/ship`
+loads again and the built-in `/steward` stays on. The other escape the warning
+offers, `CLAUDE_CODE_DISABLE_SHIP=1`, turns off `/steward` as well. The binary's
+blocked set is {ship, ship-local, steward, ship:steward}; `/steward` has no
+override key of its own, so a Clade skill named `steward` (or `ship-local`)
+fails this script instead of shipping a skill that cannot load.
+
 install.sh merges this file into ~/.claude/settings.json with the USER'S own
 entries winning, so a per-machine `/skills` decision survives reinstall.
 
@@ -59,6 +69,29 @@ EXEMPT: frozenset[str] = frozenset()
 # only with a new measurement in the same commit.
 BUDGET_FRACTION = 0.05
 
+# Built-in Claude Code commands that refuse to load a user skill of the same
+# name (read from the 2.1.334 binary, see the module docstring). A Clade skill
+# named on the left loads only when the override key on the right is "off".
+BUILTIN_NAMESAKE_OVERRIDES = {"ship": "ship-local"}
+# Blocked names with no override key that turns off only the built-in.
+UNOVERRIDABLE_BUILTINS = ("steward", "ship-local")
+
+
+def skill_names(skills_dir: Path = SKILLS) -> list[str]:
+    return sorted(d.name for d in skills_dir.iterdir() if (d / "SKILL.md").is_file())
+
+
+def builtin_offs(skills_dir: Path = SKILLS) -> dict[str, str]:
+    """`{override_key: "off"}` for each built-in that would shadow a Clade skill."""
+    names = set(skill_names(skills_dir))
+    blocked = sorted(names & set(UNOVERRIDABLE_BUILTINS))
+    if blocked:
+        raise SystemExit(
+            f"regen-skill-overrides: configs/skills/{blocked[0]} cannot load — Claude Code's "
+            f"built-in /{blocked[0]} blocks it and no skillOverrides key turns off only "
+            f"that built-in; rename the skill")
+    return {key: "off" for name, key in BUILTIN_NAMESAKE_OVERRIDES.items() if name in names}
+
 
 def name_only_skills(skills_dir: Path = SKILLS) -> list[str]:
     names: list[str] = []
@@ -79,9 +112,18 @@ def render(skills_dir: Path = SKILLS) -> str:
             "and skillListingBudgetFraction win over these."
         ),
         "skillListingBudgetFraction": BUDGET_FRACTION,
-        "skillOverrides": {name: "name-only" for name in name_only_skills(skills_dir)},
+        "skillOverrides": {**{name: "name-only" for name in name_only_skills(skills_dir)},
+                           **builtin_offs(skills_dir)},
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def summary(rendered: str) -> str:
+    overrides = json.loads(rendered)["skillOverrides"]
+    n = sum(1 for v in overrides.values() if v == "name-only")
+    off = sorted(k for k, v in overrides.items() if v == "off")
+    return (f"{n} name-only sub-skills, built-ins off: {', '.join(off) or 'none'}, "
+            f"fraction {BUDGET_FRACTION}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,13 +138,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{OUTPUT.relative_to(REPO)} is out of date; run "
                   f"python3 configs/scripts/regen-skill-overrides.py", file=sys.stderr)
             return 1
-        n = len(json.loads(fresh)["skillOverrides"])
-        print(f"regen-skill-overrides: up to date ({n} name-only sub-skills, "
-              f"fraction {BUDGET_FRACTION})")
+        print(f"regen-skill-overrides: up to date ({summary(fresh)})")
         return 0
     OUTPUT.write_text(fresh, encoding="utf-8")
-    n = len(json.loads(fresh)["skillOverrides"])
-    print(f"wrote {OUTPUT.relative_to(REPO)}: {n} name-only sub-skills, fraction {BUDGET_FRACTION}")
+    print(f"wrote {OUTPUT.relative_to(REPO)}: {summary(fresh)}")
     return 0
 
 

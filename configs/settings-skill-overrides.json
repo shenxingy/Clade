@@ -82,6 +82,7 @@
     "seo-schema": "name-only",
     "seo-sitemap": "name-only",
     "seo-sxo": "name-only",
-    "seo-technical": "name-only"
+    "seo-technical": "name-only",
+    "ship-local": "off"
   }
 }

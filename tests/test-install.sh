@@ -192,6 +192,13 @@ if command -v jq &>/dev/null; then
     && pass "fresh install disables commit and PR attribution" \
     || fail "fresh install disables commit and PR attribution" \
             "attribution=$(jq -c '.attribution' "$CLAUDE_DIR/settings.json" 2>/dev/null)"
+
+  # Claude Code 2.1.334's built-in /ship refuses to load Clade's /ship
+  # ("Not loaded: your /ship") unless "ship-local" is "off" in skillOverrides.
+  jq -e '.skillOverrides["ship-local"] == "off"' "$CLAUDE_DIR/settings.json" >/dev/null 2>&1 \
+    && pass "fresh install turns off the built-in /ship so Clade's /ship loads" \
+    || fail "fresh install turns off the built-in /ship so Clade's /ship loads" \
+            "ship-local=$(jq -c '.skillOverrides["ship-local"]' "$CLAUDE_DIR/settings.json" 2>/dev/null)"
 fi
 
 # Mid-flight worker steering: mailbox-drain.sh ships with the hook set
@@ -388,6 +395,13 @@ if command -v jq &>/dev/null; then
     "$CLAUDE_DIR/settings.json" \
     > "$CLAUDE_DIR/settings.json.new" 2>/dev/null \
     && mv "$CLAUDE_DIR/settings.json.new" "$CLAUDE_DIR/settings.json"
+
+  # Upgrade state for the /ship override: a machine installed before it shipped
+  # has skillOverrides without "ship-local". The merge must add it.
+  jq 'del(.skillOverrides["ship-local"])' \
+    "$CLAUDE_DIR/settings.json" \
+    > "$CLAUDE_DIR/settings.json.new" 2>/dev/null \
+    && mv "$CLAUDE_DIR/settings.json.new" "$CLAUDE_DIR/settings.json"
 fi
 
 # Seed a stale pre-migration mirror so the reinstall exercises the cleanup path
@@ -496,6 +510,10 @@ if command -v jq &>/dev/null; then
     && pass "reinstall disables commit attribution on an upgraded settings.json" \
     || fail "reinstall disables commit attribution on an upgraded settings.json" \
             "attribution=$attr_val"
+  jq -e '.skillOverrides["ship-local"] == "off"' "$CLAUDE_DIR/settings.json" >/dev/null 2>&1 \
+    && pass "reinstall turns off the built-in /ship on an upgraded settings.json" \
+    || fail "reinstall turns off the built-in /ship on an upgraded settings.json" \
+            "ship-local=$(jq -c '.skillOverrides["ship-local"]' "$CLAUDE_DIR/settings.json" 2>/dev/null)"
   jq -e '.attribution.pr == "user-pr-keep"' "$CLAUDE_DIR/settings.json" >/dev/null 2>&1 \
     && pass "reinstall keeps a user-set attribution value" \
     || fail "reinstall keeps a user-set attribution value" "attribution=$attr_val"

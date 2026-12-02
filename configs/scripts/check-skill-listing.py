@@ -184,7 +184,7 @@ def run(skills_dir: Path, overrides_path: Path | None, usage_path: Path | None,
         print(json.dumps({"ok": ok, "skills": len(skills), "results": results}, indent=2, ensure_ascii=False))
         return 0 if ok else 1
     print(f"check-skill-listing: {len(skills)} skills under {skills_dir.relative_to(REPO) if skills_dir.is_relative_to(REPO) else skills_dir}; "
-          f"{len(overrides)} name-only overrides; fraction {fraction}; reserved {reserved} chars for bundled skills")
+          f"{sum(1 for v in overrides.values() if v == 'name-only')} name-only overrides; fraction {fraction}; reserved {reserved} chars for bundled skills")
     for r in results:
         verdict = "fits" if r["fits"] else f"OVER — {len(r['dropped_fresh'])} skill(s) would be name-only on a fresh install"
         print(f"  {r['scenario']}: budget {r['budget']:,} chars, listing {r['listing_chars']:,} → {verdict} "
