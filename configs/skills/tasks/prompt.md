@@ -38,8 +38,8 @@ dependencies and literal owned files/directories. Use `references/plan.json`.
 `depends_on` means the named task must be accepted first. List only real
 dependencies: independent tasks should remain independent, and so should a task
 that only consumes an interface another task or session is building, once the
-plan pins that interface (the fast-run skill's `references/planning.md`, "Pin
-the seam instead of chaining"). Coordinate overlaps across existing plans
+plan pins that interface (see "Pin the seam instead of chaining" in the
+fast-run skill's planning guide). Coordinate overlaps across existing plans
 before importing; the built-in scope validator checks overlaps within this plan
 and is not a filesystem lock or resource scheduler.
 
