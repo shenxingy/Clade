@@ -36,9 +36,12 @@ is sharing write authority within that personal/trusted-team service.
 Translate the goal into small reviewable outputs, explicit acceptance criteria,
 dependencies and literal owned files/directories. Use `references/plan.json`.
 `depends_on` means the named task must be accepted first. List only real
-dependencies: independent tasks should remain independent. Coordinate overlaps
-across existing plans before importing; the built-in scope validator checks
-overlaps within this plan and is not a filesystem lock or resource scheduler.
+dependencies: independent tasks should remain independent, and so should a task
+that only consumes an interface another task or session is building, once the
+plan pins that interface (see "Pin the seam instead of chaining" in the
+fast-run skill's planning guide). Coordinate overlaps across existing plans
+before importing; the built-in scope validator checks overlaps within this plan
+and is not a filesystem lock or resource scheduler.
 
 ```bash
 python3 "$TASKS_PY" plan --session "$TASK_SESSION" --file plan.json --dry-run

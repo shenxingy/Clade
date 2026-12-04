@@ -50,9 +50,12 @@ Read [references/planning.md](references/planning.md) before writing a task.
 In short: one task is one pull request that lands alone and leaves the default
 branch green; tasks that run at once own different files; each has a `verify`
 command that exits 0 only when it is done; a dependency means "starts after
-that task merged". Width is the number of independent file sets: never split
-work for its own sake, and never fold independent work together to save
-launches. Leave `effort` unset unless a task needs more than its `kind` gives.
+that task merged", so a task that only consumes an interface another task
+builds does not depend on it: pin the interface instead
+([Pin the seam instead of chaining](references/planning.md#pin-the-seam-instead-of-chaining)).
+Width is the number of independent file sets: never split work for its own
+sake, and never fold independent work together to save launches. Leave
+`effort` unset unless a task needs more than its `kind` gives.
 
 ### 4. Write and validate the plan
 
@@ -68,7 +71,9 @@ python3 ~/.claude/scripts/fast-run.py validate "$PLANS/<plan_id>.json"
 Exit 2 is a refusal that names what to change: fix the plan and validate
 again. Exit 0 prints the tasks at each dependency level, the runtimes with
 their slots, and each task's effort. When most tasks sit behind one, re-check
-that each dependency is real.
+that each dependency is real:
+[Pin the seam instead of chaining](references/planning.md#pin-the-seam-instead-of-chaining)
+lists the real gates.
 
 ### 5. Start it
 
