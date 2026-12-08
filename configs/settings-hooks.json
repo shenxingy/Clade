@@ -123,6 +123,18 @@
         ]
       },
       {
+        "matcher": "Monitor|Bash",
+        "hooks": [
+          {
+            "id": "monitor-preflight",
+            "description": "Warn, never deny, before a watcher that could fail without anyone seeing it: a Monitor call, or a background Bash call with a loop and a sleep. Flags no state line before the loop, errors swallowed into a default (2>/dev/null, || true, || echo 0), an inline python probe, grep on prose where gh/kubectl/systemctl/curl/JSON has a structured field, and pgrep -f or ps | grep matching the watcher's own command line; any finding adds: run the probe once in the foreground, and prove an alert reaches a human. A foreground Bash call exits at a string match before any process is spawned.",
+            "type": "command",
+            "command": "~/.claude/hooks/monitor-preflight.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Edit|Write",
         "hooks": [
           {

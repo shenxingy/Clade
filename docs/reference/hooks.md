@@ -176,6 +176,39 @@ Matchers are regex strings:
 }
 ```
 
+### Preflight a watcher before it runs (warn-only)
+
+Clade's `monitor-preflight.sh` reads the shell command of a `Monitor` call, or
+of a `Bash` call with `run_in_background: true` that loops and sleeps, and
+answers with `additionalContext` only, never a `permissionDecision`, so the
+call always proceeds:
+
+```json
+{
+  "PreToolUse": [{
+    "matcher": "Monitor|Bash",
+    "hooks": [{
+      "type": "command",
+      "command": "~/.claude/hooks/monitor-preflight.sh",
+      "timeout": 5
+    }]
+  }]
+}
+```
+
+A watcher that never fires looks the same as a system with nothing to report,
+so it flags the shapes that make a watcher fail silently: no unconditional
+state line before the loop (or at the top of its body), errors swallowed into a
+default (`2>/dev/null`, `|| true`, `|| echo 0`, `|| echo '[]'`), an inline
+`python -c` / `python - <<` probe, grep over prose where the source has a
+structured field (gh, kubectl, systemctl, curl, a JSON/JSONL file), and
+`pgrep -f` or `ps | grep` matching the watcher's own command line. Any finding
+adds one line: run the probe once in the foreground first, and for an alert
+prove the delivery path reaches a human. Because the matcher includes `Bash`,
+the hook runs on every Bash call, so a foreground call exits at a string match
+on the raw input before any process is spawned. Kimi and Codex do not get it
+(`docs/kimi.md`, `docs/codex.md`). Tests: `tests/test-monitor-preflight.sh`.
+
 ## Intentional No-ops
 
 Some hooks are deliberately left as async to avoid latency cost and waking the
