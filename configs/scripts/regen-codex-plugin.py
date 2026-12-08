@@ -207,6 +207,8 @@ SKILL_TEXT_REPLACEMENTS = {
 DECLARED_RESOURCES = {
     "artifact": (
         (REPO_ROOT / "configs/scripts/artifact-lint.py", Path("scripts/artifact-lint.py")),
+        # artifact-lint.py imports its eval-claim check from beside it.
+        (REPO_ROOT / "configs/scripts/artifact_lint_eval.py", Path("scripts/artifact_lint_eval.py")),
         (REPO_ROOT / "configs/scripts/design-lint.py", Path("scripts/design-lint.py")),
         # design-lint.py imports both from beside it.
         (REPO_ROOT / "configs/scripts/design_lint_common.py", Path("scripts/design_lint_common.py")),
