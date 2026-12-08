@@ -138,6 +138,30 @@ for i in "${!PATTERNS[@]}"; do
   fi
 done
 
+# ─── Closed decisions ────────────────────────────────────────────────
+# "不要再提…", "别再问", "我说过了", "又在问", "don't mention X", "I already told
+# you", "it's paused": the owner is closing a question, not only correcting an
+# answer. The rule pipeline below turns that into a procedure, the wrong artifact
+# for a scoped fact ("never name vendor X in this app"), and the fact stayed in
+# one repository's memory: measured 2026-12-07 over the author's memory stores,
+# 14 re-raised decisions across 8 repositories. So such a prompt also appends
+# one line to the decisions-of-record ledger that session-context.sh loads in
+# every later session (further down). A closed decision is a correction even
+# when none of PATTERNS fires (别再问 and 我说过 hold no trigger word), so it
+# opens the gate too.
+# What closes nothing: 我说过 with no particle or punctuation after it ("我说过的
+# 那个文件", the file I mentioned, refers back); 提交 (commit) inside 不要再提 or 又提,
+# deleted from the text matched; and a bare 暂停/"paused", which is as often a
+# status ("训练暂停了", the training paused) as a decision, so a project or
+# workstream has to be what is paused.
+DECISION_PATTERN='不要再提|别再提|不要再问|别再问|不用再问|不要再提醒|别再提醒|(不要|别|再)一直提醒|我(之前|早就|已经)?(跟你)?说过(了|啊|吧|，|,|。|[.]|!|！| |$)|早就说过|说过多少次|又(在)?(问|提)|已经暂停|(这个|这块|那个|项目|工作)(先|已经)?暂停|(^|[^a-zA-Z])((do not|don'\''t|never|stop) (mention|mentioning|asking|ask (me )?(again|about)|bring(ing)? (it|this|that) up|raising)|I (already|have already|'\''ve already) told you|I told you (already|before)|(project|workstream|work) (is|was) paused|(it|this|that)('\''s| is) paused)($|[^a-zA-Z])'
+DECISION_TERM=$(printf '%s' "${SCAN//提交/}" | grep -oiE "$DECISION_PATTERN" 2>/dev/null | head -n 1 \
+  | sed -E 's/^[[:punct:][:space:]]+//; s/[[:punct:][:space:]]+$//')
+if [[ -n "$DECISION_TERM" ]] && ! $MATCHED; then
+  MATCHED=true
+  MATCHED_TERM="$DECISION_TERM"
+fi
+
 if ! $MATCHED; then
   exit 0
 fi
@@ -448,6 +472,66 @@ if [[ -f "$PROJECT/.claude/conversation-mode" ]] \
   exit 0
 fi
 
+# ─── Decisions of record: append the closed decision ─────────────────
+# One line, `date | scope | decision | never-mention terms`, to the private
+# ledger session-context.sh reads (format documented there). Below the
+# conversation-mode exit, so a private conversation never reaches it, and it
+# persists PROMPT_SAFE only: redacted, pasted content stripped, one line, 200
+# characters at most, `|` (the field separator) replaced. The scope is this
+# project, never `global`: a keyword match is a guess, and the notice asks the
+# model to widen, fix or delete the line. A file past 64 KiB takes no more, and
+# a line already recorded for this scope is not added twice.
+DECISIONS_FILE="${CLADE_DECISIONS_FILE:-$HOME/.claude/decisions-of-record.md}"
+DECISION_NOTE=""
+# _cd_append_decision <ledger> <scope> <text> — echo the line it appended;
+# exit 2 when that line is already there, 1 when nothing could be written.
+_cd_append_decision() {
+  local f="$1" scope="$2" text="$3" line size
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
+  [[ -f "$f" ]] && size=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+  [[ "${size:-0}" -lt 65536 ]] || return 1
+  grep -qF -- " | ${scope} | ${text} |" "$f" 2>/dev/null && return 2
+  if [[ ! -e "$f" ]]; then
+    ( umask 077
+      printf '%s\n' \
+        '# Decisions of record: questions the owner has closed. One per line:' \
+        '#   YYYY-MM-DD | scope | decision | never-mention terms' \
+        '# scope is `global` or comma-separated path globs (~ is $HOME). session-context.sh' \
+        '# injects the lines whose scope matches the session directory; correction-detector.sh' \
+        '# appends "(auto, unreviewed)" lines for review. Private: keep it out of every repository.' \
+        > "$f" ) 2>/dev/null || return 1
+  fi
+  line="$(date +%Y-%m-%d) | ${scope} | ${text} |"
+  if command -v flock >/dev/null 2>&1; then
+    { flock -x 9 2>/dev/null; printf '%s\n' "$line" >&9; } 9>>"$f" 2>/dev/null || return 1
+  else
+    printf '%s\n' "$line" >> "$f" 2>/dev/null || return 1
+  fi
+  printf '%s' "$line"
+}
+if [[ -n "$DECISION_TERM" && "$PROMPT_SAFE" != "[prompt withheld"* ]]; then
+  _dtext="$(_strip_pasted "$PROMPT_SAFE")"
+  _dtext="${_dtext//$'\n'/ }"; _dtext="${_dtext//$'\r'/ }"; _dtext="${_dtext//$'\t'/ }"
+  _dtext="${_dtext//|//}"
+  _dtext=$(printf '%s' "$_dtext" | tr -s ' ')
+  _dtext="${_dtext#"${_dtext%%[! ]*}"}"; _dtext="${_dtext%"${_dtext##*[! ]}"}"
+  [[ ${#_dtext} -gt 200 ]] && _dtext="${_dtext:0:200}…"
+  _dscope="${PROJECT%/}"
+  [[ "$_dscope" == "$HOME" ]] && _dscope="~"
+  [[ "$_dscope" == "$HOME/"* ]] && _dscope="~/${_dscope#"$HOME/"}"
+  # `|` splits fields and `,` splits globs; `?` still matches the comma.
+  _dscope="${_dscope//|//}"; _dscope="${_dscope//,/?}"
+  if [[ -n "$_dtext" ]]; then
+    _dline=$(_cd_append_decision "$DECISIONS_FILE" "$_dscope" "(auto, unreviewed) ${_dtext}")
+    case $? in
+      0) DECISION_NOTE="This reads as a decision the owner is closing (keyword: '${DECISION_TERM}'), so one line was appended to ${DECISIONS_FILE}, scoped to this project:
+  ${_dline}
+session-context.sh shows it to every later session whose directory that scope matches. If the owner is not closing a question, delete the line. If they are, rewrite it in place: the decision in one sentence, the widest scope it holds for (\`global\` or path globs), the terms never to mention, and without \"(auto, unreviewed)\"." ;;
+      2) DECISION_NOTE="This reads as a decision the owner is closing (keyword: '${DECISION_TERM}'), and the same line is already in ${DECISIONS_FILE} for this project: the owner had to say it again. Read that file before answering." ;;
+    esac
+  fi
+fi
+
 # ─── Cross-project rule tracking ──────────────────────────────────────
 # Log to cross-project-rules.jsonl so auto-audit can detect multi-project patterns
 CROSS_FILE="$HOME/.claude/corrections/cross-project-rules.jsonl"
@@ -513,6 +597,10 @@ Concrete signal — files behind this correction (base the rule on the real diff
 ${_bullets}Inspect what was rejected with: git diff -- <file> (or git log -p -1 -- <file>). The lesson is the (what-Claude-did → what's-correct) delta on these files."
   fi
 fi
+
+[[ -n "$DECISION_NOTE" ]] && CONTEXT="${CONTEXT}
+
+${DECISION_NOTE}"
 
 # Write cross-project marker for auto-audit aggregation
 if [[ -n "$CROSS_FILE" ]] && command -v jq &>/dev/null; then

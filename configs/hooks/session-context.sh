@@ -31,7 +31,10 @@ _timeout() {
 # harness inline limit (30.8KB observed) and the WHOLE additionalContext was
 # silently persisted to a file instead of entering context. Nothing has measured
 # this since, and rules.md grows on every /audit run.
-CTX_RULES_BUDGET="${CLADE_RULES_BUDGET_BYTES:-4000}"
+# 3,400, down from 4,000 when the decisions-of-record block (below) took 600:
+# the two learned-feedback blocks still share the 4,000 the rules had alone.
+CTX_RULES_BUDGET="${CLADE_RULES_BUDGET_BYTES:-3400}"
+CTX_DECISIONS_BUDGET="${CLADE_DECISIONS_BUDGET_BYTES:-600}"
 CTX_FILE_BUDGET="${CLADE_CTX_FILE_BUDGET_BYTES:-3000}"
 # docs/NOW.md is pointers only (one line per workstream), so it gets less room
 # than a handoff; past this it is cut on the byte with a marker, like a handoff.
@@ -95,6 +98,105 @@ _rules_count() {
 
 # _rules_body <_rules_tail output> — echo the kept rules, sentinel stripped.
 _rules_body() { printf '%s' "$(printf '%s\n' "$1" | tail -n +2)"; }
+
+# ─── Decisions of record ─────────────────────────────────────────────
+# A question the owner has closed ("don't name vendor X", "never suggest key
+# rotation", "that rollback was deliberate", "this project is paused") used to
+# live in ONE repository's auto memory, so a session in another repository never
+# saw it and asked again. Measured 2026-12-07 over the author's memory stores: 14
+# such re-raises across 8 repositories, two of them after a prose rule saying
+# "closed is closed" had been in the global CLAUDE.md for six weeks.
+# The ledger is ~/.claude/decisions-of-record.md, private and outside every
+# repository, one decision per line:
+#   YYYY-MM-DD | scope | decision | never-mention terms
+# scope is `global` or comma-separated path globs (a leading ~ is $HOME); a glob
+# matches the session directory or any directory above it. Every other line (a
+# header, a comment, a blank) is ignored. correction-detector.sh appends to it.
+DECISIONS_FILE="${CLADE_DECISIONS_FILE:-$HOME/.claude/decisions-of-record.md}"
+
+# _blen <text> — its length in BYTES (the budgets are bytes; ${#} counts
+# characters in a UTF-8 locale, and a Chinese decision is three bytes a glyph).
+_blen() { local LC_ALL=C; printf '%s' "${#1}"; }
+
+# _decision_scope_matches <scope field> <path>... — 0 when the field is
+# `global`, or one of its globs names one of the paths or a directory above it.
+_decision_scope_matches() {
+  local field="$1" g p
+  shift
+  local -a globs=()
+  IFS=',' read -r -a globs <<< "$field"
+  for g in ${globs[@]+"${globs[@]}"}; do
+    g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+    [[ -n "$g" ]] || continue
+    [[ "$g" == global ]] && return 0
+    if [[ "$g" == "~" ]]; then g="$HOME"
+    elif [[ "$g" == "~/"* ]]; then g="$HOME/${g#"~/"}"
+    fi
+    [[ "$g" == / ]] || g="${g%/}"
+    for p in "$@"; do
+      [[ -n "$p" ]] || continue
+      # Unquoted on the right: the glob is the pattern.
+      # shellcheck disable=SC2053
+      [[ "$p" == $g || "$p" == $g/* ]] && return 0
+    done
+  done
+  return 1
+}
+
+# _decisions_block <file> <budget> <path>... — the matching decisions as one
+# block of at most <budget> bytes, header included. Room is claimed by the lines
+# scoped to this directory first, then by the global ones, newest first within
+# each: a project's own decision must not lose its place to newer global ones
+# (with the four seeded lines, the one scoped decision was the line dropped).
+# Whole lines only, and a line too long for what is left is skipped, not cut, so
+# one long new entry cannot crowd out every older one. What did not fit is
+# counted in a closing note, never dropped silently.
+_decisions_block() {
+  local f="$1" budget="$2" line d scope decision terms entry i used need total=0
+  shift 2
+  [[ -f "$f" && -r "$f" ]] || return 0
+  local re='^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]*[|]'
+  local -a scoped=() globals=() order=()
+  # The last 400 lines bound the work on a sync path; control characters
+  # (a pasted escape sequence in an appended prompt) never reach the context.
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ $re ]] || continue
+    IFS='|' read -r d scope decision terms <<< "$line"
+    d="${d//[[:space:]]/}"
+    decision="${decision#"${decision%%[![:space:]]*}"}"; decision="${decision%"${decision##*[![:space:]]}"}"
+    terms="${terms#"${terms%%[![:space:]]*}"}"; terms="${terms%"${terms##*[![:space:]]}"}"
+    [[ -n "$decision" ]] || continue
+    _decision_scope_matches "$scope" "$@" || continue
+    entry="- ${d}: ${decision}"
+    [[ -n "$terms" ]] && entry="${entry} (never mention: ${terms})"
+    # No path: true only for a `global` scope.
+    if _decision_scope_matches "$scope"; then globals+=("$entry"); else scoped+=("$entry"); fi
+    total=$(( total + $(_blen "$entry") + 2 ))
+  done < <(tail -n 400 "$f" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177')
+  for (( i=${#scoped[@]}-1; i>=0; i-- )); do order+=("${scoped[$i]}"); done
+  for (( i=${#globals[@]}-1; i>=0; i-- )); do order+=("${globals[$i]}"); done
+  [[ ${#order[@]} -gt 0 ]] || return 0
+  local header="## Decisions of record — owner-closed: act on them; never re-ask, re-raise or investigate\n"
+  local note_room=0
+  used=$(_blen "$header")
+  # Room for the "N more" note only when not everything can fit.
+  [[ $(( used + total )) -gt $budget ]] && note_room=60
+  local out="" kept=0 dropped=0
+  for entry in "${order[@]}"; do
+    need=$(( $(_blen "$entry") + 2 ))
+    if [[ $(( used + need + note_room )) -le $budget ]]; then
+      out="${out}${entry}\n"
+      used=$(( used + need ))
+      kept=$(( kept + 1 ))
+    else
+      dropped=$(( dropped + 1 ))
+    fi
+  done
+  [[ $kept -gt 0 || $dropped -gt 0 ]] || return 0
+  printf '%s%s' "$header" "$out"
+  [[ $dropped -gt 0 ]] && printf '(%d more not shown: read %s)\n' "$dropped" "${f##*/}"
+  return 0
+}
 
 # Only run for git repos
 if ! git rev-parse --is-inside-work-tree &>/dev/null; then
@@ -203,6 +305,11 @@ if [[ -n "$NOW_FILE" ]]; then
   fi
   CONTEXT="${CONTEXT}\n"
 fi
+
+# Decisions of record — right after current work, ahead of everything the
+# 10,000-character preview could cut.
+DECISIONS_BLOCK=$(_decisions_block "$DECISIONS_FILE" "$CTX_DECISIONS_BUDGET" "$PWD" "$(pwd -P)")
+[[ -n "$DECISIONS_BLOCK" ]] && CONTEXT="${CONTEXT}${DECISIONS_BLOCK}\n"
 
 # Loop state (if active)
 # loop-runner.sh writes JSON to .claude/loop-state.json (STATE_FILE at :113).
@@ -621,10 +728,13 @@ CONTEXT="${CONTEXT}\nIMPORTANT: Always respond in the same language the user wri
 # after the aliases moved to Opus 5 / Sonnet 5. The cost ratio below IS
 # checkable — $3/$15 vs $5/$25 per MTok, i.e. 60% — so it stays; the scores
 # do not, because no verified figure for the current generation was to hand.
-$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nModel guide: Sonnet is the default for most coding and costs 60% of Opus per token. Switch to Opus for: large refactors (10+ files), deep architectural reasoning, or outputs >64K tokens. Use Haiku for sub-agents doing mechanical checks. If you detect the user is about to do a complex multi-file refactor on Sonnet, suggest: 'This task may benefit from Opus — run /model to switch.'\n"
+# Both guidance lines were shortened on 2026-12-08 (382 → 220 and 213 → 172
+# characters): this repository's own payload measured 9,683 characters that day,
+# over the ceiling before the decisions block was added. Same instructions.
+$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nModel guide: Sonnet is the default for coding and costs 60% of Opus per token. For 10+ file refactors, deep architecture or >64K-token outputs, suggest /model to switch to Opus; use Haiku for mechanical sub-agent checks.\n"
 
 # Close the loop principle
-$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nClose the loop: After completing any task, run the relevant verify command (compile/test/lint) and show its output — don't claim success without evidence. When fixing X, also check if related Y and Z are affected.\n"
+$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nClose the loop: before claiming success, run the relevant verify command (compile/test/lint) and show its output; when fixing X, check whether related code is affected too.\n"
 
 # Stale kit detection
 KIT_SOURCE_FILE="$HOME/.claude/.kit-source-dir"
