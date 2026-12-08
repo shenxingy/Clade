@@ -578,6 +578,13 @@ jobs:
       - name: Run pre-tool-guardian tests
         run: bash tests/test-pre-tool-guardian.sh
 
+      # The guardian's shared-checkout rule: a branch switch, stash, hard reset
+      # or rebase is refused in a primary checkout another live agent session
+      # works in, git pull and npm ci are warned, against a fake process tree,
+      # and each guard is mutated out to prove the suite notices.
+      - name: Run shared-checkout guard tests
+        run: bash tests/test-guard-shared-checkout.sh
+
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
   # together, run in parallel with the rest instead of serially inside one job.

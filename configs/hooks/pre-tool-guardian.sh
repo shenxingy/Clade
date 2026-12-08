@@ -762,6 +762,11 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
   fi
 fi
 
+# ─── Shared primary checkout (lib/guard-shared-checkout.sh) ───────────
+# Last, since its warning exits; without the lib only this rule is lost (see it).
+# shellcheck source=SCRIPTDIR/lib/guard-shared-checkout.sh
+source "$GD_LIB/guard-shared-checkout.sh" 2>/dev/null && declare -F gsc_check >/dev/null && gsc_check
+
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.
 [[ -n "$GD_WAIT_WARN" ]] && gd_warn "$GD_WAIT_WARN"
