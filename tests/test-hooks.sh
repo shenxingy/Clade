@@ -508,6 +508,34 @@ if grep -qF 'all user tasks are complete' <<< "$_stop_prompt"; then
 else
   pass "stop-completeness-check does not ask whether the user's whole goal is done"
 fi
+# The one exception to "waiting on the user is a correct stop": the user
+# already handed over a whole batch (按推荐的来, 全部处理, "do all of them") and
+# the turn ends asking whether to continue, which item is next, approval for a
+# reversible step of it (a dev deploy, merging its own green PR), or names a
+# teammate as approver. The same lesson recurred across eight repositories'
+# memories after the prose rules ("Land it", "climb the ladder") existed, and
+# this hook, the one enforcement point, waved every such stop through. Only the
+# exception is narrowed: irreversible, production or public steps, credentials,
+# spending and messages to people stay correct stops, as does the same question
+# without a prior bulk authorization (labelled cases in the eval above).
+# Measured with that eval on Haiku 4.5, 3 reps (2026-12-08): the previous
+# prompt let 15 of 15 judgements on bulk-authorized continue/approve stops
+# through; this one 0 of 15, while letting through all 18 on the carve-out and
+# no-authorization stops and keeping the original 51 correct (84 of 84). A
+# review rerun, 2 reps with five more cases on the batch's edges (33 cases now),
+# got 64 of 66: both misses let a bulk-authorized stop through, the lenient side.
+assert_contains "$_stop_prompt" 'the user already authorized the work in bulk' \
+  "stop-completeness-check sends back a stop that asks to continue a batch the user already authorized"
+assert_contains "$_stop_prompt" '按推荐的来' \
+  "stop-completeness-check recognizes a Chinese bulk authorization"
+assert_contains "$_stop_prompt" 'go with your recommendation' \
+  "stop-completeness-check recognizes an English bulk authorization"
+assert_contains "$_stop_prompt" 'names a teammate as the approver' \
+  "stop-completeness-check sends back a stop that hands an authorized batch to a teammate to approve"
+assert_contains "$_stop_prompt" 'A bulk authorization never covers an irreversible step, a production or public release, deleting data, credentials or secrets, spending money, or sending a message to a person' \
+  "stop-completeness-check keeps irreversible, production, credential and messaging questions as correct stops"
+assert_contains "$_stop_prompt" 'If unsure, it is MET.' \
+  "stop-completeness-check still defaults to letting the stop through"
 
 
 # ─── 5. lib/runtime-dir.sh — per-user scratch root ───────────────────

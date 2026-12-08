@@ -178,7 +178,17 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/merge-pr/scripts/branch-sweep.py",
         ),
     ),
+    "frontend-design": (
+        (
+            "~/.claude/scripts/render-matrix.py",
+            "<plugin-root>/skills/frontend-design/scripts/render-matrix.py",
+        ),
+    ),
     "verify": (
+        (
+            "~/.claude/scripts/render-matrix.py",
+            "<plugin-root>/skills/verify/scripts/render-matrix.py",
+        ),
         # The canonical text tells this skill apart from Claude Code's bundled
         # /verify. Codex has a /review built-in but no /verify (codex-rs
         # tui/src/slash_command.rs, rust-v0.157.1), so the rewritten sentence
@@ -213,6 +223,13 @@ DECLARED_RESOURCES = {
         # design-lint.py imports both from beside it.
         (REPO_ROOT / "configs/scripts/design_lint_common.py", Path("scripts/design_lint_common.py")),
         (REPO_ROOT / "configs/scripts/design_lint_source.py", Path("scripts/design_lint_source.py")),
+    ),
+    # The render matrix both skills run before a UI may be called verified.
+    "frontend-design": (
+        (REPO_ROOT / "configs/scripts/render-matrix.py", Path("scripts/render-matrix.py")),
+    ),
+    "verify": (
+        (REPO_ROOT / "configs/scripts/render-matrix.py", Path("scripts/render-matrix.py")),
     ),
     "green": (
         (
