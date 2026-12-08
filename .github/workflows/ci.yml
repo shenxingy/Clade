@@ -807,13 +807,24 @@ jobs:
       - name: Run local-CI parallel-jobs tests
         run: bash tests/test-ci-local-parallel.sh
 
-      # The dispatcher the eight self-mutating suites share: a free slot takes
+      # The dispatcher the nine self-mutating suites share: a free slot takes
       # the next mutant as soon as any one ends (each suite used to wait for
       # the oldest), each mutant's own exit status is kept, at most JOBS run
       # at once, and a killed mutant cannot hang the run. Its last section
       # removes each guard from a copy of tests/lib/mutant-dispatch.sh.
       - name: Run mutant-dispatch tests
         run: bash tests/test-mutant-dispatch.sh
+
+      # publish-check.py, the publish boundary: a missing gitleaks or a
+      # gitleaks error is NOT RUN (exit 2), never a pass; a denylist that is
+      # missing, empty, stale or carries an unknown section refuses; terms
+      # match whole words over HEAD, history blobs and commit metadata; PR
+      # text is checked for references to other repositories and closing
+      # keywords aimed at them; the flip-public inventory binds each tick to
+      # a content hash. Throwaway repositories, a fake gitleaks, and a
+      # mutation suite that removes each guard and must go red.
+      - name: Run publish-check tests
+        run: bash tests/test-publish-check.sh
 
   install-test:
     name: Install Test

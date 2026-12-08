@@ -158,6 +158,12 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/green/scripts/ci-local.py",
         ),
     ),
+    "create-pr": (
+        (
+            "~/.claude/scripts/publish-check.py",
+            "<plugin-root>/skills/create-pr/scripts/publish-check.py",
+        ),
+    ),
     "fast-run": (
         (
             "~/.claude/scripts/fast-run.py",
@@ -221,6 +227,12 @@ DECLARED_RESOURCES = {
         (
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
+        ),
+    ),
+    "create-pr": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "publish-check.py",
+            Path("scripts/publish-check.py"),
         ),
     ),
     # The dispatcher and everything it runs from beside itself: its modules,
