@@ -457,9 +457,10 @@ python3 configs/scripts/check-sibling-facts.py
 # 11. Shellcheck (CI installs shellcheck; local may not). The `bash` prefix is
 #     required — checks.sh is mode 100644, so invoking it directly exits 126 —
 #     and the file list must match CI's, which is every hook, adapter and
-#     script plus install.sh, uninstall.sh and .claude/pre-commit.sh. The line
+#     script, the skills' scripts/*.sh and their generated plugin and
+#     mcp-package copies, plus install.sh, uninstall.sh and .claude/pre-commit.sh. The line
 #     here used to be neither: it ran one file, and did not run at all.
-bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
+bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
 # 12. Every suite the shell-test jobs run — all 44, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
