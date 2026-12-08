@@ -708,6 +708,11 @@ if declare -F gd_rm_check >/dev/null; then
 elif printf '%s\n' "$COMMAND" | grep -qE '\brm\b'; then
   gd_deny "pre-tool-guardian cannot check this delete: $GD_LIB/rm-guard.sh is missing or incomplete, so a command with an rm word is refused. Reinstall Clade (./install.sh) to restore it. Command: $GD_CMD"
 fi
+# ─── A gate's exit status lost before a commit, push or merge ─────────
+# lib/guard-gate-exit.sh; it fails open, and says why.
+# shellcheck source=SCRIPTDIR/lib/guard-gate-exit.sh
+source "$GD_LIB/guard-gate-exit.sh" 2>/dev/null
+declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
 
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
