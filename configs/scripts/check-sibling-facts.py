@@ -115,7 +115,7 @@ _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", "build", "
 _TEXT_SUFFIX = {".md", ".py", ".sh", ".json", ".yml", ".yaml", ".toml", ".txt"}
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, errors: str = "strict") -> str:
     """Raise on a failed git call.
 
     This returned only .stdout with check=False, so a bad revision range, a
@@ -125,7 +125,7 @@ def _git(*args: str) -> str:
     a fresh clone with no origin/main, and it reported a clean result.
     """
     proc = subprocess.run(["git", *args], cwd=REPO, capture_output=True,
-                          text=True, check=False)
+                          text=True, errors=errors, check=False)
     if proc.returncode:
         raise RuntimeError(
             f"git {' '.join(args)} failed ({proc.returncode}): "
@@ -208,8 +208,13 @@ def _listed_paths() -> list[str]:
     a list padded with as many false ones as there were worktrees. git stops at
     a nested repository (a linked worktree, a submodule, an embedded clone) and
     names it as one directory entry, which _tree_files() drops as not a file.
+
+    surrogateescape, because a file name is bytes, not UTF-8: one name that
+    does not decode (`bad\\xff.md`) anywhere in the tree made a strict decode
+    raise and crash the run. The rglob walk decoded names this way (fsdecode).
     """
-    out = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    out = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard",
+               errors="surrogateescape")
     return [rel for rel in out.split("\0") if rel]
 
 

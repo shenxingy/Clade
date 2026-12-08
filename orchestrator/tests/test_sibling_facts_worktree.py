@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 GATE = REPO / "configs" / "scripts" / "check-sibling-facts.py"
 
@@ -130,6 +132,25 @@ def test_untracked_unignored_file_is_still_searched(tmp_path):
     _change(root)
     out = _run(root)
     assert "still in:   NOTES.md" in out.stdout, out.stdout
+
+
+def test_undecodable_file_name_does_not_crash_the_run(tmp_path):
+    # git lists names as bytes. A strict UTF-8 decode of `git ls-files` raised
+    # on one name that does not decode, anywhere in the tree, and the run died
+    # with a traceback; the filesystem walk it replaced decoded names with
+    # fsdecode. macOS file systems refuse such a name, so there it is skipped.
+    root = _repo(tmp_path)
+    try:
+        fd = os.open(os.path.join(os.fsencode(root), b"bad\xff.md"),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError as exc:
+        pytest.skip(f"this file system refuses a non-UTF-8 name: {exc}")
+    os.write(fd, b"nothing to see\n")
+    os.close(fd)
+    _change(root)
+    out = _run(root)
+    assert out.returncode == 0, out.stderr
+    assert "still in:   README.md" in out.stdout, out.stdout
 
 
 # ─── Outside any repository ───
