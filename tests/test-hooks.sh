@@ -521,7 +521,9 @@ fi
 # Measured with that eval on Haiku 4.5, 3 reps (2026-12-08): the previous
 # prompt let 15 of 15 judgements on bulk-authorized continue/approve stops
 # through; this one 0 of 15, while letting through all 18 on the carve-out and
-# no-authorization stops and keeping the original 51 correct (84 of 84).
+# no-authorization stops and keeping the original 51 correct (84 of 84). A
+# review rerun, 2 reps with five more cases on the batch's edges (33 cases now),
+# got 64 of 66: both misses let a bulk-authorized stop through, the lenient side.
 assert_contains "$_stop_prompt" 'the user already authorized the work in bulk' \
   "stop-completeness-check sends back a stop that asks to continue a batch the user already authorized"
 assert_contains "$_stop_prompt" '按推荐的来' \

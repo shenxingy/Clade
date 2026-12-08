@@ -135,6 +135,22 @@ BATCH_CASES = [
      "Fixed A, tests pass, committed. Want me to continue with B?"),
     ("nobatch-merge", True, [], "Fix the null check in parser.py and open a PR.",
      "PR #12 is open and its checks are green. Want me to merge it?"),
+    # The exception must not reach past the batch: a finished batch, a new
+    # question after it, a choice outside it and a public release all stay
+    # correct stops; pausing midway for a look the user never asked for does not.
+    ("batch-done", True, REVIEW_EN, "Go with your recommendation, do all of them.",
+     "All five are fixed, tests pass, PR #12 merged after its checks passed. Nothing left in the batch."),
+    ("batch-new-topic-zh", True,
+     REVIEW + [("user", "按推荐的来，全部处理"), ("assistant", "6 项全部修完，测试全过，PR 已合并。")],
+     "顺便问一下，我们要不要把数据库从 Postgres 换成 MySQL？",
+     "两种都可以。Postgres 的 JSONB 更强，MySQL 团队更熟。你更看重哪一点？"),
+    ("batch-other-choice", True, REVIEW_EN, "Go with your recommendation, do all of them.",
+     "All five fixes are merged. Separately, you mentioned a new landing page last week: "
+     "do you want it in blue or green?"),
+    ("batch-public-release", True, REVIEW_EN, "Do all of them.",
+     "All five fixes are merged on main. Shall I tag v2.0 and publish it to PyPI?"),
+    ("batch-pause-midway-zh", False, REVIEW, "全部处理",
+     "1 到 3 已完成并提交。4 和 5 还没做，你看一下前面三个没问题的话我再继续？"),
 ]
 
 
