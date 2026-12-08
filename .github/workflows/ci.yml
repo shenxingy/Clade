@@ -714,6 +714,13 @@ jobs:
       - name: Run post-edit-check tests
         run: bash tests/test-post-edit-check.sh
 
+      # lib/ephemeral-path.sh through both hooks: a memory/handoff/STATUS record citing a /tmp, scratchpad,
+      # /var/tmp, /var/folders or ~/Library/Caches path wakes Claude; a long-lived container, compose
+      # project or unit bound to one gets a guardian warning; marked lines, other files and container-side
+      # paths stay silent, and a deny still wins
+      - name: Run ephemeral-path tests
+        run: bash tests/test-ephemeral-path.sh
+
       # SessionStart context budget: rules tail, whole lines, drop notice,
       # file caps, ceiling warning, conversation-mode projects
       # (split out of test-hooks.sh when it crossed the 1500-line rule)

@@ -482,7 +482,7 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          rule-injector mailbox-drain correction-pairing sync-store hooks hook-provenance \
          worker-checkpoint \
          kimi-hooks kimi-uninstall codex-hooks uninstall sync-link-projects sync-link-projects-remote sync-health memory-sync-breaker \
-         post-edit-check session-context session-scorecard post-compact-reinject \
+         post-edit-check ephemeral-path session-context session-scorecard post-compact-reinject \
          memory-staleness \
          context-warning-drain ensure-dev-server tmux-dispatch quiet-run scan-health \
          pre-tool-guardian ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
