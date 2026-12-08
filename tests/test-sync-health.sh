@@ -755,7 +755,62 @@ EOF
   assert_contains "$OUT" "store checks cut short" "the whole-hook deadline reports that later probes were skipped"
 }
 
-ALL_SECTIONS="healthy backoff unmerged autostash stale refused remote rebase index robustness"
+t_memlint() {
+  section "memlint — memory-lint.py's counts at session start, nothing when clean"
+  new_store
+  ENTRY="$STORE/projects-memory/healthy"
+  printf -- '---\nname: orphan\n---\nnot linked from MEMORY.md\n' > "$ENTRY/orphan.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "[sync-health] memory-lint: hygiene: 1 unindexed" "an unindexed topic file is counted at session start"
+  assert_contains "$(health_log)" "memory-lint: hygiene: 1 unindexed" "with sync configured, the count reaches the health log"
+  assert_not_contains "$OUT" "plaintext credential" "no credential line when there is none"
+
+  # Assembled here so this file never carries a token for a scanner to find.
+  TOKEN="gh""p_$(printf 'Q7%.0s' $(seq 1 18))"
+  printf -- '---\nname: leak\n---\nkey %s\n' "$TOKEN" > "$ENTRY/leak.md"
+  printf -- '- [Orphan](orphan.md)\n- [Leak](leak.md)\n' > "$ENTRY/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "memory-lint: 1 plaintext credential(s) in 1 memory store(s)" "a plaintext token is counted"
+  assert_not_contains "$OUT$(cat "$H/.claude/stderr")$(health_log)" "$TOKEN" "the token's value is never printed or logged"
+  assert_not_contains "$OUT" "hygiene:" "a store with nothing else to report has no hygiene line"
+
+  rm "$ENTRY/leak.md"
+  write_lined_file "$ENTRY/MEMORY.md" 160
+  printf -- '- [Orphan](orphan.md)\n- [Leak](leak.md)\n' >> "$ENTRY/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "MEMORY.md index cap" "Case 10 still reports the index size"
+  assert_not_contains "$OUT" "index size" "memory-lint leaves index size to Case 10 instead of reporting it twice"
+  assert_contains "$OUT" "index missing" "a link to a deleted file is counted"
+  if [[ "$(grep -c 'memory-lint:' <<< "$OUT")" -le 3 ]]; then
+    pass "the memory-lint summary is at most three lines"
+  else
+    fail "the memory-lint summary is at most three lines" "$OUT"
+  fi
+
+  new_store
+  rm "$H/.claude/.sync-config"
+  LOCAL="$H/.claude/projects/-nowhere-gone-checkout/memory"
+  mkdir -p "$LOCAL"
+  printf '# index\n' > "$LOCAL/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "[sync-health] memory-lint: hygiene: 1 missing project" "without a sync config, a local store is still linted"
+  if [[ ! -f "$H/.claude/.sync-health.log" ]]; then
+    pass "no-config memory-lint lines never create the Case-1 health-log heuristic"
+  else
+    fail "no-config memory-lint lines never create the Case-1 health-log heuristic" "log exists: $(cat "$H/.claude/.sync-health.log")"
+  fi
+  OUT=$(run_health "$H" CLADE_SYNC_HEALTH_BUDGET=0)
+  assert_not_contains "$OUT" "memory-lint" "a spent hook budget leaves memory-lint unrun"
+
+  COPY="$H/hook-without-scripts"
+  mkdir -p "$COPY"
+  cp "$HOOK" "$COPY/sync-health.sh"
+  OUT=$(HOME="$H" bash "$COPY/sync-health.sh" 2>/dev/null)
+  assert_eq "$?" "0" "a hook installed without memory-lint.py still exits zero"
+  assert_not_contains "$OUT" "memory-lint" "a missing memory-lint.py is skipped, not an error line"
+}
+
+ALL_SECTIONS="healthy backoff unmerged autostash stale refused remote rebase index robustness memlint"
 for NAME in ${SH_ONLY:-$ALL_SECTIONS}; do
   "t_$NAME"
 done
@@ -764,7 +819,9 @@ if [[ -z "${SH_SKIP_MUTATIONS:-}" ]]; then
   section "mutations — removing a new guard must turn its section red"
 
   MUT_DIR="$SANDBOX/mutants"
-  mkdir -p "$MUT_DIR"
+  mkdir -p "$MUT_DIR/scripts"
+  # Each mutant is $MUT_DIR/mN/sync-health.sh, so ../scripts is shared by all.
+  cp "$REPO_ROOT/configs/scripts/memory-lint.py" "$REPO_ROOT/configs/scripts/redact.py" "$MUT_DIR/scripts/"
   NMUT=0
   MUT_NAMES=(); MUT_EXPECT=(); MUT_ONLY=()
   mutation() {
@@ -907,6 +964,16 @@ else'
     '    if [[ -f "$SYNC_CONFIG" ]]; then
       notice "MEMORY.md index cap:' '    if true; then
       notice "MEMORY.md index cap:'
+  mutation red "memory-lint's lines reaching the session" memlint \
+    'done <<< "$MEMORY_LINT_OUT"' 'done <<< ""'
+  mutation red "memory-lint's index-size skip" memlint \
+    '--summary --skip index_size --budget' '--summary --budget'
+  mutation red "the memory-lint budget guard" memlint \
+    '[[ -f "$MEMORY_LINT" && "$MEMORY_LINT_LEFT" -gt 0 ]]' '[[ -f "$MEMORY_LINT" ]]'
+  mutation red "the no-config memory-lint log guard" memlint \
+    '    if [[ -f "$SYNC_CONFIG" ]]; then
+      notice "$MEMORY_LINT_LINE"' '    if true; then
+      notice "$MEMORY_LINT_LINE"'
   mutation red "the repository guard" robustness \
     'if [[ "$IS_REPO" == "true" ]]; then' 'if true; then'
   mutation red "the git timeout" robustness \
