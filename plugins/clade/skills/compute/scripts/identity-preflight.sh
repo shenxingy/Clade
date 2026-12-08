@@ -221,6 +221,11 @@ done
 for f in ${ENV_FILES[@]+"${ENV_FILES[@]}"}; do ingest_env_file "$f"; done
 
 JOB_HOME="$(job_home_raw)"
+# A unit's User= home this account cannot enter makes every file test below
+# read "absent", which would print PASS for checks that never looked.
+if [ -d "$JOB_HOME" ] && { [ ! -r "$JOB_HOME" ] || [ ! -x "$JOB_HOME" ]; }; then
+  report WARN home "cannot read $JOB_HOME (the job's HOME); its gcloud, ADC and ssh files are NOT checked — run this as that account or root"
+fi
 
 # Credential variables the job does NOT get from this shell unless it inherits it.
 CRED_VARS="CLOUDSDK_CONFIG CLOUDSDK_CORE_ACCOUNT CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE CLOUDSDK_AUTH_ACCESS_TOKEN_FILE GOOGLE_APPLICATION_CREDENTIALS GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR XDG_CONFIG_HOME SSH_AUTH_SOCK"
@@ -320,12 +325,20 @@ check_ssh() {
 check_gh() {
   local out tok
   if skipped gh; then report SKIP gh "skipped by --skip"; return; fi
-  if [ "$CMD_KNOWN" -eq 1 ] && ! grep -Eq '(^|[^[:alnum:]_./-])gh[[:space:]]' "$COMMANDS"; then
+  # `gh` as a word or as the last part of a path (ExecStart=/usr/bin/gh api ...).
+  if [ "$CMD_KNOWN" -eq 1 ] && ! grep -Eq '(^|[^[:alnum:]_.-])gh[[:space:]]' "$COMMANDS"; then
     report PASS gh "the job's commands do not run gh"; return
   fi
   if ! command -v gh >/dev/null 2>&1; then report SKIP gh "gh not installed"; return; fi
   out="$(in_job_env gh auth status 2>&1)"
-  tok="$(printf '%s\n' "$out" | sed -n 's/.*Token:[[:space:]]*\([A-Za-z]*_\).*/\1/p' | head -1)"
+  # gh masks everything after the token's LAST underscore, and a fine-grained
+  # PAT has one inside its body (github_pat_<22>_<59>), so match the prefix on
+  # the whole masked word rather than cutting at the first underscore.
+  tok="$(printf '%s\n' "$out" | sed -n 's/.*Token:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -1)"
+  case "$tok" in
+    github_pat_*) tok=github_pat_ ;;
+    *_*) tok="${tok%%_*}_" ;;
+  esac
   case "$tok" in
     gho_|ghp_|github_pat_|ghu_)  # guard:gh-user
       report WARN gh "gh is logged in with a personal token ($tok…); a timer using it acts as that person and stops when the token is revoked — prefer a GitHub App installation token or a machine account's token in GH_TOKEN" ;;

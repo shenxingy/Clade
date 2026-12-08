@@ -318,6 +318,22 @@ printf '#!/bin/sh\ntrue\n' > "$SANDBOX/job.sh"
 run_pf -- --command-file "$SANDBOX/job.sh"
 assert_lacks '^WARN gh' "a job that never runs gh is not warned"
 
+# gh masks after the LAST underscore, and a fine-grained PAT carries one in its
+# body: the displayed word is github_pat_<22 chars>_****, not github_pat_****.
+reset_home
+printf 'github.com\n  ✓ Logged in to github.com account someone (keyring)\n  - Token: github_pat_11ABCDEFG0123456789xyz_************\n' > "$H/.fake_gh_status"
+printf '#!/bin/sh\ngh pr list\n' > "$SANDBOX/job.sh"
+run_pf -- --command-file "$SANDBOX/job.sh"
+assert_has '^WARN gh .*github_pat_' "a fine-grained PAT, masked as gh masks it, is a personal token"
+
+# A unit that runs gh by absolute path still runs gh.
+reset_home
+printf 'github.com\n  - Token: gho_************\n' > "$H/.fake_gh_status"
+printf '[Service]\nExecStart=/usr/local/bin/gh api /rate_limit\n' > "$SANDBOX/ghpath.service"
+run_pf -- --command-file "$SANDBOX/ghpath.service"
+assert_has '^WARN gh .*gho_' "ExecStart=/usr/local/bin/gh is detected as running gh"
+
+reset_home
 printf '#!/bin/sh\ngh api /rate_limit\n' > "$SANDBOX/job.sh"
 printf 'GH_TOKEN=ghs_abcdef\n' > "$SANDBOX/job.env"
 run_pf -- --command-file "$SANDBOX/job.sh" --env-file "$SANDBOX/job.env"
@@ -339,6 +355,19 @@ run_pf -- --command-file "$SANDBOX/nope.sh"
 assert_rc 2 "an unreadable command file is a usage error"
 run_pf -- --help
 assert_has 'Usage:' "--help prints usage"
+
+# A job HOME this account cannot enter (another account's User=) must not read
+# as "no credential files": every file test there is blind.
+if [[ "$(id -u)" != 0 ]]; then
+  reset_home; mkdir -p "$SANDBOX/lockedhome"; chmod 000 "$SANDBOX/lockedhome"
+  printf 'HOME=%s\n' "$SANDBOX/lockedhome" > "$SANDBOX/job.env"
+  printf '#!/bin/sh\ntrue\n' > "$SANDBOX/job.sh"
+  run_pf -- --command-file "$SANDBOX/job.sh" --env-file "$SANDBOX/job.env"
+  chmod 755 "$SANDBOX/lockedhome"
+  assert_has '^WARN home .*NOT checked' "an unreadable job HOME is a warning, not a silent pass"
+else
+  echo "  - skipped: unreadable-HOME case (running as root, which can read any mode)"
+fi
 
 # ─── Mutations: each guard, removed, must turn a case red ─────────────
 # A guard line carries `# guard:NAME`; the mutant makes its condition false.
