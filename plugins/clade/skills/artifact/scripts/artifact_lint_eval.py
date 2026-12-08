@@ -183,6 +183,8 @@ _CASES = (
     ("It caught 89% of scams with 1.9% false flags.", False, "false flags are the false side"),
     ("It catches 71% of forgeries and flags 5.7% of genuine ones.", False, "a rate over the genuine ones"),
     ("All 80 genuine files cleared, and 95 of 149 forgeries too.", False, "a count of the negatives"),
+    ("It caught 40 of 50 forgeries and none of the genuine files.", False, "'none of the genuine' is the false side"),
+    ("Recall 80%, and all genuine files cleared.", False, "'all genuine' is the false side"),
 )
 # (table row, flagged?, why) — a row reads a negative class anywhere in it, header included
 _ROWS = (
