@@ -19,7 +19,9 @@
 # into a sibling sharing the root's name — is not scanned, while a project
 # rooted inside node_modules keeps its own rules),
 # claudeMdExcludes, identical rule text from two copies, and NUL / path
-# characters in the hook-input ids.
+# characters in the hook-input ids. One shipped rule, configs/rules/gate-scripts.md,
+# is run as a global rule: its globs must reach gate scripts in any repository
+# and stay out of ordinary code that merely contains "gate" or "verify".
 # Every Bash-path case asserts on the emitted additionalContext.
 #
 # The last suite removes each guard of the hook in turn and requires this
@@ -804,6 +806,91 @@ for m in "Bash" "Edit|Write"; do
     fail "rule-injector wired sync on PostToolUse '$m' (statusMessage: $want_status)"
   fi
 done
+
+# ─── Suite 7b: Shipped gate-scripts.md loads in any repository ──────
+#
+# configs/rules/gate-scripts.md exists because the "gate that passes by not
+# running" lesson was learned again and again in repositories where Clade's
+# own tests.md and gates.md never load: their globs name Clade's paths. This
+# one is installed globally (install.sh copies configs/rules/ to
+# ~/.claude/rules/), so it is run here as a GLOBAL rule against a project that
+# carries no rules of its own. Its globs must reach gate scripts under the
+# names other repositories give them, and must not reach ordinary code whose
+# name merely contains "gate" or "verify". It pins a shipped rule, not a hook
+# guard, so mutant runs skip it.
+
+if [[ -z "$RI_MUTANT" ]]; then
+section "Shipped gate-scripts.md loads on gate scripts in any repository"
+
+GS_RULE="$REPO_ROOT/configs/rules/gate-scripts.md"
+GS_HOME="$SANDBOX/gs-home"
+GS_PROJ="$SANDBOX/gs-proj"
+mkdir -p "$GS_HOME/.claude/rules" "$GS_PROJ/.claude/rules"
+# One session per (HOME, path): the hook injects a rule once per session, and
+# a counter cannot carry the id, since every call runs in a $(...) subshell.
+gs_ctx() {   # $1 = HOME, $2 = project-relative path → the injected context
+  ctx_of "$(fixture "gs-$(printf '%s' "$1/$2" | cksum | tr -d ' ')" "$GS_PROJ/$2" \
+    | HOME="$1" CLAUDE_PROJECT_DIR="$GS_PROJ" bash "$HOOK")"
+}
+
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ -f "$GS_RULE" ]]; then
+  pass "configs/rules/gate-scripts.md is shipped"
+  cp "$GS_RULE" "$GS_HOME/.claude/rules/"
+else
+  # Every case below would then read "not injected": say why, once.
+  fail "configs/rules/gate-scripts.md is shipped" "missing: $GS_RULE"
+fi
+
+for gs_path in \
+    scripts/gate.sh ci/gate-fast.sh tools/gate_all.py ci/mainline-gate.sh \
+    tools/mainline_gate.py ci/pre-merge-gate-check.sh scripts/mainline-ci-gate.mjs \
+    apps/svc/verify.py scripts/verify-release.sh \
+    apps/web/scripts/check-ui-sets.py scripts/check_mounts.sh \
+    scripts/ci-preflight.mjs .claude/preflight.sh \
+    scripts/schema-mutations.mjs tests/parser_mutations.py \
+    run-tests.sh scripts/run_tests.py configs/scripts/ci-local.py \
+    .github/workflows/ci.yml .github/workflows/release.yaml \
+    services/api/.github/workflows/test.yml; do
+  assert_contains "$(gs_ctx "$GS_HOME" "$gs_path")" "gate-scripts.md (global)" \
+    "gate-scripts.md injects on $gs_path"
+done
+
+GS_NEG="src/aggregate.py src/navigate.ts lib/delegate-task.sh src/auth/verify_token.py
+scripts/checkpoint.sh docs/ci-gates.md README.md src/app.py"
+for gs_path in $GS_NEG; do
+  assert_not_contains "$(gs_ctx "$GS_HOME" "$gs_path")" "gate-scripts.md" \
+    "gate-scripts.md stays out of $gs_path"
+done
+
+# Control: the negatives above are chosen so that the obvious wide glob would
+# hit them. Without this a negative list nothing could ever match passes
+# vacuously, and a later widening to `**/*gate*` would go unnoticed.
+GS_WIDE_HOME="$SANDBOX/gs-wide-home"
+mkdir -p "$GS_WIDE_HOME/.claude/rules"
+printf -- '---\npaths: "**/*gate*, **/*verify*, **/scripts/check*"\n---\nWIDE-GATE-BODY\n' \
+  > "$GS_WIDE_HOME/.claude/rules/wide.md"
+GS_WIDE_HITS=0
+for gs_path in $GS_NEG; do
+  case "$(gs_ctx "$GS_WIDE_HOME" "$gs_path")" in *WIDE-GATE-BODY*) GS_WIDE_HITS=$((GS_WIDE_HITS + 1)) ;; esac
+done
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$GS_WIDE_HITS" -ge 6 ]]; then
+  pass "control: a naive wide glob reaches $GS_WIDE_HITS of the negative paths"
+else
+  fail "control: a naive wide glob reaches the negative paths" "only $GS_WIDE_HITS hit"
+fi
+
+# The body is injected into context on every match, in every repository.
+GS_BODY=$(awk 'NR == 1 && /^---/ { f = 1; next } f && /^---/ { f = 0; b = 1; next } b' "$GS_RULE" 2>/dev/null \
+  | grep -c .)
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "${GS_BODY:-0}" -ge 1 && "${GS_BODY:-0}" -le 12 ]]; then
+  pass "gate-scripts.md body is $GS_BODY non-empty lines (cap 12)"
+else
+  fail "gate-scripts.md body stays within 12 non-empty lines" "got ${GS_BODY:-0}"
+fi
+fi
 
 # ─── Suite 8: Timing ─────────────────────────────────────────────────
 #
