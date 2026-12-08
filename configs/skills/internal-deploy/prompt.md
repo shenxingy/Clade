@@ -50,25 +50,53 @@ it — do not guess hostnames or paths.
 2. **Ship**: zero-downtime reload of the documented process-manager app
    (e.g. cluster reload); confirm all instances online; confirm the
    proxy vhost still points at the right port.
-3. **Smoke over the real URL**: health endpoint, then the key pages
+3. **Prove what the process loaded (required)**: "online" after a reload
+   says nothing about which code or environment it runs. On the host that
+   runs it, before the smoke test:
+   ```bash
+   bash ~/.claude/scripts/verify-live.sh --pm2 <app> \
+     --expect-sha "$(git -C <deploy-checkout> rev-parse HEAD)" \
+     --artifact <build-output> --env <KEY,KEY=value,...> \
+     --url <internal-url> --marker <text only the new build serves>
+   ```
+   `--unit <name>` for a systemd service, `--container <name>` for docker,
+   `--pid N` otherwise. It is read-only. It compares the process's cwd with
+   the configured directory, HEAD with the commit you built, the process
+   start with the checkout's last change and the newest build output, the
+   named env keys in the process's own environment (values hidden), a
+   container's image with the one its tag points at now, and the served body
+   with the marker. Exit 0: go on. Exit 1 (MISMATCH): it is not deployed; fix
+   the cause it names (restart the process, `--force-recreate` the container,
+   set the env in the process manager rather than the calling shell, point
+   the unit at the checkout you built) and run it again. Exit 3 (UNVERIFIED
+   or NOT SUPPORTED): it could not look; re-run as the process owner or on
+   the deploy host, or name the unverified check in the report. Exit 3 never
+   counts as a pass.
+4. **Smoke over the real URL**: health endpoint, then the key pages
    (login redirect, one page per top route), through the public/internal
    HTTPS name — never only localhost. Tail the process error log for
    exceptions right after reload.
-4. **Rollback path**: state it before declaring done (previous build dir /
+5. **Rollback path**: state it before declaring done (previous build dir /
    process-manager resurrect / previous container tag, whichever the
    project actually has).
-5. **Also**: if the project keeps deploy logs or TODO/GOALS bookkeeping,
+6. **Also**: if the project keeps deploy logs or TODO/GOALS bookkeeping,
    update them in the same pass.
 
 ## Report (either mode)
 
 Bottom line · Needs you (or "Nothing needed from you.") · a blocker, only
-when there is one · URL(s) · what changed (commits / artifact version) · smoke
-evidence (command + status for each check) · anything parked · rollback path.
+when there is one · URL(s) · what changed (commits / artifact version) · for
+Mode B, the `verify-live.sh` command and its verdict line, plus every
+MISMATCH or UNVERIFIED line · smoke evidence (command + status for each check)
+· anything parked · rollback path.
 
 ## Failure modes to avoid
 
 - Verifying the file on disk instead of the served URL.
+- Calling an app deployed because a commit, merge, build, "reload
+  succeeded" line or code default says so. The process may run another
+  directory, an older checkout, a stale environment or an old container;
+  `verify-live.sh` reads the process itself.
 - Shipping from a dirty tree or a stale branch "because it built".
 - Bundling 收钱/login/auth-flow changes with unrelated work in one deploy.
 - Editing the proxy vhost or manifest schema without checking sibling

@@ -737,6 +737,14 @@ jobs:
       - name: Run ensure-dev-server tests
         run: bash tests/test-ensure-dev-server.sh
 
+      # verify-live.sh reads what a running process loaded (cwd, HEAD, start
+      # time against the checkout and the build, environment, container image,
+      # a served marker). Against a real throwaway process and a local HTTP
+      # server, with systemctl/pm2/docker shims; its last suite removes each
+      # guard from a copy of the script and requires red.
+      - name: Run verify-live tests
+        run: bash tests/test-verify-live.sh
+
       # tmux-dispatch.sh's workers claim tasks from one counter under a lock:
       # four workers at once run each task exactly once, with flock and
       # without it (its fallback), under a mkdir that loses races the way the
