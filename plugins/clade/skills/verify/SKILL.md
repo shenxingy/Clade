@@ -125,12 +125,16 @@ unreachable at localhost:{port}" to `.clade/playwright-issues.md`, and skip the
 rest of this strategy — do not retry startup yourself. Then:
 
 ```bash
-timeout 300 python3 <plugin-root>/skills/verify/scripts/render-matrix.py <url> --out .clade/render-matrix
+python3 <plugin-root>/skills/verify/scripts/render-matrix.py <url> --out .clade/render-matrix --timeout 20
 ```
 
 Add `--storage-state <file>` when AGENTS.md names a signed-in test state. It
-renders 390/768/1280/1440 × light/dark × Chromium/WebKit with reduced motion and
-every `<details>` open, and writes PNGs, `contact-sheet.png` and `manifest.json`.
+bounds itself (`--timeout 20` per page load, 5 s for network idle, 4 cells at
+once), so it needs no `timeout` wrapper — macOS ships none. It renders
+390/768/1280/1440 × light/dark × Chromium/WebKit with reduced motion and every
+`<details>` open, and writes PNGs, `contact-sheet.png` and `manifest.json`, and
+it clears the previous run's files from `--out` first, so the sheet you open is
+this run's or absent.
 
 - **Open `.clade/render-matrix/contact-sheet.png` with the file-reading tools and look
   at every tile.** Until you have, `INTERACTION_RESULT` is at most `partial`,
@@ -206,7 +210,7 @@ for `mcp__playwright__browser_navigate` (Playwright MCP tools carry the
    - `INTERACTION_RESULT: partial` — some flows unverifiable (app didn't start, pages unreachable)
    - `INTERACTION_RESULT: fail` — broken UI or unexpected errors found (`[BUG]` items exist)
 
-**Bounds:** Max 2 minutes of interaction time in the walk (step 1 has its own `timeout 300`). Max 5 pages. If time runs out, report what you found so far.
+**Bounds:** Max 2 minutes of interaction time in the walk (step 1 is bounded by its own `--timeout`). Max 5 pages. If time runs out, report what you found so far.
 
 ### Strategy: Lint/format (optional, lightweight)
 Only if project has linting configured (`.eslintrc`, `ruff.toml`, etc.):
@@ -330,7 +334,7 @@ VERIFY_COVERAGE: N_pass/N_total|none
 - `pass` — contact sheet opened and clean, all flows work, no bugs found
 - `partial` — some flows unverifiable (app didn't start, page unreachable, render matrix NOT RUN/PARTIAL, or the contact sheet was not opened)
 - `fail` — broken UI or unexpected errors found (`.clade/playwright-issues.md` has details)
-- `skipped` — not a frontend project or no Playwright MCP available
+- `skipped` — not a frontend project (without the Playwright MCP, step 1 still runs and the walk alone is skipped)
 
 ## Rules
 

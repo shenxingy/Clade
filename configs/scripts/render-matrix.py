@@ -76,7 +76,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+import re
+from urllib.parse import unquote, urlparse
 
 # ─── The matrix ──────────────────────────────────────────────────────────────
 
@@ -138,7 +139,7 @@ def normalize_target(raw: str) -> str:
             raise InputError(f"URL has no host: {raw}")
         return raw
     if parsed.scheme == "file":
-        path = Path(parsed.path)
+        path = Path(unquote(parsed.path))
         if not path.is_file():
             raise InputError(f"no such file: {path}")
         return raw
@@ -257,8 +258,12 @@ async def capture_cell(browser, cell: Cell, url: str, opts: argparse.Namespace,
     }
     if opts.storage_state:
         context_kwargs["storage_state"] = opts.storage_state
-    context = await browser.new_context(**context_kwargs)
+    context = None
     try:
+        # Inside the try: a storage state that is valid JSON but not a valid
+        # state makes new_context raise, and that must fail this cell, not
+        # crash the run and lose every other cell's record.
+        context = await browser.new_context(**context_kwargs)
         if opts.latency > 0:
             delay = opts.latency / 1000.0
 
@@ -279,11 +284,19 @@ async def capture_cell(browser, cell: Cell, url: str, opts: argparse.Namespace,
         record["http_status"] = status
         if status is not None and status >= 400:
             record["error"] = f"HTTP {status}"
-        try:
-            await page.wait_for_load_state("networkidle", timeout=opts.timeout * 1000)
-            record["network_idle"] = True
-        except timeout_error:
-            record["network_idle"] = False
+        # Bounded on its own: a page that polls never goes idle. Waiting the full
+        # load timeout there made a 16-cell run of a page polling every 250 ms
+        # take 186 s (measured 2026-12-08), most of the 300 s start.sh gives
+        # the whole /verify run this step sits inside.
+        # Playwright reads timeout=0 as "no limit", so 0 here skips the wait.
+        record["network_idle"] = None
+        if opts.idle_timeout > 0:
+            try:
+                await page.wait_for_load_state(
+                    "networkidle", timeout=min(opts.idle_timeout, opts.timeout) * 1000)
+                record["network_idle"] = True
+            except timeout_error:
+                record["network_idle"] = False
         opened = await page.evaluate(OPEN_DETAILS_JS)
         await page.wait_for_timeout(opts.settle)
         opened += await page.evaluate(OPEN_DETAILS_JS)
@@ -304,7 +317,8 @@ async def capture_cell(browser, cell: Cell, url: str, opts: argparse.Namespace,
     except Exception as exc:  # one cell's failure must not lose the others
         record["error"] = f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"
     finally:
-        await context.close()
+        if context is not None:
+            await context.close()
     return record
 
 
@@ -410,6 +424,28 @@ async def render_contact_sheet(browser, records: list[dict], url: str, out_dir: 
     return "contact-sheet.png"
 
 
+# ─── Stale output ────────────────────────────────────────────────────────────
+
+# Every file name this script writes. A reused --out directory (the verify
+# skill always passes .claude/render-matrix) would otherwise keep the previous
+# run's contact sheet when this run draws none — and the reviewer, told to open
+# contact-sheet.png, would judge a stale picture as this run's.
+_OWN_FILES = ("contact-sheet.png", "contact-sheet.html", "manifest.json")
+_CELL_PNG = re.compile(r"^(?:%s)-\d+-(?:%s)\.png$" % ("|".join(ENGINES), "|".join(SCHEMES)))
+
+
+def clear_previous_run(out_dir: Path) -> list[str]:
+    """Remove what an earlier run wrote into out_dir; nothing else is touched."""
+    removed: list[str] = []
+    if not out_dir.is_dir():
+        return removed
+    for entry in sorted(out_dir.iterdir()):
+        if entry.is_file() and (entry.name in _OWN_FILES or _CELL_PNG.match(entry.name)):
+            entry.unlink()
+            removed.append(entry.name)
+    return removed
+
+
 # ─── Report ──────────────────────────────────────────────────────────────────
 
 
@@ -494,6 +530,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--latency", type=int, default=0, help="delay each http(s) request by MS")
     p.add_argument("--settle", type=int, default=500, help="ms to wait after load (default 500)")
     p.add_argument("--timeout", type=int, default=45, help="seconds per page load (default 45)")
+    p.add_argument("--idle-timeout", type=int, default=5,
+                   help="seconds to wait for network idle after load (default 5; "
+                        "a page that polls never goes idle)")
     p.add_argument("--jobs", type=int, default=4, help="cells rendered at once (default 4)")
     return p
 
@@ -511,13 +550,15 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError) as exc:
                 raise InputError(f"--storage-state {st}: {exc}") from None
             opts.storage_state = str(st.resolve())
-        if opts.latency < 0 or opts.settle < 0 or opts.timeout <= 0:
-            raise InputError("--latency/--settle must be >= 0 and --timeout > 0")
+        if opts.latency < 0 or opts.settle < 0 or opts.idle_timeout < 0 or opts.timeout <= 0:
+            raise InputError("--latency/--settle/--idle-timeout must be >= 0 and --timeout > 0")
     except InputError as exc:
         print(f"render-matrix: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
 
     cells = build_matrix(opts.quick, widths)
+    if opts.out:
+        clear_previous_run(Path(opts.out).expanduser())
     try:
         from playwright import async_api  # noqa: PLC0415 - optional dependency
     except ImportError as exc:

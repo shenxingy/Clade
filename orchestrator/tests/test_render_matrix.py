@@ -82,6 +82,13 @@ def test_declared_widths_replace_the_default_set():
     assert [(c.engine, c.width) for c in quick] == [("webkit", 375), ("chromium", 1024)]
 
 
+def test_percent_encoded_file_url_resolves_to_the_file(tmp_path):
+    page = tmp_path / "a b" / "index.html"
+    page.parent.mkdir()
+    page.write_text("<p>x</p>")
+    assert rm.normalize_target(page.as_uri()) == page.as_uri()  # %20 in the URI
+
+
 def test_local_path_becomes_file_uri(tmp_path):
     page = tmp_path / "index.html"
     page.write_text("<p>x</p>")
@@ -205,6 +212,7 @@ PNG = base64.b64decode(
 )
 LOG = os.environ["FAKE_PW_LOG"]
 MISSING = set(filter(None, os.environ.get("FAKE_PW_MISSING", "").split(",")))
+BADCTX = set(filter(None, os.environ.get("FAKE_PW_BADCTX", "").split(",")))
 STATUS = int(os.environ.get("FAKE_PW_STATUS", "200"))
 SCROLL = int(os.environ.get("FAKE_PW_SCROLL", "0"))
 DETAILS = 2
@@ -249,7 +257,7 @@ class _Page:
         return _Response(STATUS)
 
     async def wait_for_load_state(self, state, timeout=None):
-        pass
+        log(ev="wait_for_load_state", ctx=self.ctx.id, state=state, timeout=timeout)
 
     async def wait_for_timeout(self, ms):
         pass
@@ -310,6 +318,8 @@ class _Browser:
         self.engine = engine
 
     async def new_context(self, **kwargs):
+        if self.engine in BADCTX and "reduced_motion" in kwargs:
+            raise Exception("Browser.new_context: storageState: expected object")
         return _Context(self.engine, kwargs)
 
     async def close(self):
@@ -562,3 +572,39 @@ def test_real_latency_delays_http_loads(page, tmp_path):
     assert ran
     assert all(c["load_ms"] >= 600 for c in ran), [c["load_ms"] for c in ran]
     assert slow["looks_like_dev_server"] is True
+
+
+def test_fake_network_idle_wait_is_bounded_apart_from_the_load_timeout(fake):
+    # A page that polls never goes idle; waiting the 45 s load timeout per cell
+    # turned one such 16-cell run into 186 s.
+    res, _out, events, manifest = fake("--quick")
+    assert res.returncode == 0
+    waits = [e for e in events if e["ev"] == "wait_for_load_state"]
+    assert len(waits) == 2
+    assert all(e["state"] == "networkidle" and e["timeout"] == 5000 for e in waits)
+    res, _out, events, manifest = fake("--quick", "--idle-timeout", "0")
+    assert res.returncode == 0
+    assert not [e for e in events if e["ev"] == "wait_for_load_state"]  # 0 = skip, not "no limit"
+    assert all(c["network_idle"] is None for c in manifest["cells"])
+
+
+def test_fake_reused_out_dir_never_keeps_a_stale_contact_sheet(fake, tmp_path):
+    out = tmp_path / "reused"
+    out.mkdir()
+    for name in ("contact-sheet.png", "contact-sheet.html", "manifest.json",
+                 "webkit-390-light.png", "chromium-1440-dark.png"):
+        (out / name).write_bytes(PNG_MAGIC + b"stale")
+    (out / "notes.txt").write_text("keep me")
+    res, _o, _e, _m = fake("--quick", "--out", str(out), FAKE_PW_MISSING="webkit,chromium")
+    assert res.returncode == 2
+    assert sorted(p.name for p in out.iterdir()) == ["manifest.json", "notes.txt"]
+    assert json.loads((out / "manifest.json").read_text())["contact_sheet"] is None
+
+
+def test_fake_bad_context_fails_its_cell_and_keeps_the_others(fake):
+    res, _out, _events, manifest = fake("--quick", FAKE_PW_BADCTX="webkit")
+    assert res.returncode == 1, res.stdout + res.stderr
+    by_engine = {c["engine"]: c for c in manifest["cells"]}
+    assert by_engine["webkit"]["status"] == "failed"
+    assert "storageState" in by_engine["webkit"]["error"]
+    assert by_engine["chromium"]["status"] == "ok"
