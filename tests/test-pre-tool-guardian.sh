@@ -888,6 +888,13 @@ if [[ -n "${GUARDIAN_LARGE_ONLY:-}" ]]; then
   large_cases
   finish
 fi
+# Shell-trap warnings (lib/bash-tool-traps.sh): trap_cases.
+# shellcheck source=lib/guardian-trap-cases.sh
+source "$REPO_ROOT/tests/lib/guardian-trap-cases.sh"
+if [[ -n "${GUARDIAN_TRAPS_ONLY:-}" ]]; then
+  trap_cases
+  finish
+fi
 
 # ─── Catastrophic rm: must stay blocked ──────────────────────────────
 section "Catastrophic rm — true positives"
@@ -1464,6 +1471,7 @@ assert_parity "malformed -f-with-lease"       'git push -q -f-with-lease origin 
 push_walk_cases
 wait_cases
 large_cases
+trap_cases
 
 # ─── Summary ─────────────────────────────────────────────────────────
 finish

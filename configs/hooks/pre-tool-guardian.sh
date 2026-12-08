@@ -762,6 +762,9 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
   fi
 fi
 
+# Shell traps (lib/bash-tool-traps.sh): warn only, so a missing lib is no refusal.
+source "$GD_LIB/bash-tool-traps.sh" 2>/dev/null && declare -F gd_traps_check >/dev/null && gd_traps_check
+
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.
 [[ -n "$GD_WAIT_WARN" ]] && gd_warn "$GD_WAIT_WARN"
