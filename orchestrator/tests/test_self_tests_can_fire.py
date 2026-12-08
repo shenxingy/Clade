@@ -118,6 +118,12 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("outside any repository, fall back to the script's own checkout",
          "    if proc.returncode or not out:\n        return where.resolve()\n",
          "    if proc.returncode or not out:\n        return Path(__file__).resolve().parents[2]\n"),
+        ("the tree is walked on disk again, into nested linked worktrees",
+         'return [rel for rel in out.split("\\0") if rel]',
+         'return [str(p.relative_to(REPO)) for p in REPO.rglob("*")]'),
+        ("not a git repository gets the shallow-clone advice",
+         'if "not a git repository" in str(exc).lower():',
+         "if False:"),
     ],
     "configs/scripts/blog/cognitive_load.py": [
         ("noise stripping before the section split",
