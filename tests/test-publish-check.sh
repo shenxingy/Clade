@@ -409,6 +409,14 @@ expect "the denylist runs over the PR text" 1 "term \"build-host-7\""
 OUT=$(cd "$PRR" && PATH="$NO_GL_PATH" "$PY_BIN" "$SCRIPT" --pr-body "$B" --denylist "$SANDBOX/nope" 2>&1); RC=$?
 expect "PR-body mode refuses without a denylist too" 2 "is missing"
 
+# The state of most machines today: no denylist yet. A cross-repository
+# reference must still read as a finding (exit 1, "rewrite the text"), never be
+# folded into the NOT RUN exit that create-pr reports and publishes past.
+printf 'See upstream/tool#5\n' > "$B"
+OUT=$(cd "$PRR" && PATH="$NO_GL_PATH" "$PY_BIN" "$SCRIPT" --pr-body "$B" --denylist "$SANDBOX/nope" 2>&1); RC=$?
+expect "a finding outranks NOT RUN: cross-repository reference without a denylist exits 1" 1 \
+  "upstream/tool#5 names another repository" "is missing" "verdict: FAIL (exit 1)"
+
 run "$NO_GL_PATH" --pr-body "$SANDBOX/missing-body.md" --denylist "$DENY"
 expect "a missing PR body file is a usage error" 64
 
@@ -560,6 +568,14 @@ mutation red "--file runs gitleaks dir" \
 # verdict
 mutation red "NOT RUN is not a pass" \
   'if NOT_RUN in statuses or not self.layers:' 'if not self.layers:'
+mutation red "a finding outranks NOT RUN" \
+  '        if FAIL in statuses:
+            return EXIT_FAIL
+        if NOT_RUN in statuses or not self.layers:
+            return EXIT_NOT_RUN' '        if NOT_RUN in statuses or not self.layers:
+            return EXIT_NOT_RUN
+        if FAIL in statuses:
+            return EXIT_FAIL'
 mutation red "usage errors exit 64, not 2" \
   'sys.exit(EXIT_USAGE)' 'sys.exit(2)'
 
