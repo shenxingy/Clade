@@ -84,8 +84,8 @@ runner labels name a platform this machine is not, compared case-insensitively
 as GitHub does (`[self-hosted, macOS]`, an `ARM64` label; proven only on that
 machine). The fifth is a lane the hosted run executes and
 this runner cannot reproduce: a job using `services:`, `container:`,
-`strategy:`, a reusable workflow or a `defaults:` other than `run: shell:
-bash`, or one whose body it cannot read; a `runs-on:` or job-level `if:` it
+`strategy:`, a reusable workflow or a `defaults:` beyond bash and
+`working-directory`, or a body it cannot read; a `runs-on:` or job-level `if:` it
 cannot evaluate; a step whose `if:` or `${{ }}` expression it cannot evaluate;
 a step that needs a repository secret, declared, inherited or used in `run:` —
 never run here, because a tool run without it falls back to this machine's own

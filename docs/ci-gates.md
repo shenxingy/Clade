@@ -95,15 +95,22 @@ job's time (`job_seconds`); its `seconds` is the run's wall clock, no longer
 the sum of the jobs. `tests/test-ci-local-parallel.sh` pins all of it.
 
 A lane it cannot reproduce — `services:`, `container:`, `strategy:`, a
-reusable workflow, a `defaults:` other than `run: shell: bash`, a job body it
-cannot read, a `runs-on:` or job-level `if:` it cannot evaluate, a step whose
-`if:` or `${{ }}` expression it cannot evaluate, a step that needs a repository
+reusable workflow, a `defaults:` setting more than `run:` `shell: bash` and
+`working-directory`, a job body it cannot read, a `runs-on:` or job-level `if:`
+it cannot evaluate, a step whose `if:` or `${{ }}` expression it cannot
+evaluate (a `working-directory: ${{ runner.temp }}` among them), a step that needs a repository
 secret (declared, inherited or in `run:` — never run here, since a tool run
 without it falls back to this machine's own credentials), an action step other
 than checkout, cache, artifacts or `setup-*` (a lint action, a local
 composite), or a step run without a non-secret `${{ }}` env value it inherits —
 is reported **unproven** and the summary reads `PARTIAL`; a run where no job ran
-reads `NOTHING RAN`. A step written for a throwaway runner that would change the
+reads `NOTHING RAN`. A run step starts where GitHub starts it: its own
+`working-directory`, else the job's `defaults: run: working-directory`, else the
+workflow's, each relative to the checkout (`${{ github.workspace }}` is the
+checkout); one that does not exist fails the step, as it does there. Until
+2026-12 such a default made its whole job unproven, and a missing or `${{ }}`
+step directory ended the run with a traceback (`tests/lib/ci-local-workdir.sh`).
+A step written for a throwaway runner that would change the
 host — `sudo`, `docker image/system/builder/volume prune`, a `docker rmi` of
 every image, `rm` outside the checkout and `$RUNNER_TEMP`, `apt-get
 remove/purge/autoremove` — is **skipped-unsafe** and never run (on 2026-11-25 a
