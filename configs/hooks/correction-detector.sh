@@ -518,6 +518,9 @@ if [[ -n "$DECISION_TERM" && "$PROMPT_SAFE" != "[prompt withheld"* ]]; then
   [[ ${#_dtext} -gt 200 ]] && _dtext="${_dtext:0:200}…"
   _dscope="${PROJECT%/}"
   [[ "$_dscope" == "$HOME" ]] && _dscope="~"
+  # A literal ~ on purpose: session-context.sh expands it, so the line reads the
+  # same on every machine whatever its home path.
+  # shellcheck disable=SC2088
   [[ "$_dscope" == "$HOME/"* ]] && _dscope="~/${_dscope#"$HOME/"}"
   # `|` splits fields and `,` splits globs; `?` still matches the comma.
   _dscope="${_dscope//|//}"; _dscope="${_dscope//,/?}"

@@ -129,6 +129,8 @@ _decision_scope_matches() {
     g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
     [[ -n "$g" ]] || continue
     [[ "$g" == global ]] && return 0
+    # A literal ~ in the ledger is the point: it stands for $HOME.
+    # shellcheck disable=SC2088
     if [[ "$g" == "~" ]]; then g="$HOME"
     elif [[ "$g" == "~/"* ]]; then g="$HOME/${g#"~/"}"
     fi
