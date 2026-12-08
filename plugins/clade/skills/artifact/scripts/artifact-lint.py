@@ -1078,8 +1078,8 @@ def _self_test() -> int:
              "a data row read with its header row, which names the rate, end tags omitted"),
             ("<table><tr><td><p>Recall 40%</p></td><td>at 1% FPR</td></tr></table>", 0, "a paragraph in a cell is part of its row"),
             ("<h2>Recall reached 95% on the new set.</h2><p>Body.</p>", 1, "a heading is a sentence too")):
-        got = evals(body)
-        expect(len(got) == bad_rows and all(f"{bad_rows} detection-rate" in m for m in got), f"{what}: got {got}")
+        msgs = evals(body)
+        expect(len(msgs) == bad_rows and all(f"{bad_rows} detection-rate" in m for m in msgs), f"{what}: got {msgs}")
 
     # the heading heuristic itself, both languages
     expect(is_claim("Why recall is stuck at about a quarter"), "English claim heading")

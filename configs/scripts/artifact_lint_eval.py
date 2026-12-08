@@ -222,10 +222,10 @@ def _self_test() -> int:
     row = "Recall is 45%. FPR is 2%."
     if unpaired([], [row]):
         failures.append("a table row is one unit: its sentences are not split apart")
-    got = findings(["Recall is 45% and precision 90%.", "Recall 31% at 1% FPR."], [])
-    if not (len(got) == 1 and got[0][:2] == ("eval-claim", "FAIL") and "1 detection-rate claim" in got[0][2]
-            and "Recall is 45%" in got[0][2]):
-        failures.append(f"one FAIL names the count and the first bare claim, got {got}")
+    found = findings(["Recall is 45% and precision 90%.", "Recall 31% at 1% FPR."], [])
+    if not (len(found) == 1 and found[0][:2] == ("eval-claim", "FAIL") and "1 detection-rate claim" in found[0][2]
+            and "Recall is 45%" in found[0][2]):
+        failures.append(f"one FAIL names the count and the first bare claim, got {found}")
     if findings(["Recall 31% at 1% FPR."], ["Model | Recall | FPR"]):
         failures.append("a page with every claim paired has no finding")
     if failures:
