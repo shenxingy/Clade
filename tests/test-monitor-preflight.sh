@@ -45,15 +45,20 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home"
+export CLADE_RUNTIME_DIR="$TMP/rt"
 mkdir -p "$HOME"
 
 DELIVERY_LINE='Run the probe once in the foreground first'
 
-# payload <tool_name> <command> [run_in_background: 1|0|absent]
+# payload <tool_name> <command> [run_in_background: 1|0|absent] [session_id]
+# A fresh random session id unless one is given, so the once-per-session
+# explanation never shortens an unrelated case.
 payload() {
   python3 -c '
-import json, sys
-name, cmd, bg = sys.argv[1], sys.argv[2], sys.argv[3]
+import json, sys, uuid
+name, cmd, bg, sid = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if sid == "fresh":
+    sid = uuid.uuid4().hex
 ti = {"command": cmd, "description": "fixture"}
 if name == "Monitor":
     ti["timeout_ms"] = 300000
@@ -61,9 +66,12 @@ if bg == "1":
     ti["run_in_background"] = True
 elif bg == "0":
     ti["run_in_background"] = False
-print(json.dumps({"session_id": "s1", "transcript_path": "/dev/null", "cwd": "/tmp",
-                  "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": ti}))
-' "$1" "$2" "${3:-absent}"
+d = {"transcript_path": "/dev/null", "cwd": "/tmp",
+     "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": ti}
+if sid != "none":
+    d["session_id"] = sid
+print(json.dumps(d))
+' "$1" "$2" "${3:-absent}" "${4:-fresh}"
 }
 
 # run_hook <stdin-text> → sets OUT, ERR and RC
@@ -235,6 +243,35 @@ sleep 30; done" absent inline-py
   context_of | grep -qF 'background Bash call goes ahead' && pass "the warning names the tool kind" \
     || fail "the warning names the tool kind" "$(context_of | head -c 200)"
 
+  section "Each kind is explained in full once per session"
+  local W='while pgrep -f train.py; do sleep 60; done'
+  run_hook "$(payload Monitor "$W" absent sess-A)"
+  if [[ "$(verdict)" == WARN ]] && context_of | grep -qF 'the shell running this command carries the pattern'; then
+    pass "first warning in a session: the full explanation"
+  else fail "first warning in a session: the full explanation" "$(context_of | head -c 300)"; fi
+  run_hook "$(payload Monitor "$W" absent sess-A)"
+  if [[ "$(verdict)" == WARN && "$(kinds_of)" == "no-state,self-match" ]] \
+     && context_of | grep -qF 'explained earlier this session' \
+     && ! context_of | grep -qF 'the shell running this command carries the pattern' \
+     && context_of | grep -qF -- "$DELIVERY_LINE"; then
+    pass "a repeat in the same session: label, detail and the delivery line, no paragraph"
+  else fail "a repeat in the same session: label, detail and the delivery line, no paragraph" "$(context_of | head -c 400)"; fi
+  run_hook "$(payload Monitor "echo start; while true; do python3 -c 'print(1)'; sleep 9; done" absent sess-A)"
+  if context_of | grep -qF 'Quoting inside a shell string breaks'; then pass "a new kind in that session is explained in full"
+  else fail "a new kind in that session is explained in full" "$(context_of | head -c 300)"; fi
+  run_hook "$(payload Monitor "$W" absent sess-B)"
+  if context_of | grep -qF 'the shell running this command carries the pattern'; then pass "another session gets the full explanation"
+  else fail "another session gets the full explanation" "$(context_of | head -c 300)"; fi
+  for sid in none '../escape' 'a b'; do
+    run_hook "$(payload Monitor "$W" absent "$sid")"; run_hook "$(payload Monitor "$W" absent "$sid")"
+    if context_of | grep -qF 'the shell running this command carries the pattern'; then
+      pass "session id '$sid' (missing or unsafe): always in full, never a mark"
+    else fail "session id '$sid' (missing or unsafe): always in full, never a mark" "$(context_of | head -c 300)"; fi
+  done
+  if [[ ! -e "$CLADE_RUNTIME_DIR/escape.self-match" && ! -e "$CLADE_RUNTIME_DIR/monitor-preflight/../escape.self-match" ]]; then
+    pass "an unsafe session id writes nothing outside the state dir"
+  else fail "an unsafe session id writes nothing outside the state dir"; fi
+
   section "Cost and fail-open"
   # A fake jq that leaves a marker shows a foreground Bash call spawns no jq.
   mkdir -p "$TMP/fakebin"
@@ -280,11 +317,15 @@ fi
 # ─── Mutations: each guard must be observed ──────────────────────────
 section "Each guard turns the cases red when removed"
 REAL_HOOK="$HOOK"
-MUT="$TMP/mut/monitor-preflight.sh"
-mkdir -p "$TMP/mut"
-mutation() {  # mutation <red|green> <name> <anchor> <replacement>
-  local want="$1" name="$2" failed
-  if ! python3 - "$REAL_HOOK" "$MUT" "$3" "$4" <<'PY'
+MUT_ROOT="$TMP/mut"
+NMUT=0; MUT_NAMES=(); MUT_WANT=()
+# mutation <red|green> <name> <anchor> <replacement> — writes mutant m<N>: a
+# copy of the hook with the one change, its own lib/ link, TMP and runtime dir.
+mutation() {
+  local dir="$MUT_ROOT/m$NMUT"
+  mkdir -p "$dir/tmp"
+  ln -sfn "$(dirname "$REAL_HOOK")/lib" "$dir/lib"
+  if ! python3 - "$REAL_HOOK" "$dir/monitor-preflight.sh" "$3" "$4" <<'PY'
 import sys
 src = open(sys.argv[1], encoding="utf-8").read()
 if src.count(sys.argv[3]) != 1:
@@ -292,14 +333,23 @@ if src.count(sys.argv[3]) != 1:
 open(sys.argv[2], "w", encoding="utf-8").write(src.replace(sys.argv[3], sys.argv[4], 1))
 PY
   then
-    fail "mutation '$name': its anchor no longer matches the hook exactly once"
+    fail "mutation '$2': its anchor no longer matches the hook exactly once"
+    rm -rf "$dir"
     return 0
   fi
-  failed=$(HOOK="$MUT"; TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
-           all_cases >/dev/null 2>&1; echo "$TESTS_FAILED")
-  if [[ "$want" == red && "$failed" -gt 0 ]]; then pass "removing $name turns the cases red ($failed failed)"
-  elif [[ "$want" == green && "$failed" -eq 0 ]]; then pass "no-op control stays green: $name"
-  else fail "mutation '$name' (want $want)" "$failed case(s) failed"; fi
+  MUT_WANT[NMUT]="$1"; MUT_NAMES[NMUT]="$2"; NMUT=$((NMUT + 1))
+}
+# run_mutant I — all_cases against mutant I in its own TMP and runtime dir;
+# it writes the failure count, and a run that dies writes none (a failure).
+run_mutant() {
+  local dir="$MUT_ROOT/m$1"
+  (
+    TMP="$dir/tmp"; HOOK="$dir/monitor-preflight.sh"
+    export CLADE_RUNTIME_DIR="$TMP/rt"
+    TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
+    all_cases >/dev/null 2>&1
+    echo "$TESTS_FAILED" > "$dir/failed"
+  )
 }
 if [[ -z "${MONITOR_PREFLIGHT_HOOK:-}" ]]; then
 mutation green "a comment reworded" '# Fast path: an ordinary foreground Bash call' '# Fast path:  an ordinary foreground Bash call'
@@ -330,10 +380,35 @@ mutation red "the pgrep -x exemption" "grep -qE '[[:space:]]-[A-Za-z]*x' && cont
 mutation red "the pgrep bracket exemption" "  case \"\$seg\" in *'['*) continue ;; esac" ''
 mutation red "the grep -v grep exemption" "if [[ -z \"\$SM\" ]] && ! printf" "if [[ -z \"\$SM\" ]] && printf"
 mutation red "the ps | grep bracket exemption" "case \"\$PS\" in *'['*|'') ;; *) SM=\"\$PS\" ;; esac" "case \"\$PS\" in '') ;; *) SM=\"\$PS\" ;; esac"
+mutation red "the once-per-session check" '  if [[ -n "$mark" && -e "$mark" ]]; then' '  if false; then'
+mutation red "the mark write" '    { : > "$mark"; } 2>/dev/null' '    :'
+mutation red "the session id check" '[[ "$SID" =~ ^[A-Za-z0-9_-]{1,128}$ && ' '[[ '
 mutation red "the delivery line" 'Run the probe once in the foreground first and read' 'Read'
 mutation red "the unconditional exit 0" 'additionalContext: $ctx}}'"'"'
 exit 0' 'additionalContext: $ctx}}'"'"'
 exit 1'
+# A shared host and a 4-core hosted runner both run this: at most 4 at once.
+MP_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+[[ "$MP_JOBS" =~ ^[0-9]+$ && "$MP_JOBS" -ge 1 ]] || MP_JOBS=2
+[[ "$MP_JOBS" -gt 4 ]] && MP_JOBS=4
+# shellcheck source=lib/mutant-dispatch.sh
+. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
+mutants_run "$NMUT" "$MP_JOBS"
+MP_I=0
+while [[ "$MP_I" -lt "$NMUT" ]]; do
+  MP_FAILED=$(cat "$MUT_ROOT/m$MP_I/failed" 2>/dev/null)
+  MP_NAME="${MUT_NAMES[$MP_I]}"
+  if [[ ! "$MP_FAILED" =~ ^[0-9]+$ ]]; then
+    fail "mutation '$MP_NAME': the run left no failure count"
+  elif [[ "${MUT_WANT[$MP_I]}" == red && "$MP_FAILED" -gt 0 ]]; then
+    pass "removing $MP_NAME turns the cases red ($MP_FAILED failed)"
+  elif [[ "${MUT_WANT[$MP_I]}" == green && "$MP_FAILED" -eq 0 ]]; then
+    pass "no-op control stays green: $MP_NAME"
+  else
+    fail "mutation '$MP_NAME' (want ${MUT_WANT[$MP_I]})" "$MP_FAILED case(s) failed"
+  fi
+  MP_I=$((MP_I + 1))
+done
 else
   echo "  SKIP: mutations run only against the repository's hook"
 fi

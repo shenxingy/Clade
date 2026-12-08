@@ -204,7 +204,8 @@ default (`2>/dev/null`, `|| true`, `|| echo 0`, `|| echo '[]'`), an inline
 structured field (gh, kubectl, systemctl, curl, a JSON/JSONL file), and
 `pgrep -f` or `ps | grep` matching the watcher's own command line. Any finding
 adds one line: run the probe once in the foreground first, and for an alert
-prove the delivery path reaches a human. Because the matcher includes `Bash`,
+prove the delivery path reaches a human. Each kind is explained in full once
+per session and named in one line after that. Because the matcher includes `Bash`,
 the hook runs on every Bash call, so a foreground call exits at a string match
 on the raw input before any process is spawned. Kimi and Codex do not get it
 (`docs/kimi.md`, `docs/codex.md`). Tests: `tests/test-monitor-preflight.sh`.

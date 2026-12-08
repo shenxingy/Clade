@@ -33,7 +33,20 @@
 #
 # Output: {"hookSpecificOutput":{"hookEventName":"PreToolUse",
 #          "additionalContext":"..."}}, no permissionDecision, so the call
-#          always proceeds. No finding: exit 0 with no output.
+#          always proceeds. No finding: exit 0 with no output. Each kind is
+#          explained in full once per session; a repeat names it in one line.
+#
+# Fire rate, measured 2026-12-08 by replaying this hook over the distinct
+# commands in the author's transcripts (all profiles, everything Claude Code
+# still kept): it warns on 1,066 of 1,214 Monitor calls and 2,044 of 8,422
+# background Bash calls (no-state 845 + 1,957, swallowed 588 + 769, prose
+# 39 + 91, self-match 44 + 92, inline-py 25 + 141). Most are the
+# `until grep -q DONE file 2>/dev/null; do sleep 5; done` waiter, which says
+# nothing while it waits and nothing if the path is wrong: the shape this hook
+# exists for, so it is warned, not exempted. That is why it is warn-only and
+# why each kind is explained once per session: over those 166 sessions the
+# 4,591 finding lines carry 417 full explanations. Whether the warnings change
+# the watchers written next is not measured yet.
 # Fail-open: no jq, an empty command or a Monitor `ws` source exit 0 silently.
 # tests/test-monitor-preflight.sh pipes fixtures through this script and
 # removes each guard below in turn, requiring the suite to go red.
@@ -50,6 +63,7 @@ esac
 
 # No jq: TOOL comes back empty and the case below exits 0 (the suite pins it).
 TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)
+SID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
 case "$TOOL" in
   Monitor) KIND="Monitor" ;;
   Bash)
@@ -125,8 +139,34 @@ if [[ "$KIND" == "background Bash" ]]; then
   printf '%s\n' "$CODE" | grep -qE '(^|[^A-Za-z0-9_-])sleep([[:space:]]|$)' || exit 0
 fi
 
+# ─── Findings, explained once per session per kind ───────────────────
+# The first finding of a kind in a session carries its full explanation; a
+# repeat carries its label and detail only, so a session that arms many
+# watchers is not handed the same paragraph each time. The marks are empty
+# files under the per-user runtime dir (configs/hooks/lib/runtime-dir.sh),
+# keyed by a session id that must match [A-Za-z0-9_-]; marks older than 7 days
+# are pruned when a new one is written. No usable id or dir: always in full.
+SEEN_DIR=""
+if [[ "$SID" =~ ^[A-Za-z0-9_-]{1,128}$ && -f "$(dirname "$0")/lib/runtime-dir.sh" ]]; then
+  # shellcheck source=lib/runtime-dir.sh
+  . "$(dirname "$0")/lib/runtime-dir.sh"
+  SEEN_DIR=$(clade_state_dir monitor-preflight) || SEEN_DIR=""
+fi
 FINDINGS=""
-add() { FINDINGS="${FINDINGS}- $1"$'\n'; }
+add() {  # add <kind> <detail for a repeat> <full explanation>
+  local mark=""
+  [[ -n "$SEEN_DIR" ]] && mark="$SEEN_DIR/$SID.$1"
+  if [[ -n "$mark" && -e "$mark" ]]; then
+    FINDINGS="${FINDINGS}- $1: $2 (explained earlier this session)"$'\n'
+    return 0
+  fi
+  FINDINGS="${FINDINGS}- $1: $3"$'\n'
+  if [[ -n "$mark" ]]; then
+    find "$SEEN_DIR" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
+    { : > "$mark"; } 2>/dev/null
+  fi
+  return 0
+}
 first_match() {  # first_match <ERE> <text> → the first match, cut to 80 chars
   printf '%s\n' "$2" | grep -oE -- "$1" | head -n 1 | sed -E 's/^[[:space:]]+//; s/[[:space:];)}]+$//' | cut -c1-80
 }
@@ -135,7 +175,7 @@ SQ="'"
 
 # 1. state line
 if [[ "$LOOP" == "noecho" ]]; then
-  add "no-state: nothing prints the current state before the loop. Make the first line an unconditional echo/printf of the state the probe reads, so the first output proves the probe works; a watcher that prints nothing until it fires looks exactly like one that is broken."
+  add no-state "no state line before the loop" "nothing prints the current state before the loop. Make the first line an unconditional echo/printf of the state the probe reads, so the first output proves the probe works; a watcher that prints nothing until it fires looks exactly like one that is broken."
 fi
 
 # 2. swallowed errors. `kill -0 PID 2>/dev/null` and `ps -p PID >/dev/null 2>&1`
@@ -145,21 +185,21 @@ SW_DEFAULT="(-?[0-9]+|${SQ}${SQ}|\"\"|${SQ}\\[\\]${SQ}|\"\\[\\]\"|\\[\\]|${SQ}\\
 SW_RE="(2>[[:space:]]*/dev/null|&>[[:space:]]*/dev/null|\\|\\|[[:space:]]*(true|:)([[:space:];)}]|$)|\\|\\|[[:space:]]*echo[[:space:]]+${SW_DEFAULT}([[:space:];)}]|$))"
 SW=$(first_match "$SW_RE" "$SW_CODE")
 if [[ -n "$SW" ]]; then
-  add "swallowed: an error is thrown away (\`${SW}\`). A probe that fails then reads as an empty, zero or healthy state and the loop waits forever. Let stderr through, or turn a failure into its own visible line (\`|| echo \"probe failed rc=\$?\"\`)."
+  add swallowed "\`${SW}\`" "an error is thrown away (\`${SW}\`). A probe that fails then reads as an empty, zero or healthy state and the loop waits forever. Let stderr through, or turn a failure into its own visible line (\`|| echo \"probe failed rc=\$?\"\`)."
 fi
 
 # 3. inline python
 PY_RE='(^|[^A-Za-z0-9_./-])python(3(\.[0-9]+)?)?([[:space:]]+-[A-Za-z]+)*[[:space:]]+(-c([[:space:]]|$)|-[[:space:]]*<<|<<)'
 PY=$(first_match "$PY_RE" "$CODE")
 if [[ -n "$PY" ]]; then
-  add "inline-py: the probe is inline Python (\`${PY}\`). Quoting inside a shell string breaks without a word (a nested-quote SyntaxError once kept a watcher silent for 4+ hours). Put the probe in a script file and run it once by hand."
+  add inline-py "\`${PY}\`" "the probe is inline Python (\`${PY}\`). Quoting inside a shell string breaks without a word (a nested-quote SyntaxError once kept a watcher silent for 4+ hours). Put the probe in a script file and run it once by hand."
 fi
 
 # 4. grep on prose where a structured field exists
 if printf '%s\n' "$CODE" | grep -qE '(^|[^A-Za-z0-9_-])grep([[:space:]]|$)' \
    && printf '%s\n' "$CODE" | grep -qE "(^|[^A-Za-z0-9_./-])(gh|kubectl|docker|systemctl|aws|gcloud|curl)[[:space:]]|\\.jsonl?([[:space:]\"${SQ})|;]|$)" \
    && ! printf '%s\n' "$CODE" | grep -qE '(^|[^A-Za-z0-9_-])(jq|python3?|node|yq)([[:space:]]|$)|--json|--jq|jsonpath|-o[[:space:]]*json|--output[= ]json|--format|--template|is-active|is-failed|show[[:space:]]+-p|--property'; then
-  add "prose: grep reads free text where the source has a structured field. Select the field instead (gh --json/--jq, kubectl -o jsonpath, systemctl is-active or show -p, jq over JSON/JSONL): prose changes wording, and the word you grep for can turn up in unrelated text, such as rule text quoted into a transcript."
+  add prose "grep on prose" "grep reads free text where the source has a structured field. Select the field instead (gh --json/--jq, kubectl -o jsonpath, systemctl is-active or show -p, jq over JSON/JSONL): prose changes wording, and the word you grep for can turn up in unrelated text, such as rule text quoted into a transcript."
 fi
 
 # 5. pgrep -f / ps | grep matching the watcher's own command line
@@ -180,7 +220,7 @@ if [[ -z "$SM" ]] && ! printf '%s\n' "$CODE" | grep -qE 'grep[[:space:]]+-v[[:sp
 fi
 if [[ -n "$SM" ]]; then
   SM=$(printf '%s' "$SM" | sed -E 's/^[^A-Za-z]+//' | cut -c1-80)
-  add "self-match: \`${SM}\` matches the watcher itself, because the shell running this command carries the pattern in its own command line, so the process always looks alive. Use pgrep -fx, a [x]yz bracket pattern, or watch a PID with kill -0."
+  add self-match "\`${SM}\`" "\`${SM}\` matches the watcher itself, because the shell running this command carries the pattern in its own command line, so the process always looks alive. Use pgrep -fx, a [x]yz bracket pattern, or watch a PID with kill -0."
 fi
 
 [[ -n "$FINDINGS" ]] || exit 0
