@@ -317,6 +317,9 @@ run_vl --pid "$P" --env NOT_THERE_KEY
 expect "an unset key: MISMATCH" 1 "env NOT_THERE_KEY: unset"
 run_vl --pid "$P" --env EMPTYV,FOO
 expect "a key set to the empty string counts as set" 0 "env EMPTYV: set"
+GLOBD="$SANDBOX/globdir"; mkdir -p "$GLOBD"; : > "$GLOBD/FOO=bar-secret-value"
+OUT=$(cd "$GLOBD" && bash "$VL" --pid "$P" --env 'FOO=*' 2>&1); RC=$?
+expect "an expected value with '*' is literal, not a filename glob" 1 "differs from the expected value"
 
 # ─── Suite 7: systemd (shim) ─────────────────────────────────────────
 section "--unit through a systemctl shim"
@@ -358,6 +361,9 @@ run_vl --pm2 web
 expect "one of two instances stopped: MISMATCH" 1 "pm2 id 1 is stopped, not online"
 run_vl --pm2 api
 expect "no pm2 app of that name: MISMATCH" 1 "no pm2 process is named api"
+{ echo "[PM2] Spawning PM2 daemon with pm2_home=/x"; echo "[PM2][WARN] notice [1]"; echo "[$(pm2_json web online "$P")]"; } > "$FAKE_PM2_JSON"
+run_vl --pm2 web
+expect "pm2 notices starting with '[PM2]' before the list are skipped" 0 "cwd matches the expected directory"
 echo "not json" > "$FAKE_PM2_JSON"
 run_vl --pm2 web
 expect "unreadable pm2 jlist: UNVERIFIED" 3 "did not return a JSON list"
@@ -471,6 +477,10 @@ mutation red "the deleted-cwd check" \
   '*" (deleted)") mismatch "pid $pid: its cwd' '*" (never)") mismatch "pid $pid: its cwd'
 mutation red "the unset-env check" \
   'if ! line=$(grep -m1 "^$key=" "$dump" 2>/dev/null); then' 'if ! line=$(grep -m1 "^$key=" "$dump" 2>/dev/null; true); then'
+mutation red "disabling pathname expansion (set -f)" \
+  'set -f' ':'
+mutation red "skipping pm2 notices that start with '['" \
+  'pos = text.find("[", pos + 1)' 'break'
 mutation red "the env value comparison" \
   'if [ "$have" = "$want" ]; then' 'if true; then'
 mutation red "hiding a differing value without --show-values" \

@@ -50,6 +50,9 @@
 # VERIFY_LIVE_PROC overrides the procfs root (tests only).
 
 set -u
+# No pathname expansion: --env values are split on commas unquoted, and a
+# value such as KEY=* must stay literal rather than match a file named KEY=x.
+set -f
 
 PROC="${VERIFY_LIVE_PROC:-/proc}"
 # Process start is derived from boot time (whole seconds) plus clock ticks, so
@@ -351,11 +354,18 @@ verify_pm2() {
 import json, sys
 name, path = sys.argv[1], sys.argv[2]
 text = open(path, encoding="utf-8", errors="replace").read()
-start = text.find("[")
-try:
-    apps = json.loads(text[start:]) if start >= 0 else None
-except ValueError:
+# pm2 can print notices before the list, some of them starting with "[PM2]",
+# so decode from each "[" in turn until one yields a JSON list.
+apps, dec, pos = None, json.JSONDecoder(), text.find("[")
+while pos >= 0:
+    try:
+        apps = dec.raw_decode(text, pos)[0]
+    except ValueError:
+        apps = None
+    if isinstance(apps, list) and all(isinstance(a, dict) for a in apps):
+        break
     apps = None
+    pos = text.find("[", pos + 1)
 if not isinstance(apps, list):
     print("ERROR")
     sys.exit(0)

@@ -68,7 +68,9 @@ it — do not guess hostnames or paths.
    with the marker. Exit 0: go on. Exit 1 (MISMATCH): it is not deployed; fix
    the cause it names (restart the process, `--force-recreate` the container,
    set the env in the process manager rather than the calling shell, point
-   the unit at the checkout you built) and run it again. Exit 3 (UNVERIFIED
+   the unit at the checkout you built) and run it again. Give a secret key
+   by name only (`--env API_KEY`), never `KEY=value`: the command line and
+   the report would carry the value. Exit 3 (UNVERIFIED
    or NOT SUPPORTED): it could not look; re-run as the process owner or on
    the deploy host, or name the unverified check in the report. Exit 3 never
    counts as a pass.
