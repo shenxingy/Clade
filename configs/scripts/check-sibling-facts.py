@@ -38,7 +38,10 @@ opt-in and the default exits 0 with its findings on stdout.
     check-sibling-facts.py --self-test
 
 It examines the repository of the current working directory (its git top
-level), wherever the script itself is installed.
+level), wherever the script itself is installed, and searches the files git
+lists there: tracked, plus untracked ones not ignored. A linked worktree is a
+repository of its own: run from one, it examines that worktree; nested inside
+the checkout, it is not searched as part of it.
 
 Stdlib only — the syntax-check CI job installs no dependencies.
 """
@@ -50,7 +53,7 @@ import pathlib
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 
@@ -193,17 +196,36 @@ def facts_in(line: str) -> set[str]:
     return found
 
 
+def _listed_paths() -> list[str]:
+    """Every path git counts as part of THIS work tree, relative to its top.
+
+    Tracked files plus untracked ones .gitignore does not exclude. This was
+    `REPO.rglob("*")`, a filesystem walk, and a linked worktree is a directory
+    like any other: agents put theirs inside the checkout (`.claude/worktrees/`,
+    `worktrees/`), each holding a full copy of the tree. Run from the main
+    checkout, every changed fact was then "still in" each worktree's copy of
+    every file, the changed file's own copy included, so a real survivor sat in
+    a list padded with as many false ones as there were worktrees. git stops at
+    a nested repository (a linked worktree, a submodule, an embedded clone) and
+    names it as one directory entry, which _tree_files() drops as not a file.
+    """
+    out = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    return [rel for rel in out.split("\0") if rel]
+
+
 def _tree_files() -> list[Path]:
     out = []
-    for path in REPO.rglob("*"):
+    for rel in _listed_paths():
+        path = REPO / rel
         if not path.is_file() or path.suffix not in _TEXT_SUFFIX:
             continue
-        # RELATIVE to the repository. rglob yields absolute paths, so testing
-        # `path.parts` tested every ancestor above the checkout too: a clone
-        # under any directory named logs/, build/, dist/, .venv/ or
-        # node_modules/ scanned ZERO files and printed the clean sentence, in
-        # --strict as well.
-        if _SKIP_DIRS & set(path.relative_to(REPO).parts):
+        # RELATIVE to the repository. The rglob walk this replaced yielded
+        # absolute paths, and testing their `parts` tested every ancestor above
+        # the checkout too: a clone under any directory named logs/, build/,
+        # dist/, .venv/ or node_modules/ scanned ZERO files and printed the
+        # clean sentence, in --strict as well. A TRACKED dist/ or build/ is
+        # still skipped here; git listing it does not make it prose.
+        if _SKIP_DIRS & set(PurePosixPath(rel).parts):
             continue
         if path.resolve() == Path(__file__).resolve():
             continue  # this file's docstring quotes the facts it exists to catch
@@ -300,7 +322,8 @@ def self_test() -> int:
         "in a file the same commit touched, matches case-insensitively, "
         "respects word boundaries, and stays quiet on a fact the diff re-added; "
         "and, run from a subdirectory of another repository, it examines that "
-        "repository's whole tree."
+        "repository's whole tree; a linked worktree inside the checkout is not "
+        "searched, and run from inside one it examines that worktree."
     )
     return 0
 
@@ -463,6 +486,40 @@ def _caller_repo_controls() -> list[str]:
         if "NOT CHECKED" not in proc.stdout:
             problems.append("outside any repository it did not say NOT CHECKED: "
                             f"{proc.stdout[-200:]!r}")
+        elif "shallow clone" in proc.stdout:
+            problems.append("outside any repository it gave the shallow-clone "
+                            "advice, which sends the reader after a range")
+
+        # A linked worktree INSIDE the checkout, where agents put theirs. Its
+        # copy of every file is not a sibling site of the main checkout's
+        # change. The changed file is a.md under sub/; the worktree's copy of
+        # sub/a.md is the cleanest tell, because nothing but a walk into the
+        # worktree can report the changed file's own path as a survivor.
+        try:
+            git(root, "worktree", "add", "-q", "-b", "nested",
+                str(root / ".claude" / "worktrees" / "n"))
+        except (OSError, subprocess.CalledProcessError) as exc:
+            return problems + [f"could not add the nested worktree: {exc}"]
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve())],
+                              cwd=root, env=env, capture_output=True, text=True,
+                              check=False, timeout=120)
+        if "still in:   b.md" not in proc.stdout:
+            problems.append("with a nested worktree present it lost the real "
+                            f"sibling: {proc.stdout[-300:]!r}")
+        if ".claude/worktrees/" in proc.stdout:
+            problems.append("a nested linked worktree's copy of the tree was "
+                            f"reported as a sibling: {proc.stdout[-300:]!r}")
+
+        # And run from INSIDE that linked worktree, whose .git is a file.
+        wt = root / ".claude" / "worktrees" / "n"
+        (wt / "sub" / "a.md").write_text("we ship 49 hooks today\n",
+                                         encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve())],
+                              cwd=wt / "sub", env=env, capture_output=True,
+                              text=True, check=False, timeout=120)
+        if "47 hooks" not in proc.stdout or "still in:   b.md" not in proc.stdout:
+            problems.append("run from a linked worktree it did not report that "
+                            f"worktree's sibling: {(proc.stdout + proc.stderr)[-300:]!r}")
     return problems
 
 
@@ -486,6 +543,16 @@ def main() -> int:
         # version returned an empty diff here and printed the clean sentence,
         # and the version after that crashed the job. Exit 0, because nothing
         # is wrong with the code; the range was not available.
+        if "not a git repository" in str(exc).lower():
+            # Not a range problem, and the shallow-clone advice below sent the
+            # reader looking for one. A report from another repository blamed
+            # linked worktrees for this message; the cause was the deployed
+            # copy diffing its own install directory (fixed in _caller_repo).
+            print(f"check-sibling-facts: NOT CHECKED — {REPO} is not inside a "
+                  "git repository.")
+            print("Nothing was examined. Run it from the repository you "
+                  "changed; a main checkout and a linked worktree both work.")
+            return 0
         print(f"check-sibling-facts: RANGE NOT CHECKED — {exc}")
         print("Nothing was examined. On a shallow clone, fetch more history "
               "(actions/checkout fetch-depth, or git fetch --deepen=1).")

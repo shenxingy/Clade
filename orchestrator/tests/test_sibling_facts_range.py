@@ -222,10 +222,14 @@ def test_skip_dirs_are_matched_relative_to_the_repository(tmp_path):
     # rglob yields ABSOLUTE paths, so testing path.parts tested every ancestor
     # above the checkout: a clone under any directory named logs/, build/,
     # dist/, .venv/ or node_modules/ scanned ZERO files and printed clean.
+    # The tree now comes from `git ls-files`, so the clone must be a repository
+    # (it always was one in the case this pins); its files stay untracked,
+    # which ls-files --others still lists.
     gate = _load()
     nested = tmp_path / "logs" / "repo"
     (nested / "docs").mkdir(parents=True)
     (nested / "docs" / "a.md").write_text("we ship 32 hooks\n", encoding="utf-8")
     (nested / "docs" / "b.md").write_text("also 32 hooks\n", encoding="utf-8")
+    _git("init", "-q", cwd=nested)
     gate.REPO = nested
     assert len(gate._tree_files()) == 2
