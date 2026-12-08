@@ -63,7 +63,13 @@ function scan(s,   n) {
   }
   return n
 }
-function is_eph(p) { sub(/[.*]+$/, "", p); return (p ~ ("^(" TOK ")$")) }
+# The X11 and ICE socket dirs are recreated at every boot, and a GUI container
+# binds them on purpose: not a path whose contents are lost.
+function is_eph(p) {
+  sub(/[.*]+$/, "", p)
+  if (p ~ /^\/tmp\/\.(X11|ICE)-unix(\/|$)/) return 0
+  return (p ~ ("^(" TOK ")$"))
+}
 function emit(p, what) {
   if (SEEN[p, what]++) return
   printf "%s\t%s\t%s\n", p, label(p), what
@@ -241,7 +247,8 @@ eph_edit_finding() {
 # ─── pre-tool-guardian.sh ─────────────────────────────────────────────
 # gd_ephemeral_check — reads the hook's COMMAND; a finding is appended to
 # GD_WAIT_WARN, the warning the hook sends when the command is allowed (a deny
-# drops it, a rewrite carries it). Warn only: the command runs unchanged. A
+# drops it; a rewrite, made earlier in rm-guard or the force-push walk, exits
+# before this runs and so never carries it). Warn only: the command runs unchanged. A
 # command that names no such path costs three string matches.
 gd_ephemeral_check() {
   [[ "$COMMAND" == */tmp/* || "$COMMAND" == */var/folders/* || "$COMMAND" == *Library/Caches* ]] || return 0
