@@ -64,6 +64,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 # ─── Constants ────────────────────────────────────────────────────────
 
@@ -344,8 +345,8 @@ def layer_pr_refs(report: Report, body: str, slug: str | None, allowed: set[str]
     name = "cross-repository references in the PR text"
     own = slug.lower() if slug else None
     scan = strip_code(body)
-    findings = []
-    seen_spans = []
+    hits: list[tuple[int, str]] = []
+    seen_spans: list[tuple[int, int]] = []
     for rx in (URL_REF, SHORT_REF):
         for m in rx.finditer(scan):
             if any(a <= m.start() < b for a, b in seen_spans):
@@ -359,12 +360,12 @@ def layer_pr_refs(report: Report, body: str, slug: str | None, allowed: set[str]
             line = scan.count("\n", 0, m.start()) + 1
             before = scan[max(0, m.start() - 24):m.start()]
             if CLOSING_KEYWORD.search(before):
-                findings.append((m.start(), f"line {line}: closing keyword aimed at another repository — "
+                hits.append((m.start(), f"line {line}: closing keyword aimed at another repository — "
                                               f"{m.group(0)} (merging would close that issue)"))
             else:
-                findings.append((m.start(), f"line {line}: {m.group(0)} names another repository — GitHub "
+                hits.append((m.start(), f"line {line}: {m.group(0)} names another repository — GitHub "
                                               "posts a cross-reference on it; write it as plain words"))
-    findings = [msg for _, msg in sorted(findings)]
+    findings = [msg for _, msg in sorted(hits)]
     emit_findings(name, findings)
     who = f"this repository is {slug}" if slug else "this repository's slug is unknown, so every reference counts"
     report.add(name, FAIL if findings else PASS, f"{len(findings)} reference(s); {who}")
@@ -425,9 +426,9 @@ def inventory(repo: Path) -> list[tuple[str, str, str, str]]:
         else:
             blob_size = next((e[3] for e in tree if e[4] == path), 0)
             entries.append(("file", path, human_size(blob_size), sha[:12]))
-    for _, otype, sha, size, path in tree:
+    for _, otype, sha, nbytes, path in tree:
         if otype == "blob" and "docs" in [p.lower() for p in path.split("/")[:-1]]:
-            entries.append(("doc", path, human_size(size), sha[:12]))
+            entries.append(("doc", path, human_size(nbytes), sha[:12]))
     return entries
 
 
@@ -560,7 +561,7 @@ def run_files(report: Report, args, now: float) -> None:
 # ─── CLI ──────────────────────────────────────────────────────────────
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # argparse exits 2, which here means NOT RUN
+    def error(self, message: str) -> NoReturn:  # argparse exits 2, which here means NOT RUN
         self.print_usage(sys.stderr)
         print(f"publish-check: {message}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
