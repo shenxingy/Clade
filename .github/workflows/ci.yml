@@ -757,6 +757,14 @@ jobs:
       - name: Run scan-health tests
         run: bash tests/test-scan-health.sh
 
+      # compute skill's identity-preflight.sh refuses an unattended unit whose
+      # credentials are a person's: a gcloud user account, ADC of type
+      # authorized_user, SSH_AUTH_SOCK in the job's environment or a socket
+      # scavenged from /tmp/ssh-*/agent.*; a personal gh token warns. Fake
+      # gcloud/gh/systemctl on a PATH the suite builds, and a mutation per guard.
+      - name: Run identity-preflight tests
+        run: bash tests/test-identity-preflight.sh
+
       # ask-while-live refuses AskUserQuestion while a background task is
       # live, because the question parks the session and the task's completion
       # notice cannot wake it (4 of 26 questions, 7 completions unread for
