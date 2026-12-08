@@ -1259,7 +1259,10 @@ printf '#!/usr/bin/env bash\ntouch "%s/pushed"\n' "$MS_HOME" > "$MS_HOME/.claude
 chmod +x "$MS_HOME/.claude/scripts/sync-push.sh"
 ms_run() {   # HOOK JSON -> sets ms_rc, ms_err; waits briefly for the backgrounded stub
   rm -f "$MS_HOME/pushed"
-  ms_err=$(printf '%s' "$2" | HOME="$MS_HOME" bash "$1" 2>&1 >/dev/null); ms_rc=$?
+  # A here-string, not printf | hook: memory-sync.sh exits before reading stdin
+  # when no .sync-config exists, so the writer could take SIGPIPE and, under
+  # pipefail, ms_rc read 141 instead of the hook's own 0 (6 of 3,000 runs).
+  ms_err=$(HOME="$MS_HOME" bash "$1" <<<"$2" 2>&1 >/dev/null); ms_rc=$?
   local i; for i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
 }
 ms_pushed() { [[ -f "$MS_HOME/pushed" ]] && echo yes || echo no; }
