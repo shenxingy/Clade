@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # monitor-preflight.sh — warn before a watcher that could fail without anyone seeing
-# exists-for: a background watcher whose inline python was a SyntaxError (nested quotes) sat silent for 4+ h on 2026-12-01, one of a cluster of watchers and alarms that never fired or never reached a person (added 2026-12-08 in #PR_NUMBER) · retire-when: Claude Code's Monitor tool itself runs a probe once before arming and reports a probe that fails, or an ablation over past Monitor/background-Bash calls shows the warned shapes no longer precede a silent watcher
+# exists-for: a background watcher whose inline python was a SyntaxError (nested quotes) sat silent for 4+ h on 2026-12-01, one of a cluster of watchers and alarms that never fired or never reached a person (added 2026-12-08 in #374) · retire-when: Claude Code's Monitor tool itself runs a probe once before arming and reports a probe that fails, or an ablation over past Monitor/background-Bash calls shows the warned shapes no longer precede a silent watcher
 #
 # Triggered: PreToolUse (matcher: Monitor|Bash). A Bash call is read only when
 #            tool_input.run_in_background is true; every other Bash call exits
