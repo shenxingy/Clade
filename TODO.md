@@ -63,9 +63,6 @@ Phases 1–14 complete.
   [§ idea-essay sweep](#2026-11-05-idea-essay-sweep-follow-ups), "Owner: retire `doc-align-check.sh`?".
 - Tag and publish v0.3.1, or record that it stays untagged:
   [§ Tech Debt](#tech-debt), "Release drift", sub-item "Owner: tag and publish v0.3.1".
-- Should `committer` refuse to push to the remote's default branch without a flag?
-  [§ 2026-10-23 committer push-target](#2026-10-23-committer-push-target-follow-ups),
-  "On `main` tracking `origin/main`".
 - Give invariants one declarative home, or keep them where they are:
   [§ Active execution program](#active-execution-program--reconciled-2026-07-28),
   "Decide whether invariants deserve a declarative home".
@@ -2677,11 +2674,16 @@ to a differently named upstream such as `origin/main`). Not built in that fix:
   #270 and #278 were re-gated with `--clean-home`. Make the parity check opt-in
   (an install check, not a tree check), or skip it when the checkout is not the
   installed source.
-- [ ] 🔵 **On `main` tracking `origin/main`, committer still pushes straight to
+- [x] 🔵 **On `main` tracking `origin/main`, committer still pushes straight to
   the default branch.** That is the same-name rule working as designed, but it
   sits beside the global rule "ask before git push to shared/protected
   branches". Decide whether committer should refuse a push to the remote's
   default branch unless `--push-default` is given.
+  Decided 2026-12-08 (owner delegated the call): commit, do not push, unless
+  `--push-default` is passed or `git config clade.pushDefault true` is set; one
+  line prints the push command. The default branch is `refs/remotes/<remote>/HEAD`,
+  or a branch named main or master when that ref is absent. Built in
+  `fix/p01-delivery-committer`, pinned by `tests/test-checks.sh`.
 
 ## 2026-10-24 instruction-budget follow-up
 
