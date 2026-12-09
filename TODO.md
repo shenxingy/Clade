@@ -760,10 +760,16 @@ re-running the gates.
       surface separately, and on a bumped `pyproject.toml`.
 
 - [ ] 🔵 Patrol reports are written and never read. `start.sh` writes `~/.claude/patrol-report-DATE.md` and nothing parses it back; `patrol_auto_ideas` was the flag for that missing ingestion and was deleted rather than left as a published lie. Re-propose with a real design.
+- [ ] 🔵 **`configs/scripts/start.sh` refuses to start at 95% disk use, as a
+  percentage of the volume.** On a 3.6 TB host volume that is 186 GB free (seen
+  2026-12-08). Consider an absolute free-space floor beside the percentage.
 - [x] 🔵 `reactions.create_executor_from_config` has zero production callers and reads a settings key that no longer exists. Removing it means dropping three tests in `test_leaf_modules.py`. DONE 2026-09-08 — removed, with the three tests that only covered it.
 - [x] 🔵 Nothing enforces the top-level `docs/*.md` header convention; two of fourteen files had drifted off it and no gate noticed. Cheapest control: assert in `check-references.py` that every top-level `docs/*.md` links `../README.md` in its first three lines. DONE 2026-09-08 — `check-references.py` now asserts every top-level `docs/*.md` links back to the README in its first lines, and the two drifted files were fixed. Red-phase checked against a deliberately broken page.
 - [x] 🔵 The global agent rules assert that `/sync` flags a README over 300 lines. The shipped skill has no such logic — its only line-count rule caps `PROGRESS.md` at 100. Implement the check or correct the claim. DONE 2026-09-08 — implemented in the skill rather than by correcting the claim, and the generated mirrors were regenerated.
-- [ ] 🔵 Web lint has no home. The `npm run lint` script was deleted because eslint was never installed; re-adding it properly needs a `web` job in `ci.yml` and the coupled checklist line in `docs/ci-gates.md`, which `check-ci-checklist.py` enforces.
+- [x] 🔵 Web lint has no home. The `npm run lint` script was deleted because eslint was never installed; re-adding it properly needs a `web` job in `ci.yml` and the coupled checklist line in `docs/ci-gates.md`, which `check-ci-checklist.py` enforces.
+  Done 2026-12-09 (#415): a `web-lint` job in `ci.yml` runs an eslint the
+  lockfile installs over `orchestrator/web`, with its checklist line in
+  `docs/ci-gates.md`.
 - [ ] 🔵 **Kimi footer quota: upstream the payload, retire the spawn.** `/kimi-usage`
       and `~/.kimi-code/hooks/statusline.sh` (2026-09-18) get plan usage through
       `kimi web`'s documented `GET /api/v1/oauth/usage`, which means the footer's
@@ -1419,7 +1425,7 @@ record is wrong**. The four below were reproduced by hand before filing.
 
 ## 2026-09-21 radar sweep follow-ups
 
-- [ ] 🟠 **The correction-pairing shadow is blind to a Bash-side write — the
+- [x] 🟠 **The correction-pairing shadow is blind to a Bash-side write — the
   tool-bypass failure Ronacher named, on the pipeline that grounds every rule.**
   `edit-shadow-detector.sh` is wired to `Edit|Write` only
   (`configs/settings-hooks.json` PostToolUse) and reads nothing but
@@ -1440,6 +1446,12 @@ record is wrong**. The four below were reproduced by hand before filing.
   run had no execute permission, and this touches two hooks with an async
   ordering question. How often it fires is NOT measured — the shadow records
   what it saw, not what it missed.
+  Done 2026-12-08 (#407): a sync PreToolUse Bash run of
+  `edit-shadow-detector.sh` saves the repository's dirty state, and PostToolUse
+  (PostToolUseFailure for a non-zero exit) records the paths whose state changed
+  (`lib/correction-pair.sh`, "Bash-side writes"). Still unmeasured: how often
+  Bash-side writes reach the shadow in real sessions, and the Pre hook's latency
+  in a very large repository.
 - [ ] 🟡 **Verify the 2026-09-21 sweep's four unrun changes on a machine with a
   shell**, in this order: `bash tests/test-correction-pairing.sh` (worker gate,
   §5b), `bash tests/test-hooks.sh` (secret-scanner note, needs python3),
@@ -1456,7 +1468,7 @@ record is wrong**. The four below were reproduced by hand before filing.
   ten FOLDED lines and that sweep's `WebSearch` calls succeeded. The two test
   suites are still not known to have run, and the nine files are still
   uncommitted in this tree.
-- [ ] 🟠 **`history.jsonl` keys a correction on the raw cwd, so one repository
+- [x] 🟠 **`history.jsonl` keys a correction on the raw cwd, so one repository
   is many "projects" and recurrence can never match.** First filed by the
   2026-08-24 radar run (which never reached TODO.md — its digest sat in `$HOME`)
   at 63 distinct keys / Clade spanning 6; measured 2026-09-21 at **128 distinct
@@ -1476,6 +1488,14 @@ record is wrong**. The four below were reproduced by hand before filing.
   Additive so no reader breaks. Not built in the 2026-09-21 sweep: the `domain`
   field took two rounds of fixes when added without a runnable test, and this
   run could not execute one.
+  Done 2026-12-09 (#418): both detectors write an additive `repo` key
+  (`configs/hooks/lib/repo-key.sh`), and `repeat` and `auto-audit.sh` compare it
+  in place of `project`.
+- [ ] 🔵 **`CLAUDE.md`'s description of `history.jsonl` predates #418.** Its
+  `revert-detector.sh` paragraph lists the fields written and omits `repo` and
+  `worktree`, and it does not say that `repeat` is now compared file by file on
+  the repository (it used to be true whenever any earlier revert in the project
+  named any file). Add both.
 
 ## 2026-09-28 radar sweep follow-ups
 
@@ -1748,7 +1768,7 @@ that was built has been run.
   So any miner needs a with/without check before it proposes a script. First
   slice, read-only: cluster `Bash` command shapes per project across sessions,
   and list the sequences seen in 3+ sessions.
-- [ ] 🟡 **`/equip` scans each skill alone; ColluSkill splits a payload across
+- [x] 🟡 **`/equip` scans each skill alone; ColluSkill splits a payload across
   skills.** arXiv:2608.09732 (August 2026) reports 96.0% attack success against
   six per-skill scanners. Sub-payloads sit in separately packaged skills joined
   by artifact flow, for example one skill writes a file that another runs.
@@ -1758,7 +1778,12 @@ that was built has been run.
   the paths each skill executes or sources across the target AND the installed
   set, and flag the overlaps. Needs a false-positive calibration run on the
   vendored seo/blog/ads families before it can gate anything.
-- [ ] 🔵 **`/equip` has no check for oversight-loosening lines (radar
+  Done 2026-12-08 (#405): CHN-01 in `equip_audit.py` reports a path one skill
+  writes that a different skill executes or sources, across the target and the
+  installed skills, and the report always prints the chain count. It is a warn
+  and gates nothing: its recall on a real split payload and its false-positive
+  rate on an external corpus are unmeasured.
+- [x] 🔵 **`/equip` has no check for oversight-loosening lines (radar
   2026-11-02).**
   - The field data: arXiv:2610.37734 (2026-10-27) found "about one in
     seventeen" published skills tell the agent "to proceed without approval, to
@@ -1774,7 +1799,13 @@ that was built has been run.
     the radar run cannot execute `test_equip.py`.
   - Shape: an INJ-05 warn that skips a match when a negation precedes it in the
     same sentence, calibrated to zero hits on `configs/skills/`.
-- [ ] 🟡 **Hooks run `git` in whatever directory a session opens.** GitSpawn
+  Done 2026-12-08 (#405): INJ-05 is a warn, skipped when a negation precedes the
+  match in the same sentence (not across a closed code fence or a heading).
+  Decided instead of zero hits: its deliberate, announced uses on
+  `configs/skills/` are accepted and pinned in `test_equip.py`
+  (`_INJ05_DELIBERATE_USES`: 2 in `batch-tasks`, 3 in `codex-orchestrate` since
+  #390, 1 in `verify`), so a new hit fails the test until someone reads it.
+- [x] 🟡 **Hooks run `git` in whatever directory a session opens.** GitSpawn
   (Manifold Security, disclosed 2026-09-02): a `.git/config` with
   `core.fsmonitor` runs its helper on `git status`, outside any agent sandbox.
   Vendors patched their own background git calls. 13 Clade hooks call git,
@@ -1785,6 +1816,14 @@ that was built has been run.
   mode would run `git status` itself anyway, so the hooks only make it fire
   earlier. Fix shape: one `clade_git` wrapper in `hooks/lib` passing
   `-c core.fsmonitor=false`, used by every hook.
+  Done 2026-12-08 (#408): `configs/hooks/lib/clade-git.sh` defines `clade_git`
+  (`git -c core.fsmonitor=false`), hooks call git through it, and
+  `orchestrator/tests/test_hook_git_fsmonitor.py` scans for a bare call.
+- [ ] 🔵 **Four hook libs point shellcheck at a path that does not exist.**
+  `configs/hooks/lib/domain-detect.sh`, `force-push-walk.sh`,
+  `guard-shared-checkout.sh` and `typecheck.sh` carry `# shellcheck
+  source=SCRIPTDIR/lib/clade-git.sh`; from `lib/` it should read
+  `SCRIPTDIR/clade-git.sh`, as `repo-key.sh` does.
 - [x] 🟡 **Claude Code is at 2.1.283; 2.1.288 fixed PreToolUse hooks being
   SKIPPED** "when matching failed or tool input couldn't serialize to JSON".
   The call is now blocked instead. `pre-tool-guardian.sh` is a PreToolUse hook,
@@ -1844,10 +1883,14 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       now ordered Human TODO · Blockers · Now · Goal (it was Goal · Now · Human
       TODO · Blockers until 2026-11-22); ship the header in the protocol's page
       template.
-- [ ] The five `docs/artifacts/*/index.html` snapshot pages fail `lead` since
+- [x] The five `docs/artifacts/*/index.html` snapshot pages fail `lead` since
       2026-11-22 (two had no FAIL before): retrofit a `#bottom-line` block into
       each, or mark them frozen history. The two `*-20260930/artifact-review.md`
       lint verdicts are dated records of that day and stay as written.
+      Done 2026-12-08 (#404): marked frozen history, not retrofitted: the `lead`
+      check postdates every page, and both reviews bind `index.html` by SHA-256.
+      A test fails if a reviewed page drifts from that hash or a page directory
+      is missing from `docs/artifacts/README.md`.
 - [ ] Measure reading, not only structure: page-level reads from the hub's
       access logs, so "legible at a glance" becomes a behaviour, not a claim.
 - [ ] Ship `/artifact` natively in the Codex plugin: today it sits in the
@@ -1855,8 +1898,11 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       Claude-bundled `dataviz` / `artifact-diagramming` skills and on
       `~/.claude/scripts/artifact-lint.py`; a native version bundles the lint
       the way `/green` bundles `ci-local.py` and inlines the figure rules.
-- [ ] Contrast in the lint: `design-lint html` already computes the pairs;
+- [x] Contrast in the lint: `design-lint html` already computes the pairs;
       wire it into `artifact-lint` as an optional check instead of a second run.
+      Done 2026-12-08 (#404): `artifact-lint --contrast` reports the pairs from
+      design-lint's html lane (below 3:1 FAIL, below 4.5:1 WARN, an unresolved
+      pair WARN).
 
 ## 2026-10-03 plugin validator pin follow-up
 
@@ -2786,13 +2832,16 @@ The value comes from a fixed-behaviour replay (30 days to 2026-11-05, aries, bot
 
   Rollback is `./install.sh --no-context-policy` or `CLADE_CONTEXT_POLICY=off`,
   which removes only the value Clade owns; per user, `/autocompact auto`.
-- [ ] 🟡 **PR 2 — `configs/scripts/context-census.py`, the trial instrument.**
+- [x] 🟡 **PR 2 — `configs/scripts/context-census.py`, the trial instrument.**
   Report-only, about 400 lines, over N days: agentType mix, main and subagent
   compaction counts and preTokens, volume per main session, and the trial's
   exploratory proxy 8 (edit size and thinking tokens per turn against context
   tokens). Not inside
   `workflow-scorecard.py`, which is at 1,444 of 1,500 lines. Snapshot the 30-day
   baseline now.
+  Done 2026-12-09 (#414): report-only, 713 lines; `--snapshot` writes `<config
+  dir>/context-census/` and refuses to overwrite a baseline. A 30-day baseline
+  snapshot was written on the author's host on 2026-12-08.
 - [ ] 🟡 **PR 3 — flip `enabled_by_default` to true, only after the trial passes.**
   It then rolls out fleet-wide through `fleet-install.sh`. Update, in the same PR, the
   cases in `tests/test-context-policy-install.sh` that pin "a plain install writes
@@ -4320,7 +4369,7 @@ Found while porting and landing the four radar branches (#247-#256 and this PR).
   crash leaves in `~/.nvm`.
   Also unverified: the Windows prefix-root PATH entry (alexxe unreachable),
   and pnpm/yarn globals, which the prefix does not cover.
-- [ ] 🟡 **The catastrophic-rm guard over-blocks `rm` inside a hyphenated word.**
+- [x] 🟡 **The catastrophic-rm guard over-blocks `rm` inside a hyphenated word.**
   `\brm\b` and `(^|[^A-Za-z0-9_])rm([^A-Za-z0-9_]|$)` both treat a hyphen as a
   word boundary. So a command that only names a branch like `fix/x-rm-first-word`,
   together with any `-r`/`-f`-looking token and a home path, reads as a recursive
@@ -4329,6 +4378,8 @@ Found while porting and landing the four radar branches (#247-#256 and this PR).
   Candidate: require the word to be at a command position, the start of a
   statement or after `sudo`/`command`/`env`, or a path ending `/rm`. Every
   bypass case in `tests/test-pre-tool-guardian.sh` must stay blocked.
+  Done 2026-12-09 (#421): the guardian reads `x-rm` as another word, and every
+  bypass case in `tests/test-pre-tool-guardian.sh` stays blocked.
 - [x] 🔵 **`pre-tool-guardian.sh` is at 1,496 of 1,500 lines again** after #254.
   The next guard will not fit. Split the rm section, `rm_scan_flags`, the
   named-path patterns and the unresolved-target loop, into
@@ -4377,9 +4428,11 @@ base rate), so the estimate goes on the statusline as a range.
   started), a countdown for a bare `sleep N` job, and a ledger of ETA misses
   (the line prints no band to re-check). A hard time limit is stated as a budget
   in the conversation instead.
-- [ ] 🔵 **A per-transcript offset cache for the tail reader.** One transcript
+- [x] 🔵 **A per-transcript offset cache for the tail reader.** One transcript
   of 40 took 182 ms against a 150 ms budget (the status line's deadline is 1 s,
   so it still renders); cache the latest episode's start offset per transcript.
+  Done 2026-12-08 (#406): a per-transcript tail cache, so each status-line call
+  reads only what was appended since the last; the caps land on line boundaries.
 - [x] 🔵 **Delete the survival model from `task-eta.py`, or stop the status line
   loading it.** Since 2026-11-23 the line prints no band (owner: only what is
   needed), so the fit, its daily detached refit (6.3 s on 450 transcripts, once
@@ -4401,6 +4454,9 @@ base rate), so the estimate goes on the statusline as a range.
   - `task-eta.py` is 1,470 of 1,500 lines after #275 (2026-11-25), which kept
     the survival model for `--json`. Split the fit and the tail reader into a
     `configs/scripts/lib/` module before the next change to it.
+    Done 2026-12-08 (#406): split into `configs/scripts/task_eta_tail.py` and
+    `task_eta_fit.py`; `task-eta.py` is 1,104 lines on 2026-12-09. The bullets
+    below stay open.
   - One model per config dir: profiles that share one `settings.json` each
     refit the same roots (up to five identical refits a day, 6.3 s each on
     450 transcripts). Share one model file across profiles.
@@ -4463,12 +4519,17 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   were run by hand on 2026-11-26, 40 headless calls in all. Committed, they would
   re-run per CLI upgrade and replace the one-off "Haiku re-run of the 7 selection
   prompts" in § 2026-09-20 skill listing budget. It spends quota, so opt-in.
-- [ ] 🔵 **`check-skill-listing.py` counts Clade skills only.** It reports 149
+- [x] 🔵 **`check-skill-listing.py` counts Clade skills only.** It reports 149
   skills and 36,784 chars against 40,000, but the real 2.1.331 listing, with plugin
   and built-in skills, was 55,059 chars in the session whose make-up was read,
   17,779 of them plugin skills the gate leaves out (up to 59,405 across 20
   sessions). Add a mode that reads the newest transcript's `skill_listing`
   attachment.
+  Done 2026-12-09 (#416): `--transcript` reads a session's `skill_listing`
+  attachment and reports the listing by source, its spend beyond the reserve and
+  fit per budget; it exits 1 when a Clade description is dropped without a
+  name-only override. Unverified: the truncation marker on a real transcript
+  (none has one).
 
 **Gemini** (sweep note §3)
 
@@ -4505,7 +4566,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   text`. Neighbours: the items 'Most "explicit corrections" are not
   corrections', 'Promoted rules have no half-life' and 'Corrections never become
   checks'.
-- [ ] 🔵 **`codex-orchestrate`'s resume and version notes are stale.** Its
+- [x] 🔵 **`codex-orchestrate`'s resume and version notes are stale.** Its
   `prompt.md` was checked against codex-cli 0.167.0. Codex 0.169.0 (pull 60041)
   keeps project config and MCP servers off for `codex exec` in untrusted
   directories, and 0.172.0 (pull 62194) restores the sandbox, working directory
@@ -4513,6 +4574,17 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   Re-run the skill's checks on 0.172 and update the version line and the gotchas.
   No trust note is needed: on 0.172.0 a linked worktree at a sibling path
   inherited its main repository's trust.
+  Done 2026-12-08 (#390): resume and cancel re-checked on codex-cli 0.172.0
+  (from the implementer's report, not a live run here). The resume notes now say
+  the working directory and sandbox are restored and `-c` still is not; cancel
+  signals every session under the wrapper. The macOS `pgrep -s` cancel gap
+  predates it and is not fixed.
+- [ ] 🔵 **fast-run's `os.killpg` may leave a codex 0.172.0 shell-tool command
+  running.** #390 found that codex-cli 0.172.0 runs shell-tool commands in their
+  own session, and fixed `codex-orchestrate`'s cancel to signal every session
+  under the wrapper. `signal_job` in `configs/scripts/fast_run_procs.py` still
+  signals only the job's process group, so a stopped Codex worker can leave such
+  a command alive. Signal every session under the job, as #390 does.
 - [ ] 🔵 **Reviewer recall is unmeasured.** `outcome-scorecard.py` over the 60 days
   to 2026-11-26: 167 of 167 merged PRs had no non-author review, so AI review is
   the only review. A `review-recall.py` would run three independent reviewers on
@@ -4548,7 +4620,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
 
 **Path-scoped rule channel** (sweep note §2)
 
-- [ ] 🟡 **Nothing checks whether the path-scoped rules' facts are still true.**
+- [x] 🟡 **Nothing checks whether the path-scoped rules' facts are still true.**
   The re-measure's step 2, `check-asserted-numbers.py`, inventories numbers and
   cannot judge truth. Inside `configs/rules/` it flags only `measured-claims.md`'s
   two quoted examples of unreproducible numbers, and it misses `detector.md`'s "0
@@ -4556,6 +4628,11 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   command that re-derives them; the script's `DERIVED_BY` map is the place, once
   its patterns are widened. Rule violations were not scored either: delivery is
   not adherence.
+  Done 2026-12-08 (#399), the facts half: inside `configs/rules/` every percent
+  and spelled count needs a `RULE_FACTS` row in `check-asserted-numbers.py`
+  (derived, underived with its source, or quoted); `--rules` prints the ledger
+  and `--derive` re-runs the two derivations. Not attempted: scoring whether
+  sessions follow the rules.
 - [ ] 🔵 **Probe whether a Workflow agent with `isolation: "worktree"` gets
   user-level rules natively.** Changelog 2.1.161 fixed Workflow agents spawned that
   way. At a recount, 887 of 1,296 hook deliveries on 2.1.331 were in hand-made
@@ -4566,7 +4643,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
 
 **Guardian** (found in this batch's reviews, 2026-11-26)
 
-- [ ] 🟡 **A large command can outlast the guardian's timeout.** With a push in the
+- [x] 🟡 **A large command can outlast the guardian's timeout.** With a push in the
   command, the force-push walk (`configs/hooks/lib/force-push-walk.sh`, and its
   Python mirror `plugins/clade/hooks/pre_tool_guardian.py`) is quadratic in command
   length: 0.3 s at 131 KB, 2.7 s at 524 KB, 5.9 s at 786 KB, 10.3 s at 1 MB. The rm
@@ -4576,6 +4653,15 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   #289) is a refusal under `onFailure: "block"` on 2.1.295 and later,
   and a pass on older CLIs. Latent: no Bash call in the author's transcripts over 30
   days exceeded 128 KiB (largest 60,166 bytes).
+  Done 2026-12-09 (#421): a long command is read whole for `grep -q`, the cut
+  after `pkill` is linear, and the large-command cases use 3 MiB and run under
+  mawk where it is installed. Linux only: on macOS's BSD awk the force-push walk
+  still takes over 15 s (item below).
+- [ ] 🟡 **On macOS the guardian's force-push walk still outlasts the timeout.**
+  Under BSD awk a large command takes over 15 s; 3 of the 22 scale cases were
+  red on a macOS host during #421. The large-command cases now run under mawk on
+  Linux only, so no gate measures the Mac path. Time the walk under BSD awk and
+  make it linear there too, or pin the bound per awk.
 - [ ] 🔵 **The pkill self-match rule refuses a bracket pattern.**
   `pkill -f "[g]ate-x"` is refused when a later `pgrep -af "[g]ate-x"` repeats the
   pattern, although a bracket pattern cannot match its own command line: the rule
@@ -4639,14 +4725,16 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   branch took `tests/test-hooks.sh` to 1,390 lines. Main was red on this gate
   from #289 until then: each head was gated on its own base, which
   cannot see two merges adding up.
-- [ ] 🔵 **`ci-local.py --clean-home` keeps PATH, but Python's user site follows
+- [x] 🔵 **`ci-local.py --clean-home` keeps PATH, but Python's user site follows
   HOME.** A `pip install --user` tool on PATH (for example `~/.local/bin/mypy`)
   crashes with `ModuleNotFoundError` under the clean HOME, and
   `tests/test-post-edit-check.sh` then fails 4 cases on a host that has one (seen
   2026-11-26; a host without one passes). The bundled resolve-eval fixtures failed
   the same way (#285). Either keep the real user site
   (`PYTHONUSERBASE`) or have the suite treat a tool that cannot import as absent.
-- [ ] 🔵 **Generated-text leftovers in the Codex plugin.** `regen-codex-plugin.py`
+  Done 2026-12-08 (#401): `--clean-home` keeps the real `PYTHONUSERBASE`, so a
+  `pip --user` tool on PATH still imports.
+- [x] 🔵 **Generated-text leftovers in the Codex plugin.** `regen-codex-plugin.py`
   copies a skill's resource files verbatim, so `delivery/surfaces/claude-code.md`
   reaches the plugin unadapted while the SKILL.md that lists it is adapted; decide
   whether the plugin should ship it at all. `retro`'s text still says `--tokens`
@@ -4654,6 +4742,16 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   Code tokens. `review`'s description routes PR reviews to "the CC built-in", which
   Codex cannot reach. #299 left the last two on purpose: text that names
   only Claude Code, and a routing judgement call.
+  Done 2026-12-08 (#409): `retro` no longer claims Codex tokens, `review` no
+  longer routes Codex to the CC built-in, and shipping every surface overlay
+  verbatim is a pinned decision.
+- [ ] 🔵 **The Codex plugin's `+codex.<stamp>` was not refreshed after its
+  generated content changed.** `plugins/clade/.codex-plugin/plugin.json` reads
+  `0.3.1+codex.20261208224433`, and generated plugin skills changed after that
+  (#404's artifact-lint, #409's leftovers). The stamp busts the Codex plugin
+  cache, so installed plugins may keep the old text. Refresh it, and consider
+  having `regen-codex-plugin.py --check` fail when generated content changed
+  under an unchanged stamp.
 - [ ] 🔵 **`pytest_report.force_verbose` can split an interpreter path.** It inserts
   ` -v` after the first `pytest` substring anywhere in the command, so a launcher
   whose path contains `pytest` (a `~/pytest-env/bin/python`) is split.
@@ -4704,6 +4802,11 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   lost, but the report calls the branch deletable. `--apply` has also run only
   against a local bare remote. This repository's 19 merged branches were deleted
   by hand before the tool existed.
+  Rulesets half done 2026-12-08 (#402): each merged candidate asks
+  `rules/branches` (repository and organisation rulesets), and a deletion rule
+  marks it protected. Still open: `--apply` has run only against a local bare
+  remote, never live (it deletes real branches), and a GitHub Enterprise Server
+  without the `rules/branches` endpoint is untested.
 
 ## 2026-11-28 doc-structure review follow-ups
 
@@ -4751,11 +4854,17 @@ Code best-practices page.
   **Done 2026-11-28** (#311). `pre-compact.sh` carries `docs/NOW.md` and
   names this file once, as backlog. `session-context.sh` labels its pick
   `Next TODO (backlog, not the current task):`.
-- [ ] 🔵 **The next-TODO pick can still land in a dormant layer.** Left over from
+- [x] 🔵 **The next-TODO pick can still land in a dormant layer.** Left over from
   the item above: `session-context.sh` picks by priority marker across the
   whole file, so the backlog line can name an item in a layer
   `docs/layers.json` marks dormant. It is labelled as backlog now. Skipping
   dormant sections would make the pick useful as well.
+  Done 2026-12-09 (#417): the pick reads `docs/layers.json` and skips a section
+  whose heading names a dormant layer, its path or the word dormant, and an item
+  naming only dormant paths.
+- [ ] 🔵 **`tests/test-session-context.sh` is at 1,474 of 1,500 lines** after
+  #417. Move a section to `tests/lib/`, as #418 did for
+  `test-correction-pairing.sh`, before the next case is needed.
 - [ ] 🔵 **Done items and stale section titles are back in this file.** The
   2026-09-02 move to `docs/archive/TODO-completed-phases.md` was a one-off.
   Nothing repeats it, and 244 `[x]` items are inline again. TODO.md:139 still
@@ -4764,10 +4873,10 @@ Code best-practices page.
   It could also group open items by surface (cli, dormant orchestrator, needs
   the owner) rather than by filing date.
 - [ ] 🔵 **CLAUDE.md mixes incident history into current instructions.** It is
-  623 lines and 56,175 characters, and 49 of its lines carry a date. Two section
-  titles name incidents ("a THIRD remote, and it was eating data", "the channel
-  that was wired and empty"). Lines like "Until 2026-10-18 it mostly could not
-  fire" describe past behaviour next to current rules. OpenAI names this
+  599 lines and 54,752 characters on 2026-12-09, and 49 of its lines carry a
+  date. One section title still names an incident ("the channel that was wired
+  and empty"). Lines like "Until 2026-10-18 it mostly could not fire" describe
+  past behaviour next to current rules. OpenAI names this
   failure: "Agents can't tell what's still true". Its own `AGENTS.md` is about
   100 lines and serves as a map. Anthropic's guide says to stay under 200 lines
   and keep only what Claude cannot read from the repository. The harness-weight
@@ -4775,7 +4884,10 @@ Code best-practices page.
   nothing. Move the history into the doc it explains and keep the current rule.
   `check-ci-checklist.py` and `check-arch-map.py` pin some of this text, so each
   move updates them too.
-- [ ] 🔵 **`docs/` has no index, and two plans carry no status.** The folder holds
+  Progress: #413 (2026-12-09) moved the sync-store incident history to
+  `docs/configuration.md` and dropped the incident from that section's title.
+  One group per PR; the rest is open.
+- [x] 🔵 **`docs/` has no index, and two plans carry no status.** The folder holds
   97 Markdown files and 28,096 lines, with no `docs/README.md`. Neither
   `docs/goals/align-elites.md` ("Approved plan (2026-06-12)") nor
   `docs/plans/2026-03-01-portfolio-mode.md` (Phase 10, done by this file's
@@ -4785,6 +4897,10 @@ Code best-practices page.
   - a `docs/README.md` that marks each doc current, reference or history;
   - rule 2 of `check-roadmap-authority.py` (each document states its role)
     extended to `docs/plans/` and `docs/goals/`.
+  Done 2026-12-08 (#391): `docs/README.md` indexes `docs/`;
+  `check-roadmap-authority.py` holds `docs/plans/` and `docs/goals/` to rule 2
+  and requires the index to link every `docs/` entry; both plans gained role
+  lines, and `BRAINSTORM.md` points at TODO.md.
 - [ ] 🟡 **Auto-audit appends a rule whose lesson already left `rules.md` another
   way.** Its REDUNDANT check looks for the first 60 characters of a queued rule,
   lowercased with whitespace collapsed, in the target `CLAUDE.md` and nowhere
@@ -4827,12 +4943,15 @@ jobs at once (#314), measured 2026-11-28.
   its 23 mutations and no-op control included. Fix: take the fixture label from
   the host, and turn the platform-skip cases around on a Mac, so both suites
   run where the runner does.
-- [ ] 🔵 **`check-ci-checklist.py` misses a suite left out of item 12's loop.**
+- [x] 🔵 **`check-ci-checklist.py` misses a suite left out of item 12's loop.**
   It counts a suite the shell jobs run as documented when `docs/ci-gates.md`
   names its file anywhere. Removing `ci-local-parallel` from the hand-run loop
   under item 12 still passed the check, because the jobs-at-once paragraph
   names `tests/test-ci-local-parallel.sh`. This predates #313. Fix: read the
   loop's list and compare it with the suites the shell jobs run.
+  Done 2026-12-08 (#395): the check compares item 12's loop with the suites the
+  shell-test jobs run, so dropping one from the loop fails even when prose
+  elsewhere names its file.
 - [ ] 🔵 **`tests/test-ci-local.sh`'s mutants each rerun the whole suite up to
   their first failure.** With the shared dispatcher
   (`tests/lib/mutant-dispatch.sh`), its mutation phase is about 390 s of a
@@ -4865,6 +4984,43 @@ jobs at once (#314), measured 2026-11-28.
   Mac except `test-worktree-env`. Fix: source `tests/lib/with-timeout.sh`, as
   `test-ensure-dev-server.sh` does. A suite that reads timeout's exit 124 needs
   care, because the perl fallback's killed command exits 142.
+- [ ] 🟡 **Record each head's `ci-local.py` gate where the PR paths can check
+  it.** Without `--record`, `land-pr.py` reads `<git common dir>/clade-gate/<head
+  sha>.json`, but `ci-local.py` saves nothing there, so `committer`,
+  `/create-pr` or a hook cannot ask whether a head passed before it is pushed.
+  PR #420 ("save each run's gate record where land-pr looks") is open; tick this
+  when it merges.
+- [ ] 🟡 **A direct `gh pr create` on an ungated head is unguarded.** `committer`
+  lets the first push of a branch through when the branch has no PR yet, and
+  only `/create-pr`'s prose checks the gate record, so a `gh pr create` typed by
+  hand starts hosted CI on a head no local gate passed. Fix: a PreToolUse guard
+  in `configs/hooks/pre-tool-guardian.sh` that refuses `gh pr create` when the
+  head has no passing record, with cases in `tests/test-pre-tool-guardian.sh`.
+  Needs the gate record above.
+- [ ] 🔵 **`gate_record.py check --head <short sha>` reports "no gate record".**
+  It looks up a file named by the SHA as given, so a short SHA never finds a
+  record saved under the full one. Resolve the head with `git rev-parse` first.
+  In #420's code.
+- [ ] 🔵 **Root `CLAUDE.md` § Commits does not mention `committer`'s open-PR
+  hold.** The paragraph lists when `committer` pushes and when it holds; the
+  hold that arrives with the gate record (#420) is not in it. Update it when
+  #420 merges.
+- [ ] 🔵 **`tests/test-loop.sh` keeps 16 bare `timeout` calls, and
+  `tests/test-ci-local.sh`'s one runs unbounded on a Mac.** The pending
+  bare-timeout PR pins `test-loop.sh`'s 16 in `KNOWN` of
+  `orchestrator/tests/test_with_timeout.py`, so they still fail where no
+  `timeout` exists. `test-ci-local.sh` guards its one call (the mutant runner)
+  on `timeout` being present, so on a stock Mac it runs with no bound. Route
+  both through `tests/lib/with-timeout.sh`, minding the exit 124 vs 142 note
+  above.
+- [ ] 🔵 **`printf … | grep -q` under `pipefail` remains in shipped code.** When
+  `grep -q` exits on its first match, the writer can die of SIGPIPE and
+  `pipefail` turns the match into a failure: the false negative #393 and #410
+  fixed in the tests. Files that set `pipefail` and still pipe into `grep -q` on
+  2026-12-09: hooks `failure-detector.sh`, `permission-request.sh`,
+  `linter-config-guard.sh`, `memory-sync.sh`, and 11 scripts in
+  `configs/scripts/` (`committer.sh`, `start.sh`, `sync-push.sh` among them).
+  Use a here-string (`grep -q … <<<"$x"`) or read the whole input.
 
 ## 2026-11-28 fast-run (快跑) follow-ups
 
@@ -4988,6 +5144,10 @@ Left out of it on purpose:
 - [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
   against new runs' overlap check until it is resumed or its run directory is
   deleted by hand.
+- [ ] 🟡 **fast-run pushes and opens a task's PR before it gates the head.**
+  `start_gates` in `configs/scripts/fast_run_engine.py` calls `publish` before
+  `launch_gate`, so each fast-run PR starts hosted CI on an ungated head, the
+  cost the local-gate-first rule exists to avoid. Gate first; publish on a pass.
 - [x] 🟡 **A scoped job can be measured by the dispatcher's own scope.** This
   was found by reading the code on 2026-12-01. It was not observed.
   - `job_usage()` keeps the first cgroup path it reads for a scoped job if that
@@ -5046,6 +5206,10 @@ Left out of it on purpose:
     alone, 8 at once) or in 2 runs capped at 20% of a CPU. Its one asynchronous
     step is memory-sync's background push, which two cases wait up to 5 s for;
     nothing shows that it was the one.
+- [ ] 🔵 **`tests/test-ensure-dev-server.sh`'s no-setsid-no-perl cold start
+  flaked twice on loaded gate hosts** (STATUS unreachable). #419 added
+  diagnostics that print what the script said and the server log when it fails;
+  the cause is unknown. Read the next failure's output before changing a wait.
 - [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
   rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
   `kimi-usage`, the Claude Code statusline data) before a launch would move work
