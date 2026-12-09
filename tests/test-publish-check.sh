@@ -72,11 +72,11 @@ expect() {
   fi
   for needle in "$@"; do
     if [[ "$needle" == "!"* ]]; then
-      if printf '%s' "$OUT" | grep -qF -- "${needle#!}"; then
+      if grep -qF -- "${needle#!}" <<<"$OUT"; then
         fail "$msg" "output contains '${needle#!}'"
         return 0
       fi
-    elif ! printf '%s' "$OUT" | grep -qF -- "$needle"; then
+    elif ! grep -qF -- "$needle" <<<"$OUT"; then
       fail "$msg" "output lacks '$needle': $(printf '%s' "$OUT" | tail -6 | tr '\n' '|')"
       return 0
     fi

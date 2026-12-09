@@ -535,7 +535,7 @@ GRANTED_HOSTS=$(awk '/^RADAR_ALLOWED_TOOLS=\(/ { on = 1; next } on && /^\)/ { on
   | grep -o -E '"WebFetch\(domain:[^)]+\)"' | sed -E 's/^"WebFetch\(domain:(.*)\)"$/\1/' | sort -u)
 UNGRANTED=""
 for h in $SKILL_HOSTS; do
-  printf '%s\n' "$GRANTED_HOSTS" | grep -q -x -F "$h" || UNGRANTED="$UNGRANTED $h"
+  grep -q -x -F "$h" <<<"$GRANTED_HOSTS" || UNGRANTED="$UNGRANTED $h"
 done
 check "the skill names at least one URL to fetch, so the next check can fail" '[[ -n "$SKILL_HOSTS" ]]'
 check "the wrapper's allowlist parses to at least one host" '[[ -n "$GRANTED_HOSTS" ]]'
