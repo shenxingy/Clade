@@ -951,6 +951,25 @@ jobs:
       - name: Run status-line task-time test
         run: bash tests/test-statusline-eta.sh
 
+  # ESLint over the orchestrator web UI. `npm run lint` was deleted on
+  # 2026-09-02 because eslint was in no package.json or lockfile, so it had
+  # never run; eslint and its plugins are pinned in package-lock.json now, so
+  # `npm ci` gives this job and a contributor the same linter, offline from the
+  # lockfile. Rules and the measured first-lint baseline live in
+  # orchestrator/web/eslint.config.js; --max-warnings 0 is in the script.
+  web-lint:
+    name: Web Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+
+      - name: Lint orchestrator web UI
+        run: |
+          cd orchestrator/web
+          npm ci
+          npm run lint
+
   # Nothing told this repo when a pinned dependency became vulnerable, and the
   # first run's answer was not "slightly behind": fastapi==0.131.0 required
   # `starlette<1.0.0`, and 0.52.1 is the last 0.x starlette ever published, so
