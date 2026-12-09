@@ -16,6 +16,10 @@
 LIBDIR="$(cd "$(dirname "$0")" && pwd)/lib"
 source "$LIBDIR/typecheck.sh"
 source "$LIBDIR/domain-detect.sh"
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$LIBDIR/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
 cd "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null || exit 0
 
@@ -72,8 +76,8 @@ TYPECHECK_RC=$?
 # Track commit granularity stats (non-blocking)
 _track_commit_granularity() {
   local files_changed commits_made ratio stats_file
-  files_changed=$(git diff --name-only HEAD~1 HEAD 2>/dev/null | wc -l | tr -d ' ')
-  commits_made=$(git log --oneline --since="1 hour ago" 2>/dev/null | wc -l | tr -d ' ')
+  files_changed=$(clade_git diff --name-only HEAD~1 HEAD 2>/dev/null | wc -l | tr -d ' ')
+  commits_made=$(clade_git log --oneline --since="1 hour ago" 2>/dev/null | wc -l | tr -d ' ')
   [[ "$files_changed" -eq 0 ]] && return 0
   ratio=$(echo "scale=2; $commits_made / $files_changed" | bc 2>/dev/null || echo "0")
   stats_file="${CLAUDE_PROJECT_DIR:-$(pwd)}/.claude/stats.jsonl"
