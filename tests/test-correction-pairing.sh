@@ -1119,6 +1119,52 @@ assert_contains "$(sc_out "$PROJD")" "(auto, unreviewed) 我之前跟你说过�
   "the next session in this project is shown the decision"
 assert_not_contains "$(sc_out "$PROJO")" "VendorS" "a session in another project is not"
 
+# ─── 7c. a file written from the shell enters the shadow ─────────────
+# The shadow heard only Edit|Write, so `sed -i`, `cat > f` and heredoc scripts
+# never reached it and every reader was blind to those files. The hook now
+# snapshots `git status` + blob ids on PreToolUse Bash and records what changed
+# on PostToolUse Bash. Each case runs Pre → the write → Post through the hook.
+section "edit-shadow-detector — writes made through Bash"
+SETTINGS="$REPO_ROOT/configs/settings-hooks.json"
+_wired() { jq -r --arg ev "$1" '.hooks[$ev][] | select(.matcher == "Bash") | .hooks[]
+  | select(.command | endswith("/edit-shadow-detector.sh")) | (.async // false)' "$SETTINGS"; }
+assert_eq "$(_wired PreToolUse)" "false" "wired on PreToolUse Bash, sync: the snapshot must exist before the command runs"
+assert_eq "$(_wired PostToolUse)" "true" "wired on PostToolUse Bash, async: data only"
+BR="$TMP_ROOT/bashrepo"; BSID="bash-shadow-session"; BSF="$CP_SHADOW_DIR/session-$BSID.jsonl"
+mkdir -p "$BR" && git -C "$BR" init -q
+printf 'one\n' > "$BR/a.txt"; printf 'two\n' > "$BR/b.txt"; printf 'three\n' > "$BR/c.txt"
+git -C "$BR" add . && git -C "$BR" -c user.name=t -c user.email=t@t commit -qm init
+bash_call() {  # <hook> <tool_use_id> <shell command run between Pre and Post> [env...]
+  local h="$1" id="$2" cmd="$3"; shift 3
+  local in='{"hook_event_name":$e,"tool_name":"Bash","tool_use_id":$i,"cwd":$c,"session_id":$s,"tool_input":{"command":$x}}'
+  jq -nc --arg e PreToolUse --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
+  (cd "$BR" && eval "$cmd") >/dev/null 2>&1
+  jq -nc --arg e PostToolUse --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
+}
+bash_recorded() { [[ -f "$BSF" ]] && jq -r 'select(.via == "bash") | .file' "$BSF" | sed "s|^$BR/||" | sort | tr '\n' ' '; }
+printf 'dirty before\n' >> "$BR/c.txt"
+bash_call "$SHADOW_HOOK" t1 "sed -i.bak 's/one/ONE/' a.txt && rm a.txt.bak && printf x >> c.txt && printf n > new.txt"
+assert_eq "$(bash_recorded)" "a.txt c.txt new.txt " "sed -i, an append to an already-dirty file and a new file are recorded"
+assert_eq "$(ls "$CP_SHADOW_DIR" | grep -c '^pre-')" "0" "the PostToolUse run removes its snapshot"
+rm -f "$BSF"
+bash_call "$SHADOW_HOOK" t2 "git add -A && ls >/dev/null"
+assert_eq "$(bash_recorded)" "" "staging and reading change no file, so nothing is recorded"
+git -C "$BR" -c user.name=t -c user.email=t@t commit -qm two
+bash_call "$SHADOW_HOOK" t3 "git reset -q --soft HEAD~1"
+assert_eq "$(bash_recorded)" "" "a change only to the index (reset --soft) is not a write"
+bash_call "$SHADOW_HOOK" t4 "for i in 1 2 3; do echo \$i > bulk\$i.txt; done" CP_BASH_SHADOW_MAX=2
+assert_eq "$(bash_recorded)" "" "a command that changes more paths than the cap records none"
+bash_call "$SHADOW_HOOK" t5 "printf y > d.txt" CP_BASH_DIRTY_MAX=2
+assert_eq "$(bash_recorded)" "" "past the dirty-path limit no snapshot is taken, so nothing is diffed"
+jq -nc --arg c "$BR" --arg s "$BSID" '{hook_event_name:"PostToolUse",tool_name:"Bash",tool_use_id:"t6",cwd:$c,session_id:$s,tool_input:{command:"x"}}' | bash "$SHADOW_HOOK"
+assert_eq "$(bash_recorded)" "" "a PostToolUse with no snapshot records nothing"
+# What the readers receive: revert-detector pairs the revert with the Bash write.
+bash_call "$SHADOW_HOOK" t7 "printf 'rewritten\n' > b.txt"
+revert_in "git checkout -- b.txt" "$BSID" | CLAUDE_PROJECT_DIR="$BR" bash "$REVERT_HOOK"
+assert_eq "$(tail -n 1 "$HISTORY" | jq -c '.reverted_files')" "[\"$BR/b.txt\"]" "revert-detector pairs a revert with a file Bash wrote"
+OUT=$(correct_in "no, that's wrong — put b back" "$BSID" | CLAUDE_PROJECT_DIR="$BR" bash "$CORRECTION_HOOK")
+assert_contains "$(jq -r '.hookSpecificOutput.additionalContext // ""' <<< "$OUT")" "b.txt" "correction-detector lists the Bash-written file in its concrete signal"
+
 # ─── 8. mutations: each guard of §3i–§3k and §5e, removed, turns its case red ──
 # A case that cannot fail is not evidence. Each mutant below is a copy of the
 # hook with ONE guard deleted, placed beside the real lib/ and scripts/ so it
@@ -1349,6 +1395,42 @@ _m="the particle after 我说过"
 if M=$(mutant "$CORRECTION_HOOK" m-dshuo.sh '说过(了|啊|吧|，|,|。|[.]|!|！| |$)' '说过'); then
   assert_contains "$(fires_with "$M" '我说过的那个文件在哪')" "keyword: '我说过'" "mutant without $_m: a back-reference fires"
 else anchor_lost "$_m"; fi
+
+_m="the Bash branch of the shadow hook"
+if M=$(mutant "$SHADOW_HOOK" m-sbash.sh '[[ "$TOOL" == "Bash" ]] || exit 0' 'exit 0'); then
+  rm -f "$BSF"; bash_call "$M" m1 "printf 'm1\n' > a.txt"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a Bash write is invisible again"
+  rm -f "$BSF"; bash_call "$SHADOW_HOOK" m1c "printf 'm1c\n' > a.txt"
+  assert_eq "$(bash_recorded)" "a.txt " "control: the real hook records the same write"
+else anchor_lost "$_m"; fi
+_m="the per-command path cap"
+if M=$(mutant "$SHADOW_HOOK" m-scap.sh '-le ${CP_BASH_SHADOW_MAX:-20} ]]' '-le 100000 ]]'); then
+  rm -f "$BSF"; bash_call "$M" m2 "for i in 4 5 6; do echo \$i > bulk\$i.txt; done" CP_BASH_SHADOW_MAX=2
+  assert_eq "$(bash_recorded)" "bulk4.txt bulk5.txt bulk6.txt " "mutant without $_m: a bulk command floods the shadow"
+else anchor_lost "$_m"; fi
+# The fingerprint and index-only guards live in lib/correction-pair.sh, so their
+# mutants need a hook beside a mutated copy of lib/.
+LMUT="$TMP_ROOT/libmut"; mkdir -p "$LMUT/configs/hooks"
+cp -R "$REPO_ROOT/configs/hooks/lib" "$LMUT/configs/hooks/lib"; cp "$SHADOW_HOOK" "$LMUT/configs/hooks/"
+lib_mutant() {  # <name> <anchor> <replacement> — mutates LMUT's lib in place from the real one
+  local real="$REPO_ROOT/configs/hooks/lib/correction-pair.sh"
+  M=$(mutant "$real" "$1" "$2" "$3" "$LMUT") || return 1
+  mv "$M" "$LMUT/configs/hooks/lib/correction-pair.sh"
+}
+_m="the fingerprint comparison"
+if lib_mutant m-lfp.sh 'if ($2 != pre[$3]) print $3' ''; then
+  rm -f "$BSF"; git -C "$BR" reset -q --hard; printf 'dirty\n' >> "$BR/c.txt"
+  bash_call "$LMUT/configs/hooks/edit-shadow-detector.sh" m3 "printf more >> c.txt"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a rewrite of an already-dirty file is missed"
+else anchor_lost "$_m"; fi
+_m="the worktree-side test for a newly dirty path"
+if lib_mutant m-lidx.sh 'if (substr($1, 2, 1) != " ") print $3' 'print $3'; then
+  rm -f "$BSF"; git -C "$BR" reset -q --hard; printf 'staged\n' >> "$BR/a.txt"
+  git -C "$BR" -c user.name=t -c user.email=t@t commit -qam three
+  bash_call "$LMUT/configs/hooks/edit-shadow-detector.sh" m4 "git reset -q --soft HEAD~1"
+  assert_eq "$(bash_recorded)" "a.txt " "mutant without $_m: reset --soft reads as a write"
+else anchor_lost "$_m"; fi
+cp "$REPO_ROOT/configs/hooks/lib/correction-pair.sh" "$LMUT/configs/hooks/lib/correction-pair.sh"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""
