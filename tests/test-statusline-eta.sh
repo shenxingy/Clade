@@ -28,7 +28,8 @@
 #   that is not JSON and a corrupt model each print the other segments, no
 #   traceback, exit 0; a corrupt model or a missing config dir leaves --json
 #   exit 0 with no traceback; `slt eta off|on`; no python3 drops only this segment;
-#   a backslash in the segment is not read as an escape.
+#   a backslash in the segment is not read as an escape; the status line keeps
+#   its tail cache in the runtime dir ($CLADE_RUNTIME_DIR, the sandbox's here).
 #
 # The last suite removes each guard in turn from a COPY (statusline-command.sh,
 # install.sh, the installed task-eta.py and task_eta_tail.py) and requires this suite to go red,
@@ -109,6 +110,8 @@ fi
 # A profile's CLAUDE_CONFIG_DIR would send the model and its refit to the real
 # config dir; the clock and fit-delay hooks are set per case below.
 unset CLAUDE_CONFIG_DIR CLADE_TASK_ETA_NOW CLADE_TASK_ETA_FIT_DELAY
+# The status line's tail cache goes to the per-user runtime dir; keep this suite's in the sandbox.
+export CLADE_RUNTIME_DIR="$SANDBOX/runtime"
 
 cleanup() {
   # a refit this suite started must not outlive it (each holds the sandbox path in its argv)
@@ -273,6 +276,13 @@ if [[ $RC -eq 0 && "$OUT" == "work 20m workflow" ]]; then
   pass "the line is the same while the model is missing: '$OUT'"
 else
   fail "the line is the same while the model is missing" "rc=$RC out='$OUT' err='$ERR'"
+fi
+# The installed line keeps its tail cache in the runtime dir, so its next call reads only what was appended.
+n_cache=$(find "$SANDBOX/runtime/task-eta-tail" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$n_cache" == "1" ]]; then
+  pass "the status line writes its tail cache to the runtime dir"
+else
+  fail "the status line writes its tail cache to the runtime dir" "$n_cache cache files"
 fi
 n_running=$(refits_running)
 if [[ ! -e "$LOCK" && ! -e "$MODEL" && ! -e "$FITLOG" && "$n_running" == "0" ]]; then
@@ -607,6 +617,9 @@ mutation red "task-eta: a lock error leaves the --json estimate" task-eta.py \
 mutation red "task-eta: the line loads no model" task-eta.py \
   "model_for_json(config_dir(), time.time()) if '--json' in argv else None" \
   'model_for_json(config_dir(), time.time())'
+mutation red "task-eta: the status line keeps its tail cache" task-eta.py \
+  'est = estimate(path, model, now_s() * 1000.0, cache=tail_cache_dir())' \
+  'est = estimate(path, model, now_s() * 1000.0)'
 
 # Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 SE_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)

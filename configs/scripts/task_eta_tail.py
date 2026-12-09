@@ -18,10 +18,13 @@ by the self-test that imports it.
 Stdlib only, python3 >= 3.8.
 """
 # ─── Imports ───
+import hashlib
 import json
 import os
 import re
+import stat
 import sys
+import time
 from datetime import datetime as _dt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -317,23 +320,72 @@ def _is_ep_start_line(line):
             and b'"type":"user"' in line)
 
 
-def read_tail_records(path, n_starts=TAIL_EPISODES, cap_bytes=TAIL_CAP, chunk=CHUNK):
-    """Read backwards one chunk at a time until n_starts task-starting prompts (human, queued, sdk or
-    peer) or the cap, then decode only the SPARSE_KEYS lines of what was read.
-    Returns (records in file order, found: at least the latest task start was seen)."""
-    size = os.path.getsize(path)
-    pos = size
-    pieces = []          # complete-line byte runs, newest first
-    carry = b''          # leading partial line of the data read so far
-    n_found = 0
-    latest_abs = None    # file offset of the latest task start
+def _starts_in(buf, first=0):
+    """Offsets in buf of the task-starting lines (human, queued, sdk or peer prompts) at or after
+    first, in file order: one entry per turnOrigin key that names a starter. A line with no newline
+    yet (the file's last, still being written) counts as it is, as a full read counts it."""
+    starts = []
+    k = buf.find(_TO_KEY, first)
+    while k >= 0:
+        v = buf[k + len(_TO_KEY):k + len(_TO_KEY) + 6]
+        if v.startswith((b'human"', b'sdk"', b'peer"')):
+            ls = buf.rfind(b'\n', 0, k) + 1
+            le = buf.find(b'\n', k)
+            if _is_ep_start_line(buf[ls:le if le >= 0 else len(buf)]):
+                starts.append(ls)
+        k = buf.find(_TO_KEY, k + 1)
+    return starts
+
+
+def _line_start(f, x, size):
+    """The first line start at or after offset x: x itself at 0 or after a newline, else just past
+    the next newline; size when none follows. A cap lands on a line boundary this way, wherever
+    the reads that found it began, so the window never depends on the chunk size."""
+    if x <= 0:
+        return 0
+    pos = x - 1
+    while pos < size:
+        f.seek(pos)
+        blk = f.read(min(CHUNK, size - pos))
+        if not blk:
+            break
+        k = blk.find(b'\n')
+        if k >= 0:
+            return pos + k + 1
+        pos += len(blk)
+    return size
+
+
+def _window_start(f, size, t, starts, n_starts):
+    """Where the window begins: the n-th latest task start, but no earlier than EARLIER_CAP before
+    the latest one, nor than t (the first line inside the last cap_bytes). starts must hold every
+    start from that point to the end."""
+    cands = [t]
+    if starts:
+        cands.append(_line_start(f, starts[-1] - EARLIER_CAP, size))
+    if len(starts) >= n_starts:
+        cands.append(starts[-n_starts])
+    return max(cands)
+
+
+def _read_back(path, n_starts, cap_bytes, chunk):
+    """Read backwards one chunk at a time until n_starts task starts, EARLIER_CAP before the latest
+    one, or cap_bytes from the end. Returns (buf, its file offset, the task starts in it, found:
+    a task start was seen within the cap)."""
     with open(path, 'rb') as f:
-        while pos > 0 and size - pos < cap_bytes and (latest_abs is None or latest_abs - pos < EARLIER_CAP):
-            step = min(chunk, pos)
+        size = os.fstat(f.fileno()).st_size
+        t = _line_start(f, size - cap_bytes, size)
+        pos = size
+        pieces = []      # complete-line byte runs, newest first
+        carry = b''      # leading partial line of the data read so far
+        starts = []      # file offsets of the task starts scanned so far, ascending
+        scanned = size   # every line from here to the end has been scanned
+        while scanned > t and len(starts) < n_starts and not (starts and scanned <= starts[-1] - EARLIER_CAP):
+            step = min(chunk, pos - t)
             pos -= step
             f.seek(pos)
             seg = f.read(step) + carry
-            if pos > 0:
+            if pos > t:
                 nl = seg.find(b'\n')
                 if nl < 0:          # one line longer than the chunk: keep reading
                     carry = seg
@@ -341,30 +393,43 @@ def read_tail_records(path, n_starts=TAIL_EPISODES, cap_bytes=TAIL_CAP, chunk=CH
                 first = nl + 1
             else:
                 first = 0
-            starts = []
-            k = seg.find(_TO_KEY, first)
-            while k >= 0:
-                v = seg[k + len(_TO_KEY):k + len(_TO_KEY) + 6]
-                if v.startswith((b'human"', b'sdk"', b'peer"')):
-                    ls = seg.rfind(b'\n', 0, k) + 1
-                    le = seg.find(b'\n', k)
-                    if _is_ep_start_line(seg[ls:le if le >= 0 else len(seg)]):
-                        starts.append(ls)
-                k = seg.find(_TO_KEY, k + 1)
-            if starts and latest_abs is None:
-                latest_abs = pos + starts[-1]
-            need = n_starts - n_found
-            if len(starts) >= need:
-                pieces.append(seg[starts[-need]:])
-                break
-            n_found += len(starts)
+            starts = [pos + s for s in _starts_in(seg, first)] + starts
             pieces.append(seg[first:])
             carry = seg[:first]
-    return sparse_records(b''.join(reversed(pieces))), latest_abs is not None
+            scanned = pos + first
+        ws = _window_start(f, size, t, starts, n_starts)
+    buf = b''.join(reversed(pieces))[ws - scanned:]
+    return buf, ws, [s for s in starts if s >= ws], bool(starts)
 
 
-def sparse_records(buf):
-    """Decode only the lines carrying a SPARSE_KEYS key, in file order."""
+def read_tail_records(path, n_starts=TAIL_EPISODES, cap_bytes=TAIL_CAP, chunk=CHUNK, cache=None):
+    """Read backwards one chunk at a time until n_starts task-starting prompts (human, queued, sdk or
+    peer) or a cap, then decode only the SPARSE_KEYS lines of what was read.
+    Returns (records in file order, found: at least the latest task start was seen).
+    With cache (a private directory, tail_cache_dir()), the read starts from where the last call
+    left off: see the tail cache below. Its answer is the uncached read's."""
+    if cache:
+        got = _cached_tail(path, n_starts, cap_bytes, cache)
+        if got is not None:
+            CACHE_STATS['hit'] += 1
+            return got
+        CACHE_STATS['miss'] += 1
+    buf, ws, starts, found = _read_back(path, n_starts, cap_bytes, chunk)
+    spans = sparse_spans(buf, ws)
+    recs = _decode_spans(spans, lambda ls, le: buf[ls - ws:le - ws])
+    if cache:
+        nl = buf.rfind(b'\n')
+        if nl >= 0:
+            _save_cache(cache, path, ws + nl + 1, ws, starts, spans, n_starts, cap_bytes,
+                        lambda pos, n: buf[pos - ws:pos - ws + n])
+        prune_tail_cache(cache)
+    return recs, found
+
+
+def sparse_spans(buf, base=0, older=None):
+    """{line start: line end}, as file offsets (buf starts at base), of the lines carrying a
+    SPARSE_KEYS key, plus the launching tool_use line of each auto-backgrounded call. older, when
+    given, finds that line before buf: (start, end) of the last line holding the needle, or None."""
     found = {}
     for key in SPARSE_KEYS:                    # bytes.find per key; decode only the matching lines
         k = buf.find(key)
@@ -372,24 +437,197 @@ def sparse_records(buf):
             ls = buf.rfind(b'\n', 0, k) + 1
             le = buf.find(b'\n', k)
             le = le if le >= 0 else len(buf)
-            found.setdefault(ls, buf[ls:le])
+            found.setdefault(base + ls, base + le)
             k = buf.find(key, le)
     # An auto-backgrounded call (its result carries backgroundTaskId or isAsync) was launched at its
     # tool_use line, which matches no key: find that line by its id, so the launch time is a full parse's.
-    for ls, line in list(found.items()):
+    for ls, le in list(found.items()):
+        line = buf[ls - base:le - base]
         if b'"backgroundTaskId"' in line or b'"isAsync":true' in line:
             m = _LR_ID.search(line)
-            k = buf.rfind(b'"id":"' + m.group(1) + b'"', 0, ls) if m else -1
+            needle = b'"id":"' + m.group(1) + b'"' if m else None
+            k = buf.rfind(needle, 0, ls - base) if m else -1
             if k >= 0:
                 cs = buf.rfind(b'\n', 0, k) + 1
                 ce = buf.find(b'\n', k)
-                found.setdefault(cs, buf[cs:ce if ce >= 0 else len(buf)])
+                found.setdefault(base + cs, base + (ce if ce >= 0 else len(buf)))
+            elif m and older is not None:     # launched before buf: in the part a cached read skipped
+                got = older(needle)
+                if got is not None:
+                    found.setdefault(got[0], got[1])
+    return found
+
+
+def _decode_spans(spans, line_at):
     recs = []
-    for ls in sorted(found):
-        r = decode_line(found[ls])
+    for ls in sorted(spans):
+        r = decode_line(line_at(ls, spans[ls]))
         if r is not None:
             recs.append(r)
     return recs
+
+
+def sparse_records(buf):
+    """Decode only the lines carrying a SPARSE_KEYS key, in file order."""
+    return _decode_spans(sparse_spans(buf), lambda ls, le: buf[ls:le])
+
+
+# ─── Tail cache: where the last call left off, per transcript ───
+# The status line runs every 10 s, and between two calls a transcript grows by a few lines. Without
+# a cache each call reads back to the third-latest task start (or a cap) and scans all of it for
+# SPARSE_KEYS, which on a long task is tens of MB: the key scan, not the decode, is most of the time.
+# The cache keeps, per transcript, the offset the last call read to (a line boundary), where its
+# window began, the task starts and the spans of the sparse lines from there to that offset. The
+# next call reads only what was appended, scans that for starts and keys, and reads the cached lines
+# back by offset. It gives exactly what the uncached read gives: every bound of the window (the n-th
+# latest start, EARLIER_CAP before the latest, the first line inside the last cap_bytes) only moves
+# forward as the file grows, so the new window begins inside the cached one, and spans before it are
+# dropped. A file that is not the one cached (other bytes just before where the last read ended) is
+# read uncached. Spans are offsets, re-read from the file on every call; only the line boundaries and
+# the starts are trusted from the cache.
+CACHE_VERSION = 1
+CACHE_KEEP_S = 2 * 86400       # cache files not written for this long are removed on a miss
+_PROBE = 64                    # bytes before the cached end, compared with the file's
+CACHE_STATS = {'hit': 0, 'miss': 0}   # the self-test reads these: equal answers alone cannot tell an unused cache
+
+
+def tail_cache_dir():
+    """A private per-user directory for the tail cache, or None (no cache). The root follows
+    configs/hooks/lib/runtime-dir.sh: $CLADE_RUNTIME_DIR, else $XDG_RUNTIME_DIR/clade, else
+    ${TMPDIR:-/tmp}/clade-<euid>; it must be a real directory (not a symlink) owned by this user,
+    mode 0700, or there is no cache. A fixed /tmp path would be squattable on a shared host."""
+    if not hasattr(os, 'geteuid'):
+        return None                        # Windows: no cache
+    uid = os.geteuid()
+    root = os.environ.get('CLADE_RUNTIME_DIR', '')
+    if not root:
+        xdg = os.environ.get('XDG_RUNTIME_DIR', '')
+        if xdg and os.path.isdir(xdg) and os.access(xdg, os.W_OK):
+            root = os.path.join(xdg, 'clade')
+        else:
+            root = os.path.join(os.environ.get('TMPDIR') or '/tmp', 'clade-%d' % uid)
+    try:
+        for d in (root, os.path.join(root, 'task-eta-tail')):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+                return None
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                os.chmod(d, 0o700)
+        return d
+    except OSError:
+        return None
+
+
+def _cache_file(cache, path):
+    return os.path.join(cache, hashlib.sha1(os.path.abspath(path).encode('utf-8', 'surrogateescape'))
+                        .hexdigest()[:24] + '.json')
+
+
+def _read_at(f, pos, n):
+    f.seek(pos)
+    return f.read(n)
+
+
+def _valid_cache(c, path, n_starts, cap_bytes):
+    """The cache's fields, or None when it is not a cache of this transcript with these settings."""
+    try:
+        end, ws, starts, spans = c['end'], c['ws'], c['starts'], c['spans']
+        ok = (c['v'] == CACHE_VERSION and c['path'] == os.path.abspath(path) and c['n'] == n_starts
+              and c['cap'] == cap_bytes and isinstance(end, int) and isinstance(ws, int) and 0 <= ws < end
+              and len(starts) <= n_starts and starts == sorted(starts)
+              and all(isinstance(s, int) and ws <= s < end for s in starts)
+              and all(isinstance(a, int) and isinstance(b, int) and ws <= a < b < end for a, b in spans))
+        return (end, ws, starts, spans, bytes.fromhex(c['tail'])) if ok else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _cached_tail(path, n_starts, cap_bytes, cache):
+    try:
+        with open(_cache_file(cache, path)) as fc:
+            got = _valid_cache(json.load(fc), path, n_starts, cap_bytes)
+    except (OSError, ValueError):
+        return None
+    if got is None:
+        return None
+    end, ws0, starts, spans, tail = got
+    with open(path, 'rb') as f:
+        if _read_at(f, end - len(tail), len(tail)) != tail:
+            return None                    # not the file that was cached: rewritten, or replaced
+        new = _read_at(f, end, max(0, os.fstat(f.fileno()).st_size - end))
+        size = end + len(new)
+        t = _line_start(f, size - cap_bytes, size)
+        starts = [s for s in starts + [end + s for s in _starts_in(new)] if s >= t]
+        ws = _window_start(f, size, t, starts, n_starts)     # never before ws0: its bounds only move on
+        old = {a: b for a, b in spans if a >= ws}
+        before = []
+
+        def older(needle):
+            if not before:
+                before.append(_read_at(f, ws, max(0, end - ws)))
+            ob = before[0]
+            k = ob.rfind(needle)
+            if k < 0:
+                return None
+            ce = ob.find(b'\n', k)
+            return ws + ob.rfind(b'\n', 0, k) + 1, ws + (ce if ce >= 0 else len(ob))
+        fresh = sparse_spans(new[max(0, ws - end):], max(ws, end), older)
+        merged = dict(old)
+        merged.update(fresh)
+        recs = _decode_spans(merged, lambda a, b: new[a - end:b - end] if a >= end else _read_at(f, a, b - a))
+        nl = new.rfind(b'\n')
+        if nl >= 0:                        # new whole lines: the next call starts after them
+            _save_cache(cache, path, end + nl + 1, ws, [s for s in starts if s >= ws], merged, n_starts,
+                        cap_bytes, lambda pos, n: _read_at(f, pos, n))
+    return recs, bool(starts)
+
+
+def _save_cache(cache, path, end, ws, starts, spans, n_starts, cap_bytes, at):
+    """Record where this read ended (end: just past its last newline), where its window began, and the
+    task starts and sparse spans between; at(pos, n) reads the transcript. A start on the last line,
+    still being written, may not be one once it is whole, so then nothing is saved and the old cache
+    stands."""
+    if any(s >= end for s in starts):
+        return
+    tail = at(max(ws, end - _PROBE), end - max(ws, end - _PROBE))
+    c = {'v': CACHE_VERSION, 'path': os.path.abspath(path), 'n': n_starts, 'cap': cap_bytes, 'end': end,
+         'ws': ws, 'starts': starts, 'spans': sorted([a, b] for a, b in spans.items() if a >= ws and b < end),
+         'tail': tail.hex()}
+    dst = _cache_file(cache, path)
+    tmp = '%s.tmp.%d' % (dst, os.getpid())
+    try:
+        with open(tmp, 'w') as fo:
+            json.dump(c, fo, separators=(',', ':'))
+        os.replace(tmp, dst)
+    except OSError:
+        pass
+    finally:
+        if os.path.exists(tmp):
+            _unlink_quiet(tmp)
+
+
+def _unlink_quiet(p):
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
+
+
+def prune_tail_cache(cache, now=None):
+    """Remove cache files not written for CACHE_KEEP_S (a transcript no longer shown anywhere)."""
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        return
+    for n in names:
+        p = os.path.join(cache, n)
+        try:
+            if now - os.path.getmtime(p) > CACHE_KEEP_S:
+                os.unlink(p)
+        except OSError:
+            pass
 
 
 def iter_all_records(path):

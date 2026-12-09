@@ -65,6 +65,18 @@ refit appends one line to ``task-eta-fit.log``. A status-line call (no
 ``--json``) does none of this: it neither reads the model nor starts a refit,
 so the line is the same with the model present, missing or corrupt.
 
+The tail cache
+--------------
+The status line runs every 10 s, and a long task's window is tens of MB, most
+of whose read time is the scan for the few lines the estimate reads. So each
+status-line (and ``--json``) call records, per transcript, where it stopped
+reading and which lines of its window mattered, in the per-user runtime dir
+(``$CLADE_RUNTIME_DIR``, else ``$XDG_RUNTIME_DIR/clade``, else
+``${TMPDIR:-/tmp}/clade-<uid>``; private, mode 0700, or no cache), and the next
+call reads only what was appended. Its answer is the uncached read's: the
+self-test grows transcripts a line and half a line at a time and compares the
+two after every append. task_eta_tail.py says how.
+
 Failing soft
 ------------
 In status-line mode (and ``--json``) every error, and a one-second deadline,
@@ -96,8 +108,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # model's lookup and fit. Both were split out of this file at 1,470 of its 1,500 lines.
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import task_eta_tail  # noqa: E402
 from task_eta_tail import (  # noqa: E402
-    CHUNK, LIGHT_MIN, TAIL_EPISODES, Timeline, read_all_records, read_tail_records)
+    CACHE_STATS, CHUNK, LIGHT_MIN, TAIL_EPISODES, Timeline, read_all_records, read_tail_records,
+    tail_cache_dir)
 from task_eta_fit import (  # noqa: E402
     BEYOND, FIT_WINDOW_DAYS, GRID_S, MODEL_VERSION, fit_model, load_model, lookup,
     survival_quantiles, write_model)
@@ -334,8 +348,8 @@ def estimate_records(recs, found, model, now_ms):
     return out
 
 
-def estimate(path, model, now_ms):
-    recs, found = read_tail_records(path)
+def estimate(path, model, now_ms, cache=None):
+    recs, found = read_tail_records(path, cache=cache)
     return estimate_records(recs, found, model, now_ms)
 
 
@@ -414,7 +428,7 @@ def cmd_statusline(argv, stdin=None, stdout=None):
         # The band is --json's alone. The line prints none, so it never reads the model or starts a
         # refit, and a corrupt model cannot blank it. File ages use the real clock.
         model = model_for_json(config_dir(), time.time()) if '--json' in argv else None
-        est = estimate(path, model, now_s() * 1000.0)
+        est = estimate(path, model, now_s() * 1000.0, cache=tail_cache_dir())
         if '--json' in argv:
             out = json.dumps(est)
         else:
@@ -577,7 +591,8 @@ def self_test():
             fails.append(what)
 
     tmp = tempfile.mkdtemp(prefix='task-eta-selftest-')
-    saved = {k: os.environ.get(k) for k in ('HOME', 'CLAUDE_CONFIG_DIR', 'CLADE_TASK_ETA_NOW')}
+    saved = {k: os.environ.get(k) for k in ('HOME', 'CLAUDE_CONFIG_DIR', 'CLADE_TASK_ETA_NOW',
+                                            'CLADE_RUNTIME_DIR')}
     saved_spawn, saved_race = _SPAWN, _RACE
     try:
         os.environ['HOME'] = tmp
@@ -585,6 +600,7 @@ def self_test():
         os.makedirs(cfg)
         os.environ['CLAUDE_CONFIG_DIR'] = cfg
         os.environ.pop('CLADE_TASK_ETA_NOW', None)
+        os.environ['CLADE_RUNTIME_DIR'] = os.path.join(tmp, 'runtime')   # the tail cache's root
         _selftest_body(tmp, cfg, check, io, random)
     finally:
         _SPAWN, _RACE = saved_spawn, saved_race
@@ -795,6 +811,9 @@ def _selftest_body(tmp, cfg, check, io, random):
     check(est.get('bg', {}).get('more') == 2,
           'fixture: three jobs in flight at once, a fourth stopped and a fifth refused (got %r)' % est.get('bg'))
 
+    # 11b. The tail cache: a call resumes where the last one ended, and answers as an uncached read.
+    _selftest_tail_cache(tmp, big, check)
+
     # 12. The refit lock.
     now = time.time()
     lp = os.path.join(tmp, 'x.lock')
@@ -919,6 +938,130 @@ def _selftest_body(tmp, cfg, check, io, random):
     check(rc == 0 and len(calls) == 1 and os.listdir(c3) == ['task-eta-model.lock'],
           '--json on a missing model starts one refit behind its lock (%d)' % len(calls))
     os.environ['CLAUDE_CONFIG_DIR'] = cfg
+
+
+def _selftest_tail_cache(tmp, big, check):
+    """The status line's tail cache, over the six-task transcript of case 11 and three made for it."""
+    rt = os.environ['CLADE_RUNTIME_DIR']
+    os.makedirs(rt, mode=0o755)
+    cdir = tail_cache_dir()
+    check(cdir == os.path.join(rt, 'task-eta-tail') and stat_mode(rt) == 0o700,
+          'the cache lives in the runtime dir, made private (0700): %r %o' % (cdir, stat_mode(rt)))
+    link = os.path.join(tmp, 'runtime-link')
+    os.symlink(rt, link)
+    os.environ['CLADE_RUNTIME_DIR'] = link
+    check(tail_cache_dir() is None, 'a runtime dir that is a symlink gives no cache')
+    os.environ['CLADE_RUNTIME_DIR'] = rt
+
+    def cache_of(p):
+        try:
+            with open(task_eta_tail._cache_file(cdir, p)) as f:
+                return task_eta_tail._valid_cache(json.load(f), p, TAIL_EPISODES, task_eta_tail.TAIL_CAP)
+        except OSError:
+            return 'none'
+
+    def grow(name, data, cuts, **kw):
+        """Append data up to each cut; the cached read must equal the uncached one after every append.
+        Returns (cuts where they differ, cached reads that resumed, cuts after which the cache file was invalid)."""
+        p = os.path.join(tmp, 'live', name)
+        open(p, 'wb').close()
+        diffs, bad = [], []
+        done, hits0 = 0, CACHE_STATS['hit']
+        for cut in cuts:
+            with open(p, 'ab') as f:
+                f.write(data[done:cut])
+            done = cut
+            if read_tail_records(p, cache=cdir, **kw) != read_tail_records(p, **kw):
+                diffs.append(cut)
+            if not kw and cache_of(p) is None:
+                bad.append(cut)
+        return p, diffs, CACHE_STATS['hit'] - hits0, bad
+
+    # Every line boundary, the middle of every line and the byte before every newline: a read can
+    # land anywhere in a line still being written.
+    data = ''.join(line + '\n' for line in big.lines).encode()
+    ends = [i + 1 for i in range(len(data)) if data[i:i + 1] == b'\n']
+    cuts = sorted(set(ends + [e - 1 for e in ends] + [(a + b) // 2 for a, b in zip([0] + ends, ends)]))
+    gp, diffs, hits, bad = grow('grow.jsonl', data, cuts)
+    check(not diffs, 'a cached read equals an uncached one at every line of a growing transcript and inside '
+          'one: launches whose call came before the last read, the window moving on (%d of %d differ, first %r)'
+          % (len(diffs), len(cuts), diffs[:3]))
+    check(hits >= len(cuts) // 2, 'the cache is used: %d of %d reads resumed from it' % (hits, len(cuts)))
+    # Each append ends one line and stops one byte short of the next: whole lines, then an unfinished one.
+    _, diffs2, _, bad2 = grow('grow2.jsonl', data, [e - 1 for e in ends])
+    check(not diffs2, 'the same when every read lands on an unfinished line (%d differ)' % len(diffs2))
+    check(not bad + bad2, 'the cache file is whole after every read, a start or a key on an unfinished line '
+          'included (%d bad, first at %r)' % (len(bad + bad2), (bad + bad2)[:3]))
+
+    # A file that is not the one cached: a line before the cached end got shorter (same inode, rewritten).
+    with open(gp, 'rb') as f:
+        whole = f.read()
+    k = whole.rfind(b'"command":"long"')
+    with open(gp, 'wb') as f:
+        f.write(whole[:k] + b'"command":"l"' + whole[k + len(b'"command":"long"'):] + data[:400])
+    check(read_tail_records(gp, cache=cdir) == read_tail_records(gp),
+          'a transcript rewritten under the cache is read as it now is')
+
+    # Past a cap the window starts at a line boundary inside it, whatever the chunk size, and the
+    # cached read still answers as the uncached one: every bound of the window only moves forward.
+    pad = _Synth()
+    for i in range(3):
+        pad.prompt(_T0 + i * MIN).turn_end(_T0 + i * MIN + 1000)
+    for i in range(12):
+        pad.tool(_T0 + 5 * MIN + i * 1000, 'p%d' % i, 'Bash', command='x').result(
+            _T0 + 5 * MIN + i * 1000 + 500, 'p%d' % i, pad=2000)
+    pdata = ''.join(line + '\n' for line in pad.lines).encode()
+    pends = [i + 1 for i in range(len(pdata)) if pdata[i:i + 1] == b'\n']
+    cp, diffs, hits, _ = grow('capped.jsonl', pdata, pends, cap_bytes=20000, chunk=4096)
+    check(not diffs and hits > 0, 'past the byte cap a cached read equals the uncached one (%d differ, %d resumed)'
+          % (len(diffs), hits))
+    reads = [read_tail_records(cp, cap_bytes=20000, chunk=c) for c in (4096, 777, 1 << 20)]
+    check(reads[0] == ([], False) and reads[1] == reads[0] == reads[2],
+          'past the byte cap the window holds only the last 20000 bytes, at any chunk size (%r)'
+          % ([(len(r[0]), r[1]) for r in reads],))
+    far = _Synth()
+    for i in range(3):
+        far.prompt(_T0 + i * MIN).turn_end(_T0 + i * MIN + 1000)
+    for i in range(6):
+        far.tool(_T0 + 5 * MIN + i * 1000, 'p%d' % i, 'Bash', command='x').result(
+            _T0 + 5 * MIN + i * 1000 + 500, 'p%d' % i, pad=2000)
+    far.prompt(_T0 + 30 * MIN).turn_end(_T0 + 31 * MIN)
+    fdata = ''.join(line + '\n' for line in far.lines).encode()
+    fends = [i + 1 for i in range(len(fdata)) if fdata[i:i + 1] == b'\n']
+    saved_cap = task_eta_tail.EARLIER_CAP
+    task_eta_tail.EARLIER_CAP = 8192
+    try:
+        fp, diffs, hits, _ = grow('earlier.jsonl', fdata, fends, chunk=4096)
+        reads = [read_tail_records(fp, chunk=c) for c in (4096, 777, 1 << 20)]
+    finally:
+        task_eta_tail.EARLIER_CAP = saved_cap
+    check(not diffs and hits > 0, 'past the earlier-launch cap a cached read equals the uncached one '
+          '(%d differ, %d resumed)' % (len(diffs), hits))
+    prompts = [sum(r.get('turnOrigin') == 'human' for r in recs) for recs, _ in reads]
+    check(prompts == [1, 1, 1] and all(r[1] for r in reads),
+          'past the earlier-launch cap the window starts after the earlier prompts, at any chunk size (%r)' % prompts)
+
+    # The status line uses it; a cache file nobody wrote for two days goes on the next miss.
+    old = os.path.join(cdir, 'stale.json')
+    open(old, 'w').close()
+    os.utime(old, (time.time() - task_eta_tail.CACHE_KEEP_S - 60,) * 2)
+    lp = os.path.join(tmp, 'live', 'line.jsonl')
+    with open(lp, 'wb') as f:
+        f.write(data)
+    io_run(['--transcript', lp])
+    check(cache_of(lp) not in (None, 'none'), 'the status line writes the cache')
+    check(not os.path.exists(old), 'a cache file not written for two days is removed on a miss')
+
+
+def stat_mode(p):
+    return os.stat(p).st_mode & 0o777
+
+
+def io_run(argv):
+    import io
+    out = io.StringIO()
+    cmd_statusline(argv, stdin=io.StringIO(''), stdout=out)
+    return out.getvalue().strip()
 
 
 # ─── CLI ───
