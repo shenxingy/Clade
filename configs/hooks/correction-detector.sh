@@ -375,23 +375,26 @@ fi
 # out of corrections/, which may be a sync store: its conflict markers otherwise
 # refuse every later push. It may be the only copy, so it goes to the per-user
 # state dir, which survives a reboot; the runtime root (tmpfs or /tmp, cleared at
-# boot) is the fallback. Neither means no backup, and a dir that resolves inside
-# corrections/ (an XDG_STATE_HOME pointed there) is refused, never a fallback
-# into the synced directory. Resolve it only on this rare corrupt path.
+# boot) is the fallback. A dir that resolves inside corrections/ (an
+# XDG_STATE_HOME pointed there) is skipped like an unusable one; neither usable
+# means no backup, never a fallback into the synced directory. Resolve it only
+# on this rare corrupt path.
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null \
    && ! jq -e . "$STATS_FILE" >/dev/null 2>&1; then
-  if source "$LIBDIR/runtime-dir.sh" 2>/dev/null \
-     && { _CD_CORRUPT_DIR=$(clade_persistent_state_dir corrupt-backups 2>/dev/null) \
-          || _CD_CORRUPT_DIR=$(clade_state_dir corrupt-backups 2>/dev/null); }; then
+  if source "$LIBDIR/runtime-dir.sh" 2>/dev/null; then
     _CD_SYNC_P=$(cd "${STATS_FILE%/*}" 2>/dev/null && pwd -P)
-    _CD_BACKUP_P=$(cd "$_CD_CORRUPT_DIR" 2>/dev/null && pwd -P)
-    case "$_CD_BACKUP_P/" in
-      "/"|"$_CD_SYNC_P"/*) ;;
-      *) cp -f "$STATS_FILE" \
-           "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true ;;
-    esac
+    for _CD_HELPER in clade_persistent_state_dir clade_state_dir; do
+      _CD_CORRUPT_DIR=$("$_CD_HELPER" corrupt-backups 2>/dev/null) || continue
+      _CD_BACKUP_P=$(cd "$_CD_CORRUPT_DIR" 2>/dev/null && pwd -P)
+      case "$_CD_BACKUP_P/" in
+        "/"|"$_CD_SYNC_P"/*) continue ;;
+      esac
+      cp -f "$STATS_FILE" \
+        "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+      break
+    done
   fi
-  unset _CD_CORRUPT_DIR _CD_SYNC_P _CD_BACKUP_P
+  unset _CD_HELPER _CD_CORRUPT_DIR _CD_SYNC_P _CD_BACKUP_P
   printf '%s\n' "$_STATS_SEED" > "$STATS_FILE"
 fi
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then

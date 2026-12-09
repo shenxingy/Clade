@@ -329,10 +329,13 @@ assert_eq "$(cd_count "$CD_RT2/corrupt-backups")" "1" \
   "with no usable state dir the backup falls back to the runtime dir"
 
 # An XDG_STATE_HOME inside the synced corrections directory must not route the
-# backup into the sync store.
-cd_corrupt_run "$HOME/.claude/corrections" "$CD_RUNTIME"
+# backup into the sync store; the runtime root takes it instead.
+CD_RT3="$TMP_ROOT/corrupt-runtime-3"
+cd_corrupt_run "$HOME/.claude/corrections" "$CD_RT3"
 assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" \
   "a state dir that resolves inside corrections/ is refused"
+assert_eq "$(cd_count "$CD_RT3/corrupt-backups")" "1" \
+  "a state dir refused for being inside corrections/ falls back to the runtime dir"
 
 # Neither dir usable must disable only the backup, never move it back into the
 # sync store. Rebuilding and counting the stats still happens.
