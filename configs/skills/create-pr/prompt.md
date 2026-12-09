@@ -49,6 +49,29 @@ this head and record `delivery candidate` before publication. Align the base
 only to resolve a conflict or a stack parent that landed: main moving alone
 never makes a candidate stale (configs/CLAUDE.md, "Merge, then test").
 
+### The hosted run sees only a gated head
+
+Opening a PR, and every push to an open one, starts its hosted CI. On
+2026-12-08 seven such runs failed because PRs were opened and pushed to before
+the local gate ran on that head, and each red run is an email to the owner. So
+before the push and before the forge call, in a repository with
+`.github/workflows`, ask for this exact head's gate record:
+
+```bash
+python3 ~/.claude/scripts/gate_record.py check
+```
+
+`ci-local.py` saves its record on every run as `<git common dir>/clade-gate/<head>.json`,
+the path `land-pr.py` reads too, so a gated head needs no extra step. Exit 0:
+continue. Exit 1 (no record, red, PARTIAL, FLAKY, dirty, or a `--job` run):
+gate the head with `ci-local.py --json` on a clean checkout of it, then
+continue; `--dry-run` reports the result and stops as usual. Only `--ungated`
+publishes past it, and only when the owner asked for the hosted run to be the
+gate (a platform no local machine has, or a lane `ci-local.py` reports
+unproven); name the local gate on the `Could not verify` line then. `committer`
+holds a push to a branch with an open PR on the same record, with
+`--push-ungated` as its hatch.
+
 ## 3. Reuse existing PR
 
 Query the forge for an open PR with this exact head branch before creating one.
