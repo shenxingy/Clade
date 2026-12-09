@@ -1255,30 +1255,39 @@ section "memory-sync pushes after a Bash call into a synced dir"
 MS_HOME="$(mktemp -d "${TMPDIR:-/tmp}/clade-msync.XXXXXX")"
 mkdir -p "$MS_HOME/.claude/scripts" "$MS_HOME/.claude/skills/demo"
 : > "$MS_HOME/.claude/.sync-config"
-printf '#!/usr/bin/env bash\ntouch "%s/pushed"\n' "$MS_HOME" > "$MS_HOME/.claude/scripts/sync-push.sh"
+# The marker is named for the call that ran the stub (MS_CALL, inherited through
+# the hook), so a stub still running late from an earlier call under load cannot
+# mark a later call as having pushed.
+printf '#!/usr/bin/env bash\ntouch "%s/pushed.${MS_CALL:-none}"\n' "$MS_HOME" > "$MS_HOME/.claude/scripts/sync-push.sh"
 chmod +x "$MS_HOME/.claude/scripts/sync-push.sh"
-ms_run() {   # HOOK JSON -> sets ms_rc, ms_err; waits briefly for the backgrounded stub
-  rm -f "$MS_HOME/pushed"
+ms_run() {   # HOOK JSON -> sets ms_rc, ms_err; a new MS_CALL names this call's marker
+  MS_CALL=$((${MS_CALL:-0} + 1))
   # A here-string, not printf | hook: memory-sync.sh exits before reading stdin
   # when no .sync-config exists, so the writer could take SIGPIPE and, under
   # pipefail, ms_rc read 141 instead of the hook's own 0 (6 of 3,000 runs).
-  ms_err=$(HOME="$MS_HOME" bash "$1" <<<"$2" 2>&1 >/dev/null); ms_rc=$?
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
+  ms_err=$(MS_CALL=$MS_CALL HOME="$MS_HOME" bash "$1" <<<"$2" 2>&1 >/dev/null); ms_rc=$?
 }
-ms_pushed() { [[ -f "$MS_HOME/pushed" ]] && echo yes || echo no; }
+# yes once this call's backgrounded stub has run. A push is waited for up to 15 s,
+# since a loaded host can start the stub late; "no" is decided after 2 s, as
+# before: a push the hook starts that late is not one these cases look for.
+ms_pushed() {
+  local i n=10; [[ "${1:-}" == wait ]] && n=75
+  for ((i = 0; i < n; i++)); do [[ -f "$MS_HOME/pushed.$MS_CALL" ]] && break; sleep 0.2; done
+  [[ -f "$MS_HOME/pushed.$MS_CALL" ]] && echo yes || echo no
+}
 MS_HOOK="$REPO_ROOT/configs/hooks/memory-sync.sh"
 
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"rm ~/.claude/memory/old-note.md"}}'
 assert_eq "$ms_rc" "0" "a Bash call into ~/.claude/memory exits 0"
 assert_not_contains "$ms_err" "unbound variable" "and does not die on an unset FILE_PATH"
-assert_eq "$(ms_pushed)" "yes" "and triggers sync-push"
+assert_eq "$(ms_pushed wait)" "yes" "and triggers sync-push"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"mv ~/.claude/projects/-x/memory/a.md /tmp/"}}'
-assert_eq "$(ms_pushed)" "yes" "a Bash call into a project memory dir triggers sync-push"
+assert_eq "$(ms_pushed wait)" "yes" "a Bash call into a project memory dir triggers sync-push"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"ls ~/projects"}}'
 assert_eq "$ms_rc" "0" "a Bash call outside the synced dirs exits 0"
 assert_eq "$(ms_pushed)" "no" "and does not push"
 ms_run "$MS_HOOK" "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$MS_HOME/.claude/skills/demo/SKILL.md\"}}"
-assert_eq "$(ms_pushed)" "yes" "a Write into ~/.claude/skills still pushes"
+assert_eq "$(ms_pushed wait)" "yes" "a Write into ~/.claude/skills still pushes"
 ms_run "$MS_HOOK" '{"tool_name":"Write","tool_input":{"file_path":"/tmp/elsewhere.md"}}'
 assert_eq "$(ms_pushed)" "no" "a Write elsewhere does not push"
 rm -f "$MS_HOME/.claude/.sync-config"
@@ -1311,13 +1320,13 @@ ms_write() { printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1"
 MS_PROF="$MS_HOME/.claude-profiles/p1/projects"
 ms_note "$MS_PROF/-x/memory/profile-note.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/memory/profile-note.md")"
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Write into ~/.claude-profiles/<p>/projects/<slug>/memory pushes"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into ~/.claude-profiles/<p>/projects/<slug>/memory pushes"
 ms_note "$MS_HOME/cfg/projects/-y/memory/config-note.md"
 rm -f "$MS_HOME/pushed"
 ms_err=$(ms_write "$MS_HOME/cfg/projects/-y/memory/config-note.md" \
   | HOME="$MS_HOME" CLAUDE_CONFIG_DIR="$MS_HOME/cfg" bash "$MS_HOOK" 2>&1 >/dev/null); ms_rc=$?
 for _i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Write into \$CLAUDE_CONFIG_DIR/projects/<slug>/memory pushes"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into \$CLAUDE_CONFIG_DIR/projects/<slug>/memory pushes"
 ms_note "$MS_PROF/-x/notes/not-memory.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/notes/not-memory.md")"
 assert_eq "$(ms_pushed)" "no" "a Write beside memory/ in a profile's project does not push"
@@ -1325,7 +1334,7 @@ ms_note "$MS_PROF/-x/sub/memory/too-deep.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/sub/memory/too-deep.md")"
 assert_eq "$(ms_pushed)" "no" "nor does a memory/ one level too deep"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"rm ~/.claude-profiles/p1/projects/-x/memory/old.md"}}'
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Bash call into a profile's project memory pushes"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Bash call into a profile's project memory pushes"
 # Observed, not claimed: without the profile dirs in is_project_memory's list,
 # a profile's memory is not pushed.
 MS_MUT2="$MS_HOME/memory-sync.no-profiles.sh"
