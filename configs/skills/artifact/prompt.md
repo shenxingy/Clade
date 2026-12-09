@@ -69,6 +69,13 @@ The table supplies the verdict and sources, and a number strip only when the
 reader's question is quantitative. Qualitative observations belong here too;
 nothing on the page cites a number that is not in it.
 
+A detection, recall, TPR or accuracy number — a model, a rule set, a vendor, a
+judge — follows `references/eval-report.md`: its false-positive side in the
+same sentence or table row, measured at the deployed decision logic, on
+negatives that include the benign process making the same trace, with n
+counted distinct and held-out exposure stated. The lint refuses a detection
+rate printed without its false-positive side (`eval-claim`).
+
 ### Step 2 — The spine
 
 Read the selected spine in `references/spines.md`; use its questions to order
