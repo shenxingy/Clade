@@ -20,7 +20,7 @@
 
 | Hook | Trigger | What it does |
 |------|---------|-------------|
-| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance and correction rules. A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
+| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance, correction rules and the owner's decisions of record whose scope matches the directory (`~/.claude/decisions-of-record.md`, at most 600 bytes). A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
 | `pre-tool-guardian.sh` | PreToolUse (Bash) | Blocks dangerous commands (force-push, rm -rf, migrations outside dev mode). Inside a subagent, warns — never blocks — when a foreground wait (`until … sleep`, `sleep 600`, `tail -f`, …) can outlive the subagent prompt cache (5 minutes by default). Fails closed: wired with `"onFailure": "block"`, so on Claude Code 2.1.295+ a guardian that crashes or times out (15 s) refuses the call instead of letting it run unchecked |
 | `linter-config-guard.sh` | PreToolUse (Edit/Write) | Guards linter config files from accidental overwrite |
 | `workflow-preflight.sh` | PreToolUse (Workflow) | Runs `check-workflow-script.py --hook` on the launch. **Denies** args that carry a placeholder sentinel instead of data (`"__FILL__"`, `{"__see": …}`, `"(see packet file)"`, a lone `...`): 10 of 324 launches on one host did and one ran to "completed" on it; replayed over all 370 launches in that host's transcripts (2026-09-22 → 10-23), it denies 9 of those 10 plus one later placeholder launch, and no real data. **Warns** (the launch proceeds) when a stringified prior result is `.slice()`d into a prompt with no `log()` naming the cut, when `args` is a JSON-encoded string, and when the profile's usage cache is under 10 minutes old and reads 7-day ≥ 90% or 5-hour ≥ 85% — refreshing that cache first with `claude-usage-watch.py --refresh-only`, because the status line rarely writes it. Reads inline `script`, `scriptPath` and saved `name` launches. Fails open on every error |
@@ -38,7 +38,7 @@
 | `failure-detector.sh` | PostToolUse (Bash) | Tracks consecutive Bash failures; injects debugging pressure |
 | `memory-sync.sh` | PostToolUse (Write/Edit) | Syncs memory files to NFS/GitHub when written |
 | `doc-align-check.sh` | PostToolUse (Edit/Write) | Advisory: warns if edited markdown disagrees with docs/facts.json; async systemMessage only |
-| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md |
+| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md. A phrase that closes a question (不要再提, 别再问, "don't mention", "I already told you") also appends an unreviewed line to `~/.claude/decisions-of-record.md`, scoped to the project |
 | `prompt-tracker.sh` | UserPromptSubmit, **sync** | Fingerprints long prompts and, once per pattern, injects a note through `hookSpecificOutput.additionalContext` when the same standing brief is being typed again. Stores fingerprints only, never prompt text |
 | `pre-compact.sh` | PreCompact | Saves a repository snapshot (commits, uncommitted changes, the current-work file) before compaction, and nothing for a subagent's compaction; `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
 | `stop-check.sh` | Stop | Blocks stop on uncommitted changes this session produced, or on `## Blocker` headings this session added to blockers.md (against the snapshot `session-baseline.sh` takes) |
@@ -46,7 +46,7 @@
 | `notify-telegram.sh` | Notification | Forwards Claude notifications to Telegram |
 | `session-end-cleanup.sh` | SessionEnd | Removes <runtime>/claude-edit-shadows/session-<session_id>.jsonl when session terminates, and under Kimi that session's `--once-per-session` sentinels (<runtime>/kimi-session-context/<session_id>.<hook>.once) |
 
-Most hooks are shell scripts — zero API cost, sub-second execution. Two are `type: "prompt"` LLM hooks and cost a model call each time they fire: `stop-completeness-check` (asks whether the assistant stopped partway through work it could finish on its own; waiting on the user is a correct stop) and the pre-compact state saver. Budget for those two; the shell hooks make no model call.
+Most hooks are shell scripts — zero API cost, sub-second execution. Two are `type: "prompt"` LLM hooks and cost a model call each time they fire: `stop-completeness-check` (asks whether the assistant stopped partway through work it could finish on its own; waiting on the user is a correct stop, except asking to go on with a reversible step of work the user already authorized in bulk, such as "go with your recommendation") and the pre-compact state saver. Budget for those two; the shell hooks make no model call.
 
 **`post-tool-use-lint.sh`** runs your project's `verify_cmd` after every file edit. On failure it writes `.claude/lint-feedback.md` and exits with code 2 — Claude sees the error output and fixes it in the next turn. Configure via `.claude/orchestrator.json`:
 
@@ -301,7 +301,7 @@ Theme is saved to `~/.claude/.statusline-theme` and persists across sessions.
 | 1h – 24h | hours | `18h`, `9h` |
 | < 1h | minutes | `45m`, `12m` |
 
-**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. No extra setup needed.
+**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. The cache also records a truncated hash of the logged-in account (`oauthAccount` from that dir's `.claude.json`, `~/.claude.json` for the primary), and a re-login to another account inside one profile deletes it. No extra setup needed.
 
 ### Task Time
 
@@ -417,7 +417,7 @@ clade/
 │   ├── hooks/               # 37 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 79 Python utilities
+│   └── scripts/             # 45 shell + 81 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER
