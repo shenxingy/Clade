@@ -459,8 +459,14 @@ jobs:
   # 2026-12-01 each fast-run mutation runs only the scenario that catches it
   # (ONLY in can_fire/fast_run.py): run whole, fast-run's tests took 1,129 s
   # of this job's 1,563 in hosted run 46660668631.
-  pytest-self-tests:
-    name: Tests — self-test mutations
+  # Sharded three ways since 2026-12-08: whole, the job ran 930-1,110 s on a
+  # loaded local-CI host against its 900 s step timeout and killed five green
+  # gates. CAN_FIRE_SHARD=k/3 keeps every third collected item (conftest.py);
+  # three copies of one job, not a `strategy:` matrix, because ci-local.py
+  # cannot reproduce a matrix. tests/test_can_fire_shards.py fails if these
+  # stop covering 1/3..3/3 or the shards stop adding up to the whole file.
+  pytest-self-tests-1:
+    name: Tests — self-test mutations (1/3)
     runs-on: ubuntu-latest
 
     steps:
@@ -487,6 +493,61 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run tests
+        env:
+          CAN_FIRE_SHARD: "1/3"
+        run: |
+          cd orchestrator
+          python -m pytest tests/test_self_tests_can_fire.py -v
+
+  # Shards 2 and 3: the same steps as shard 1; the comments are on shard 1.
+  pytest-self-tests-2:
+    name: Tests — self-test mutations (2/3)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          cd orchestrator
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        env:
+          CAN_FIRE_SHARD: "2/3"
+        run: |
+          cd orchestrator
+          python -m pytest tests/test_self_tests_can_fire.py -v
+
+  pytest-self-tests-3:
+    name: Tests — self-test mutations (3/3)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          cd orchestrator
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        env:
+          CAN_FIRE_SHARD: "3/3"
         run: |
           cd orchestrator
           python -m pytest tests/test_self_tests_can_fire.py -v
@@ -577,6 +638,19 @@ jobs:
       # outright). Both directions are asserted.
       - name: Run pre-tool-guardian tests
         run: bash tests/test-pre-tool-guardian.sh
+
+      # The guardian's shared-checkout rule: a branch switch, stash, hard reset
+      # or rebase is refused in a primary checkout another live agent session
+      # works in, git pull and npm ci are warned, against a fake process tree,
+      # and each guard is mutated out to prove the suite notices.
+      - name: Run shared-checkout guard tests
+        run: bash tests/test-guard-shared-checkout.sh
+      # The guardian's gate-exit rule (lib/guard-gate-exit.sh): a commit, push
+      # or merge refused when the gate before it lost its exit status through a
+      # pipe or a `;`, and the ways that keep it allowed. Its own mutation
+      # suite removes each guard and requires a red run.
+      - name: Run guardian gate-exit tests
+        run: bash tests/test-guard-gate-exit.sh
 
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
@@ -805,6 +879,14 @@ jobs:
       - name: Run workflow-preflight hook tests
         run: bash tests/test-workflow-preflight.sh
 
+      # PreToolUse(Monitor|Bash) watcher preflight, end to end through the
+      # hook: each warn names its finding and carries the delivery line, the
+      # non-watchers (foreground Bash, a background job with no poll loop)
+      # stay silent, a foreground Bash call spawns no jq, and each guard of
+      # the hook is removed in turn and must turn the cases red.
+      - name: Run monitor-preflight hook tests
+        run: bash tests/test-monitor-preflight.sh
+
       # wf-reader's Bash is read-only by CONTROL, not instruction: a hook in
       # the agent's frontmatter denies every call off a read allowlist. Both
       # directions are asserted (reads that must run, and each real write,
@@ -822,13 +904,24 @@ jobs:
       - name: Run local-CI parallel-jobs tests
         run: bash tests/test-ci-local-parallel.sh
 
-      # The dispatcher the eight self-mutating suites share: a free slot takes
+      # The dispatcher the twelve self-mutating suites share: a free slot takes
       # the next mutant as soon as any one ends (each suite used to wait for
       # the oldest), each mutant's own exit status is kept, at most JOBS run
       # at once, and a killed mutant cannot hang the run. Its last section
       # removes each guard from a copy of tests/lib/mutant-dispatch.sh.
       - name: Run mutant-dispatch tests
         run: bash tests/test-mutant-dispatch.sh
+
+      # publish-check.py, the publish boundary: a missing gitleaks or a
+      # gitleaks error is NOT RUN (exit 2), never a pass; a denylist that is
+      # missing, empty, stale or carries an unknown section refuses; terms
+      # match whole words over HEAD, history blobs and commit metadata; PR
+      # text is checked for references to other repositories and closing
+      # keywords aimed at them; the flip-public inventory binds each tick to
+      # a content hash. Throwaway repositories, a fake gitleaks, and a
+      # mutation suite that removes each guard and must go red.
+      - name: Run publish-check tests
+        run: bash tests/test-publish-check.sh
 
   install-test:
     name: Install Test

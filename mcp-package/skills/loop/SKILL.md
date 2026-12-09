@@ -2,7 +2,7 @@
 name: loop
 description: Clade goal-driven autonomous improvement loop (Blueprint architecture — deterministic pre/post phases + LLM supervisor/worker nodes, converges on goal met or max-iter). NOT the Claude Code built-in /loop (interval polling like `/loop 5m /foo`) — route those to the built-in.
 when_to_use: "run loop with goal file, autonomous supervisor+worker loop, keep fixing until tests pass in background workers, iterate until converged, goal.md, Blueprint loop, 自动循环, run until converged — NOT for TODO.md tasks (/batch-tasks), task decomposition (/orchestrate), in-session iteration (/iloop), or interval polling (CC built-in /loop)"
-argument-hint: 'GOAL_FILE [--model haiku|sonnet|opus] [--worker-model MODEL] [--max-iter N] [--max-workers N] [--supervisor-timeout N] [--holdout DIR] [--dry-run] [--status] [--stop] [--resume]'
+argument-hint: 'GOAL_FILE [--model haiku|sonnet|opus] [--worker-model MODEL] [--max-iter N] [--max-workers N] [--supervisor-timeout N] [--holdout DIR] [--freeform] [--dry-run] [--status] [--stop] [--resume]'
 user_invocable: true
 ---
 
@@ -66,7 +66,24 @@ or a `--holdout` scenario, which the loop actually runs; written as a checkbox i
 would be ticked by an edit, not by the property. Full template:
 `~/.claude/templates/loop-goal.md`.
 
+A goal file with no `- [ ]` line is refused at start, before any claude call:
+the loop could never see it converge and would run to `--max-iter`. Rewrite the
+prose as `- [ ]` items. `--freeform` waives the refusal for a goal that is
+checkbox-free on purpose (`/start` passes it for its `===TASK===` goals); never
+add it just to get a prose goal past the check.
+
 The **supervisor** does the task breakdown — not you.
+
+## Where the loop runs
+
+The loop works in place: workers commit into the current checkout and the gates
+(syntax check, the verify command, `--holdout` scenarios) run there, so a
+`pnpm build`-style verify command rewrites build output in that tree. Run it in
+a worktree (`git worktree add ../<name>-loop -b loop/<name>` and launch from
+there), or have the lead confirm before launch that the checkout serves nothing
+in production: no running service, process manager entry or web server root
+points into it. A rebuild under a live service once turned its static assets
+into 503s mid-run.
 
 ## Usage
 
@@ -82,6 +99,7 @@ The **supervisor** does the task breakdown — not you.
 /loop goal.md --supervisor-timeout 600      # Bigger planning budget (default 300s)
 /loop --resume goal.md                       # Resume an exact matching interrupted loop
 /loop goal.md --holdout ~/holdout/myproj     # Acceptance scenarios the workers' commits cannot reach
+/loop goal.md --freeform                     # Run a goal with no '- [ ]' items (refused without it)
 ```
 
 ## Holdout scenarios (`--holdout DIR`)

@@ -34,7 +34,8 @@ mcp-package/build/
 .mypy_cache/
 **/.mypy_cache/
 
-# radar-cron.sh stages its digest here inside the run worktree; never committed
+# radar-cron.sh stages its digest here inside the run worktree; only a
+# todo-append file is force-added, on a radar/* branch, and --land removes it
 .radar-staged/
 
 # orchestrator/tests/test_self_tests_can_fire.py: originals of in-place mutations, restored by the next run after a kill

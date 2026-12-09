@@ -158,6 +158,12 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/green/scripts/ci-local.py",
         ),
     ),
+    "create-pr": (
+        (
+            "~/.claude/scripts/publish-check.py",
+            "<plugin-root>/skills/create-pr/scripts/publish-check.py",
+        ),
+    ),
     "fast-run": (
         (
             "~/.claude/scripts/fast-run.py",
@@ -217,6 +223,8 @@ SKILL_TEXT_REPLACEMENTS = {
 DECLARED_RESOURCES = {
     "artifact": (
         (REPO_ROOT / "configs/scripts/artifact-lint.py", Path("scripts/artifact-lint.py")),
+        # artifact-lint.py imports its eval-claim check from beside it.
+        (REPO_ROOT / "configs/scripts/artifact_lint_eval.py", Path("scripts/artifact_lint_eval.py")),
         (REPO_ROOT / "configs/scripts/design-lint.py", Path("scripts/design-lint.py")),
         # design-lint.py imports both from beside it.
         (REPO_ROOT / "configs/scripts/design_lint_common.py", Path("scripts/design_lint_common.py")),
@@ -238,6 +246,12 @@ DECLARED_RESOURCES = {
         (
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
+        ),
+    ),
+    "create-pr": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "publish-check.py",
+            Path("scripts/publish-check.py"),
         ),
     ),
     # The dispatcher and everything it runs from beside itself: its modules,

@@ -23,8 +23,38 @@ print(transcript + "\x1f" + cwd)
 IFS=$'\037' read -r TRANSCRIPT_PATH CWD <<< "$PARSED"
 [ -n "$TRANSCRIPT_PATH" ] && [ -n "$CWD" ] || exit 0
 
+# canonical_root DIR — the directory Claude Code keys a project's auto-memory by:
+# the git root of DIR, with a linked worktree mapped to its main checkout.
+canonical_root() {
+  local top common
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  [ -n "$top" ] || return 0
+  common=$(CDPATH= cd "$1" 2>/dev/null && CDPATH= cd "$(git rev-parse --git-common-dir 2>/dev/null)" \
+    2>/dev/null && pwd -P) || common=""
+  case "$common" in
+    */.git) printf '%s' "${common%/.git}" ;;
+    *) printf '%s' "$top" ;;
+  esac
+}
+
+# The transcript sits under the SESSION directory's slug, but Claude Code reads
+# memory from <projects>/<slug of the canonical root>/memory: a session started
+# in a subdirectory (120 of 463 on the author's host) had read a directory that
+# is not the one it loads. The slug is the path with every character outside
+# [A-Za-z0-9] replaced by "-"; past 200 characters Claude Code appends a hash
+# this hook does not reproduce. The transcript's own directory is the fallback,
+# used only when the canonical one does not exist.
 TRANSCRIPT_DIR=$(dirname "$TRANSCRIPT_PATH" 2>/dev/null) || exit 0
 MEMORY_DIR="$TRANSCRIPT_DIR/memory"
+ROOT=$(canonical_root "$CWD")
+if [ -n "$ROOT" ]; then
+  ALNUM='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+  SLUG=${ROOT//[!$ALNUM]/-}
+  CANONICAL_DIR="$(dirname "$TRANSCRIPT_DIR")/$SLUG/memory"
+  if [ "${#SLUG}" -le 200 ] && [ -d "$CANONICAL_DIR" ]; then
+    MEMORY_DIR="$CANONICAL_DIR"
+  fi
+fi
 [ -d "$MEMORY_DIR" ] || exit 0
 PROJECT_DIR="$CWD"
 
