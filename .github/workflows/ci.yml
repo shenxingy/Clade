@@ -584,6 +584,12 @@ jobs:
       # and each guard is mutated out to prove the suite notices.
       - name: Run shared-checkout guard tests
         run: bash tests/test-guard-shared-checkout.sh
+      # The guardian's gate-exit rule (lib/guard-gate-exit.sh): a commit, push
+      # or merge refused when the gate before it lost its exit status through a
+      # pipe or a `;`, and the ways that keep it allowed. Its own mutation
+      # suite removes each guard and requires a red run.
+      - name: Run guardian gate-exit tests
+        run: bash tests/test-guard-gate-exit.sh
 
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
