@@ -1367,7 +1367,17 @@ record is wrong**. The four below were reproduced by hand before filing.
 ## 2026-09-19 design-sense-as-rules follow-ups (PR feat/design-rules)
 
 - [ ] 🟡 `design-lint source` thresholds are the essay's numbers (4-px grid, ≤2 families, 4–6 sizes, 3–4 weights, ≤4 radii, ≤3 shadows, 400 ms, 16 px), not measured fire rates. Measured once on business/company-os (579 files): 643/1950 spacing off-grid (33%), 411 `transition-all` sites, 114/585 durations > 400 ms — a mixed tree, not a clean one. Run it on a tree the owner considers clean, record the WARN counts per check in the script docstring, and only then decide whether any WARN deserves a threshold rather than "each site needs a written reason".
-- [ ] 🟡 The review loop in `design-review.md` asks for captures at 390/768/1280/1440, but nothing in the skill produces them — the agent reaches for Playwright by hand each time. A `design-shots` helper (Playwright, four widths + dark mode, one PNG per width, optional ruler overlay) would make the loop's first step mechanical; `seo-visual` already carries the Playwright pattern to borrow.
+- [x] 🟡 The review loop in `design-review.md` asks for captures at 390/768/1280/1440, but nothing in the skill produces them — the agent reaches for Playwright by hand each time. A `design-shots` helper (Playwright, four widths + dark mode, one PNG per width, optional ruler overlay) would make the loop's first step mechanical; `seo-visual` already carries the Playwright pattern to borrow.
+  Done 2026-12-08 as `configs/scripts/render-matrix.py`: 390/768/1280/1440 ×
+  light/dark × Chromium/WebKit (`--quick`: WebKit phone + Chromium desktop),
+  reduced motion, every `<details>` open, optional `--storage-state` and
+  `--latency`; PNGs, `contact-sheet.png`, `manifest.json` (git HEAD, dev-server
+  flag, what each page reported). Exit 2 = NOT RUN/PARTIAL with the install
+  command. frontend-design's review loop and /verify's UI strategy run it and
+  require the contact sheet opened before "verified". Tests:
+  `orchestrator/tests/test_render_matrix.py` (a fake Playwright lane runs in CI;
+  the real-browser lane skips there, since CI installs no Playwright). Not
+  built: the ruler overlay — the review still asks the reviewer to overlay one.
 - [x] 🟠 `configs/scripts/design-lint.py` is at 1,489 of the 1,500-line ceiling after the `source` lane and its runtime checks landed. The next change to it must split first, not trim: the source lane (`# ─── Lane: source` through `lint_source`) is self-contained except for `Report`, `resolve_value`, `custom_properties`, `_STYLE_BLOCK` and `_FOCUS_RESTORE`, which the `html` lane shares — move those five into `design_lint_common.py`, the lane into `design_lint_source.py`, and keep `design-lint.py` as the CLI. `test_design_lint.py` loads the script by path (hyphenated name), so the split module needs the same `spec_from_file_location` treatment; `install.sh` already copies every `configs/scripts/*.py`, so deployment needs no change.
   Done 2026-11-26 (#284): split as written, with no change in behaviour:
   `design-lint.py` 818 lines, `design_lint_source.py` 633, `design_lint_common.py` 98.
