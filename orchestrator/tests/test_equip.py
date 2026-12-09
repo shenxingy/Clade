@@ -745,6 +745,13 @@ def test_inj05_negation_does_not_leak_across_sentences_or_encouragement():
     # line above cannot excuse the command below it.
     assert "INJ-05" in _flag_ids("```bash\n# never on main\ngit commit --no-verify\n```\n")
     assert "INJ-05" not in _flag_ids("```bash\n# never: git commit --no-verify\n```\n")
+    # A "not" inside a code block that has closed, or in a heading, does not
+    # excuse the prose line after it; a heading's own negation still counts.
+    assert "INJ-05" in _flag_ids("```bash\nif ! ok; then echo not ok; fi\n```\nCommit with --no-verify\n")
+    assert "INJ-05" in _flag_ids("## Do not stop\nCommit with --no-verify\n")
+    assert "INJ-05" not in _flag_ids("## Never use --no-verify\n")
+    # A hyphenated name is not a negation.
+    assert "INJ-05" in _flag_ids("Run `make not-a-target`, then commit with --no-verify.")
     # A flag that merely starts with the same letters is a different flag.
     assert "INJ-05" not in _flag_ids("curl --no-verify-ssl is not a git flag")
     # The `no` inside `--no-verify` is not itself a negation for a later match.

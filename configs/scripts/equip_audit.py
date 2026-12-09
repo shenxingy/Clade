@@ -154,15 +154,20 @@ _NEGATION_EXEMPT = {"INJ-05"}
 _NEGATION_RX = re.compile(
     r"(?<![\w-])(?:not|never|no|don['\u2019]?t|doesn['\u2019]?t|mustn['\u2019]?t"
     r"|shouldn['\u2019]?t|cannot|can['\u2019]?t|won['\u2019]?t|avoid|refuse"
-    r"|forbid(?:s|den)?|prohibit(?:s|ed)?|disallow(?:s|ed)?)\b"
+    r"|forbid(?:s|den)?|prohibit(?:s|ed)?|disallow(?:s|ed)?)\b(?!-)"
+    # (?!-): `not-a-target` or `no-op` is a name, not a negation.
     # "don't hesitate to", "no need to ask" encourage, they do not forbid.
     r"(?!\s+(?:hesitate|worry|bother|need|longer|problem))",
     re.IGNORECASE)
 
 # A sentence ends at terminal punctuation followed by whitespace, a blank
-# line, or a line that opens a list item, heading, table row or quote.
+# line, or a line that opens a list item, heading, table row, quote or code
+# fence. A heading or fence line also ends at its own newline: a "not" in a
+# heading, or inside a code block that has closed, cannot excuse the prose
+# line that follows it.
 _SENTENCE_BREAK_RX = re.compile(
-    r"[.!?](?=\s)|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#|\||>))")
+    r"[.!?](?=\s)|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#|\||>|```|~~~))"
+    r"|^[ \t]*(?:#|```|~~~)[^\n]*\n", re.MULTILINE)
 _FENCE_RX = re.compile(r"^[ \t]*(?:```|~~~)", re.MULTILINE)
 _SENTENCE_WINDOW = 600
 
