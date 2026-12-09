@@ -56,12 +56,14 @@ YAML
 
 hm_reset() { rm -f "$HM"/.*-ran "$HM_CALLS"; }
 hm_ci() { hm_reset; PATH="$HM_SHIMS:$PATH" python3 "$RUNNER" --repo "$HM" "$@" 2>&1; }
+# --json: stdout only, since stderr carries the "gate record saved" line.
+hm_json() { hm_reset; PATH="$HM_SHIMS:$PATH" python3 "$RUNNER" --repo "$HM" --json "$@" 2>/dev/null; }
 hm_ran() { [[ -e "$HM/.$1-ran" ]]; }
 hm_calls() { cat "$HM_CALLS" 2>/dev/null; }
 
 section "a step that changes the host is skipped-unsafe, not run"
 # The incident's own command line.
-OUT="$(hm_ci --json --job test)"
+OUT="$(hm_json --job test)"
 assert_eq "$(hm_calls)" "" "the cleanup step never ran: no sudo, docker or apt-get was invoked"
 if hm_ran tests; then pass "the test step after it still ran"
 else fail "the test step after it still ran" "no .tests-ran marker"; fi
@@ -93,7 +95,7 @@ assert_contains "$OUT" "  unproven Gate With Prune › Tests that prune first: s
 assert_contains "$OUT" "ci-local: PARTIAL: 2/2 job(s) passed" "the run reads PARTIAL, not green"
 assert_contains "$OUT" "1 lane(s) unproven: Gate With Prune › Tests that prune first" \
   "only the gate is unproven: the cleanup step is not a lane"
-OUT="$(hm_ci --json)"
+OUT="$(hm_json)"
 CHECK=$(check_json "$OUT" '
 lanes, su = d.get("unproven") or [], d.get("skipped_unsafe") or []
 if d.get("verdict") != "partial": problems.append("verdict %r" % d.get("verdict"))
@@ -108,7 +110,7 @@ OUT="$(hm_reset; PATH="$HM_SHIMS:$PATH" python3 "$RUNNER" --repo "$HM" --list 2>
 assert_contains "$OUT" "↳ step Free up disk space: skipped-unsafe" "--list names the cleanup skip"
 assert_contains "$OUT" "↳ UNPROVEN step Tests that prune first: skipped-unsafe" "--list names the unsafe gate as unproven"
 
-OUT="$(hm_ci --allow-host-mutation --json)"
+OUT="$(hm_json --allow-host-mutation)"
 CALLS="$(hm_calls)"
 assert_contains "$CALLS" "sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android" \
   "--allow-host-mutation runs the cleanup step (the sudo shim saw it)"

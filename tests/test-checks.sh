@@ -970,16 +970,156 @@ for cs_case in stdout both head; do
   fi
 done
 
+# ─── committer.sh and an open pull request ───────────────────────────
+echo "── committer.sh holds a push to an open PR until HEAD is gated ──"
+
+# Every push to a branch with an open pull request starts that PR's hosted CI.
+# On 2026-12-08 seven such runs failed because agents pushed (committer pushes
+# on every commit) and opened PRs before the local gate ran, and each red run
+# is an email to the owner. committer now asks gate_record.py push-check first:
+# with an open PR and no green ci-local record for HEAD it commits and holds the
+# push, naming how to gate and the escape hatch. gated_push_cases COMMITTER
+# prints "ok <case>" or "FAIL <case>: <why>" so the mutations below can reuse it.
+GP_ROOT="$(mktemp -d /tmp/clade-committer-gate.XXXXXX)"
+CLEANUP_DIRS+=("$GP_ROOT")
+mkdir -p "$GP_ROOT/bin"
+# A fake gh: logs its arguments, answers FAKE_GH_PRS, or fails with FAKE_GH_RC.
+cat > "$GP_ROOT/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+if [[ "${FAKE_GH_RC:-0}" != 0 ]]; then echo "gh: HTTP 502" >&2; exit "$FAKE_GH_RC"; fi
+printf '%s\n' "${FAKE_GH_PRS:-[]}"
+SH
+chmod +x "$GP_ROOT/bin/gh"
+GP_OPEN='[{"number":7,"url":"https://github.com/acme/widget/pull/7"}]'
+# gp_pair github|plain [noci] — prints a dir whose work/ is on feat/pr, published
+# with a same-name upstream to a bare remote; a github one lives at a path holding
+# github.com/acme/widget.git, so its URL reads as GitHub and pushes stay local.
+# Its tree has a .github/workflows file, the CI an open PR runs, unless noci.
+gp_pair() {
+  local d r; d="$(mktemp -d "$GP_ROOT/pair.XXXXXX")"
+  r="$d/plain.git"; [[ "$1" != github ]] || r="$d/github.com/acme/widget.git"
+  (
+    mkdir -p "$r" && git init -q --bare "$r"
+    git init -q "$d/work" && cd "$d/work" || exit 1
+    git config user.email "test@example.com" && git config user.name "Test"
+    git config commit.gpgsign false
+    echo init > README.md
+    if [[ "${2:-}" != noci ]]; then
+      mkdir -p .github/workflows && echo "on: pull_request" > .github/workflows/ci.yml
+    fi
+    git add -A && git commit -qm "chore: init"
+    git branch -M main
+    git remote add origin "$r"
+    git push -q -u origin main:refs/heads/main
+    git checkout -q -b feat/pr && git push -q -u origin HEAD:refs/heads/feat/pr
+  ) >/dev/null 2>&1
+  : > "$d/gh.log"
+  echo "$d"
+}
+# gp_record_hook DIR VERDICT — a post-commit hook that writes the ci-local
+# record a gate run on each new HEAD would save, with that verdict.
+gp_record_hook() {
+  cat > "$1/work/.git/hooks/post-commit" <<SH
+#!/usr/bin/env bash
+h=\$(git rev-parse HEAD); d=\$(git rev-parse --path-format=absolute --git-common-dir)/clade-gate
+mkdir -p "\$d" && printf '{"head":"%s","dirty":false,"left_out":[],"verdict":"$2"}\n' "\$h" > "\$d/\$h.json"
+SH
+  chmod +x "$1/work/.git/hooks/post-commit"
+}
+gp_commit() {  # COMMITTER DIR NAME PRS [ARGS...] — GP_RC / GP_UNGATED set gh's failure and the env hatch
+  local c="$1" d="$2" n="$3" prs="$4"; shift 4
+  echo "$n" > "$d/work/$n.txt"
+  ( cd "$d/work" && PATH="$GP_ROOT/bin:$PATH" FAKE_GH_LOG="$d/gh.log" FAKE_GH_PRS="$prs" \
+      FAKE_GH_RC="${GP_RC:-0}" CLADE_PUSH_UNGATED="${GP_UNGATED:-}" \
+      bash "$c" "feat: $n" "$n.txt" "$@" 2>&1; echo "rc=$?" )
+}
+gp_remote() { git -C "$1/work" ls-remote origin refs/heads/feat/pr 2>/dev/null | cut -f1; }
+gp_pushed() { [[ "$(gp_remote "$1")" == "$(git -C "$1/work" rev-parse HEAD)" ]]; }
+gated_push_cases() {  # COMMITTER
+  local c="$1" d out before
+  # An open PR and no record: committed, held, and the message says how out.
+  d="$(gp_pair github)"; before="$(gp_remote "$d")"
+  out="$(gp_commit "$c" "$d" held "$GP_OPEN")"
+  if ! grep -qx "rc=0" <<< "$out"; then echo "FAIL held: committer exited $(tail -1 <<< "$out")"
+  elif [[ "$(git -C "$d/work" log -1 --format=%s)" != "feat: held" ]]; then echo "FAIL held: the commit did not land"
+  elif [[ "$(gp_remote "$d")" != "$before" ]]; then echo "FAIL held: an ungated head was pushed to an open PR"
+  elif ! grep -qF "Not pushed: 'feat/pr' has open pull request #7" <<< "$out"; then echo "FAIL held: no line names the PR"
+  elif ! grep -qF "ci-local.py --json" <<< "$out"; then echo "FAIL held: no line says how to gate"
+  elif ! grep -qF -- "--push-ungated" <<< "$out" || ! grep -qF "CLADE_PUSH_UNGATED=1" <<< "$out"; then
+    echo "FAIL held: the escape hatch is not named"
+  elif ! grep -qF -- "--repo acme/widget --head feat/pr --state open" "$d/gh.log"; then
+    echo "FAIL held: gh was not asked about this branch on this repository: $(cat "$d/gh.log")"
+  else echo "ok held"; fi
+  # A green record for the new HEAD: pushed, and gh is never asked.
+  d="$(gp_pair github)"; gp_record_hook "$d" pass
+  out="$(gp_commit "$c" "$d" gated "$GP_OPEN")"
+  if ! gp_pushed "$d"; then echo "FAIL gated: a gated head was not pushed: $out"
+  elif [[ -s "$d/gh.log" ]]; then echo "FAIL gated: gh was asked although the head is gated"
+  else echo "ok gated"; fi
+  # A red record certifies nothing.
+  d="$(gp_pair github)"; gp_record_hook "$d" fail; before="$(gp_remote "$d")"
+  out="$(gp_commit "$c" "$d" red "$GP_OPEN")"
+  if [[ "$(gp_remote "$d")" != "$before" ]]; then echo "FAIL red: a head with a red record was pushed"
+  elif ! grep -qF "is red" <<< "$out"; then echo "FAIL red: the hold does not say the gate is red"
+  else echo "ok red"; fi
+  # --push-ungated pushes it.
+  d="$(gp_pair github)"
+  out="$(gp_commit "$c" "$d" flag "$GP_OPEN" --push-ungated)"
+  if ! gp_pushed "$d"; then echo "FAIL flag: --push-ungated did not push: $out"
+  else echo "ok flag"; fi
+  # CLADE_PUSH_UNGATED=1 pushes it.
+  d="$(gp_pair github)"
+  out="$(GP_UNGATED=1 gp_commit "$c" "$d" env "$GP_OPEN")"
+  if ! gp_pushed "$d"; then echo "FAIL env: CLADE_PUSH_UNGATED=1 did not push: $out"
+  else echo "ok env"; fi
+  # No open PR: pushed as before.
+  d="$(gp_pair github)"
+  out="$(gp_commit "$c" "$d" nopr '[]')"
+  if ! gp_pushed "$d"; then echo "FAIL nopr: a branch with no open PR was not pushed: $out"
+  else echo "ok nopr"; fi
+  # gh cannot answer: pushed, with a line saying it could not tell.
+  d="$(gp_pair github)"
+  out="$(GP_RC=1 gp_commit "$c" "$d" ghdown "$GP_OPEN")"
+  if ! gp_pushed "$d"; then echo "FAIL ghdown: a failing gh held the push: $out"
+  elif ! grep -qF "Pushing without knowing" <<< "$out"; then echo "FAIL ghdown: no line says the PR check failed"
+  else echo "ok ghdown"; fi
+  # No .github/workflows: an open PR starts no hosted CI, so nothing is held.
+  d="$(gp_pair github noci)"
+  out="$(gp_commit "$c" "$d" noci "$GP_OPEN")"
+  if ! gp_pushed "$d"; then echo "FAIL noci: a repository without workflows was held: $out"
+  elif [[ -s "$d/gh.log" ]]; then echo "FAIL noci: gh was asked although no workflow would run"
+  else echo "ok noci"; fi
+  # A remote not on GitHub: gh is never run there, and the push goes ahead.
+  d="$(gp_pair plain)"
+  out="$(gp_commit "$c" "$d" plain "$GP_OPEN")"
+  if ! gp_pushed "$d"; then echo "FAIL plain: a non-GitHub remote was not pushed: $out"
+  elif [[ -s "$d/gh.log" ]]; then echo "FAIL plain: gh was run for a non-GitHub remote"
+  elif grep -qF "Traceback" <<< "$out"; then echo "FAIL plain: push-check crashed: $out"
+  else echo "ok plain"; fi
+}
+GP_OUT="$(gated_push_cases "$COMMITTER")"
+for gp_case in held gated red flag env nopr ghdown noci plain; do
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if grep -qx "ok $gp_case" <<< "$GP_OUT"; then
+    pass "committer and an open PR: $gp_case"
+  else
+    fail "committer and an open PR: $gp_case" \
+      "$(grep "^FAIL $gp_case" <<< "$GP_OUT" || echo "no result line")"
+  fi
+done
+
 # Every guard above can go red: each mutation runs a copy of committer.sh with
 # one guard removed through the cases that guard serves.
 PD_MUT=0
-push_mutation() {  # EXPECT CASES NAME ANCHOR REPLACEMENT — literal text, no regex
-  local dir="$DB_ROOT/mutant$PD_MUT" first
+push_mutation() {  # EXPECT CASES NAME ANCHOR REPLACEMENT [FILE] — literal text, no regex
+  local dir="$DB_ROOT/mutant$PD_MUT" first target="${6:-committer.sh}"
   PD_MUT=$((PD_MUT + 1))
   mkdir -p "$dir"
-  cp "$COMMITTER" "$CHECKS" "$GIT_IDENTITY" "$REPO_ROOT/configs/scripts/redact.py" "$dir/"
+  cp "$COMMITTER" "$CHECKS" "$GIT_IDENTITY" "$REPO_ROOT/configs/scripts/redact.py" \
+    "$REPO_ROOT/configs/scripts/gate_record.py" "$REPO_ROOT/configs/scripts/land-pr.py" "$dir/"
   TESTS_RUN=$((TESTS_RUN + 1))
-  if ! CL_A="$4" CL_R="$5" python3 - "$dir/committer.sh" <<'PY'
+  if ! CL_A="$4" CL_R="$5" python3 - "$dir/$target" <<'PY'
 import os, sys
 path, a, r = sys.argv[1], os.environ["CL_A"], os.environ["CL_R"]
 text = open(path, encoding="utf-8").read()
@@ -988,7 +1128,7 @@ if text.count(a) != 1:
 open(path, "w", encoding="utf-8").write(text.replace(a, r))
 PY
   then
-    fail "mutation '$3': its anchor no longer matches committer.sh exactly once"
+    fail "mutation '$3': its anchor no longer matches $target exactly once"
     return 0
   fi
   first="$("$2" "$dir/committer.sh" | grep -m1 '^FAIL')"
@@ -1032,6 +1172,31 @@ push_mutation red closed_stdout_cases "the captured push output" \
 push_mutation red closed_stdout_cases "the captured identity check" \
   'if ! IDENTITY_OK="$("$PYTHON_BIN" "$GIT_IDENTITY_PY" check --repo .)"; then' \
   'IDENTITY_OK=""; if ! "$PYTHON_BIN" "$GIT_IDENTITY_PY" check --repo .; then'
+push_mutation green gated_push_cases "a reworded comment" \
+  '# gh that cannot answer is pushed as before.' '# gh that cannot answer is pushed as  before.'
+push_mutation red gated_push_cases "the push-check call before the push" \
+  '  push_gate_allows "$remote" "$branch" || return 0' '  :'
+push_mutation red gated_push_cases "the exit-4 hold" \
+  '  [[ "$rc" -ne 4 ]]' '  true'
+push_mutation red gated_push_cases "the --push-ungated flag" \
+  $'  elif [[ "$arg" == "--push-ungated" ]]; then\n    PUSH_UNGATED=true' \
+  $'  elif [[ "$arg" == "--push-ungated" ]]; then\n    :'
+push_mutation red gated_push_cases "the CLADE_PUSH_UNGATED setting" \
+  '[[ "${CLADE_PUSH_UNGATED:-}" != 1 ]] || PUSH_UNGATED=true' ':'
+push_mutation red gated_push_cases "the escape hatch inside the push gate" \
+  '  [[ "$PUSH_UNGATED" != true ]] || return 0' '  :'
+push_mutation red gated_push_cases "a green record letting the push through" \
+  $'    if ok:\n        return 0, ""' $'    if False:\n        return 0, ""' gate_record.py
+push_mutation red gated_push_cases "a branch with no open PR being pushed" \
+  $'    if state == "none":\n        return 0, ""' $'    if False:\n        return 0, ""' gate_record.py
+push_mutation red gated_push_cases "a gh that cannot answer failing open" \
+  '    if state == "unknown":' '    if False:' gate_record.py
+push_mutation red gated_push_cases "asking gh only about a GitHub remote" \
+  $'    if not match:\n        return "none"' $'    if False:\n        return "none"' gate_record.py
+push_mutation red gated_push_cases "skipping a repository with no workflows" \
+  '    if head is None or not has_workflows(repo):' '    if head is None:' gate_record.py
+push_mutation red gated_push_cases "the --repo the PR is looked up in" \
+  '"--repo", slug, "--head", branch' '"--head", branch' gate_record.py
 
 if [[ "$SAVED_GIT_CONFIG_GLOBAL" == "__unset__" ]]; then unset GIT_CONFIG_GLOBAL; else export GIT_CONFIG_GLOBAL="$SAVED_GIT_CONFIG_GLOBAL"; fi
 if [[ "$SAVED_GIT_CONFIG_NOSYSTEM" == "__unset__" ]]; then unset GIT_CONFIG_NOSYSTEM; else export GIT_CONFIG_NOSYSTEM="$SAVED_GIT_CONFIG_NOSYSTEM"; fi

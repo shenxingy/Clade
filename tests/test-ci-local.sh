@@ -244,7 +244,8 @@ assert_contains "$OUT" "lane(s) unproven" "and the unproven lanes are still list
 
 # ─── 5. JSON is usable by an automatic fixer ─────────────────────────
 section "the JSON carries what a fixer needs"
-JSON="$(run_it --json)"
+# stdout only: stderr carries the "gate record saved" line.
+JSON="$(python3 "$RUNNER" --repo "$FAKE" --json 2>/dev/null)"
 for field in '"job": "Bad Job"' '"step": "This one fails"' '"exit_code": 3' '"command"' '"output_tail"' '"seconds"'; do
   assert_contains "$JSON" "$field" "json carries $field"
 done
