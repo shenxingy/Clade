@@ -377,6 +377,44 @@ class LocalLedger:
         return self._review(task_id, session, holder, head, review, False)
 
 
+# ─── A run given up ───────────────────────────────────────────────────
+# `fast-run.py abandon` records here that a stopped run is given up, so its unmerged
+# tasks stop holding their files against new runs' overlap check (fast-run.py
+# other_runs_overlap and ledger_overlap). The record is per run, in its run directory,
+# and is the same for both backends: tasks.py has no command that releases a claim, so
+# a run's /tasks tasks stay as Beads has them, and only fast-run reads them as released.
+
+ABANDONED_FILE = "abandoned.json"
+
+
+def run_abandoned(run_dir: Path) -> dict[str, Any] | None:
+    """The record `abandon` wrote for this run, or None for a run nobody gave up.
+
+    A record that exists but cannot be read still says the run was given up."""
+    path = Path(run_dir) / ABANDONED_FILE
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"unreadable": str(path)}
+    return data if isinstance(data, dict) else {"unreadable": str(path)}
+
+
+def mark_run_abandoned(run_dir: Path, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Write the record once: (the record in force, whether this call wrote it).
+
+    The caller holds the run's daemon lock, so no dispatcher starts while it writes."""
+    existing = run_abandoned(run_dir)
+    if existing is not None:
+        return existing, False
+    path = Path(run_dir) / ABANDONED_FILE
+    partial = path.with_name(path.name + ".part")   # a reader sees the record whole or not at all
+    partial.write_text(json.dumps(record, indent=1, sort_keys=True))
+    os.replace(partial, path)
+    return record, True
+
+
 # ─── The local backend behind tasks.py's own command line ─────────────
 
 def _local_cli(argv: list[str]) -> int:

@@ -34,6 +34,10 @@ run_auto_audit() {
   fi
 
   [[ -f "$RULES_FILE" ]] || return 0
+  # /audit's archive of promoted text it rewrote or moved; it sits beside the
+  # rules store in both scopes. A missing file matches nothing.
+  local PROMOTED_ARCHIVE
+  PROMOTED_ARCHIVE="$(dirname "$RULES_FILE")/promoted-archive.md"
 
   # Check preconditions
   count_rules "$RULES_FILE"
@@ -81,8 +85,11 @@ run_auto_audit() {
     local line="${RULE_LINES[$i]}"
     local domain="${RULE_DOMAINS[$i]}"
 
-    # REDUNDANT: already in CLAUDE.md
-    if rule_exists_in_file "$text" "$CLAUDE_TARGET"; then
+    # REDUNDANT: already in CLAUDE.md, or already promoted and then archived
+    # verbatim by /audit (rewritten into a path rule or prose). Checking
+    # CLAUDE.md alone re-appended such a rule word for word once it aged in.
+    if rule_exists_in_file "$text" "$CLAUDE_TARGET" \
+       || rule_exists_in_file "$text" "$PROMOTED_ARCHIVE"; then
       lines_to_remove+=("$line")
       redundant=$((redundant + 1))
       continue
@@ -234,8 +241,11 @@ run_auto_audit() {
         continue
       fi
 
-      # Skip if already in global CLAUDE.md
-      if rule_exists_in_file "$rule_text" "$global_claude"; then
+      # Skip if already in global CLAUDE.md, or promoted earlier and archived
+      # verbatim by /audit: the jsonl keeps the excerpt, so the next pass
+      # would append it again once /audit had moved it out.
+      if rule_exists_in_file "$rule_text" "$global_claude" \
+         || rule_exists_in_file "$rule_text" "$HOME/.claude/corrections/promoted-archive.md"; then
         continue
       fi
 

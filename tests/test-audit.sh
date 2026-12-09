@@ -35,6 +35,9 @@ fail() {
   TESTS_FAILED=$((TESTS_FAILED + 1))
   echo -e "  ${RED}✗${NC} $1"
   [[ -n "${2:-}" ]] && echo -e "    ${RED}→ $2${NC}"
+  # `cond && fail ... || pass ...` is used throughout: without this, a fail
+  # with no detail returned 1 and the `|| pass` fired as well.
+  return 0
 }
 
 assert_contains() {
@@ -319,6 +322,18 @@ else
 fi
 rm -rf "$XM"
 
+# The same re-append on the cross-project path: the jsonl keeps the excerpt
+# after /audit archives the promoted line, so the global promoted-archive.md
+# must count as "already there" too.
+H="$(make_cross_home)"
+echo "- [2026-08-04] real-lesson (deploy-gap): verify source equals deployed before reasoning about behavior [cross-project 2026-08-10]" \
+  > "$H/.claude/corrections/promoted-archive.md"
+run_audit "$H" >/dev/null
+grep -q "real-lesson (deploy-gap)" "$H/.claude/CLAUDE.md" \
+  && fail "cross-project: archived rule re-appended to global CLAUDE.md" \
+  || pass "cross-project: a rule in promoted-archive.md is not promoted again"
+rm -rf "$H"
+
 # ─── Instruction budget on CLAUDE.md promotion ───────────────────────
 # Claude Code loads every instruction file whole and only warns past
 # max(40000, window × 0.05 × chars/token) per file. Nothing here checked it, so
@@ -409,6 +424,45 @@ run_audit "$H" >/dev/null
 rm -rf "$H"
 
 echo ""
+echo "A rule archived in promoted-archive.md is redundant:"
+
+# /audit rewrites a promoted rule into a path rule and archives the original
+# verbatim in the scope's corrections/promoted-archive.md, leaving CLAUDE.md
+# without its text. The REDUNDANT check read CLAUDE.md only, so the 14-day
+# promotion appended the same rule word for word again.
+check_archived_redundant() {  # $1 = scope label, $2 = rules dir, $3 = CLAUDE.md, $4 = scope arg, $5 = fake HOME
+  local dir="$2" cm="$3" scope="$4" home="$5"
+  grep -F 'sanitize the token' "$dir/rules.md" > "$dir/promoted-archive.md"
+  (
+    export HOME="$home"
+    # shellcheck source=/dev/null
+    source "$AUTO_AUDIT"
+    run_auto_audit "$scope" 2>/dev/null
+  )
+  grep -q 'sanitize the token' "$cm" \
+    && fail "$1: archived rule re-appended to CLAUDE.md" \
+    || pass "$1: archived rule is not appended to CLAUDE.md again"
+  grep -q 'sanitize the token' "$dir/rules.md" \
+    && fail "$1: archived rule left in rules.md" \
+    || pass "$1: archived rule is removed from rules.md as redundant"
+  grep -q 'config defined is not config loaded' "$cm" \
+    && pass "$1: a rule absent from both files is still promoted" \
+    || fail "$1: a rule absent from both files was not promoted"
+}
+
+H="$(make_aged_home)"
+check_archived_redundant "global" "$H/.claude/corrections" "$H/.claude/CLAUDE.md" global "$H"
+rm -rf "$H"
+
+H="$(make_aged_home)"
+P="$H/proj"
+mkdir -p "$P/.claude"
+mv "$H/.claude/corrections" "$P/.claude/corrections"
+: > "$P/CLAUDE.md"
+check_archived_redundant "project" "$P/.claude/corrections" "$P/CLAUDE.md" "$P" "$H"
+rm -rf "$H"
+
+echo ""
 echo "No promotion target:"
 
 # The old branch wrote nowhere when the target was missing and still removed
@@ -433,8 +487,8 @@ rm -rf "$H"
 
 echo ""
 if [[ $TESTS_FAILED -eq 0 ]]; then
-  echo -e "  ${GREEN}ALL $TESTS_RUN TESTS PASSED${NC}"
+  echo -e "  ${GREEN}ALL $((TESTS_PASSED + TESTS_FAILED)) TESTS PASSED${NC}"
 else
-  echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $TESTS_RUN total"
+  echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $((TESTS_PASSED + TESTS_FAILED)) total"
 fi
 exit $TESTS_FAILED
