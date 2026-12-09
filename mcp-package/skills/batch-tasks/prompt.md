@@ -229,6 +229,7 @@ Format rules:
 - `model: <haiku|sonnet|opus>` on the next line (default: `sonnet`)
 - `timeout: <seconds>` optional, default 600 (10 min). Use 300 for haiku, 900+ for opus.
 - `retries: <N>` optional, default 2. Number of retry attempts on failure.
+- `verify: <command>` optional, parallel runner only. When a worker times out with changes, the command runs in its worktree before the retry reset; exit 0 keeps and commits the work ("verified after timeout").
 - `---` separates metadata from prompt body
 - Everything after `---` until next `===TASK===` or EOF is the prompt
 - Lines before first `===TASK===` are header comments (ignored by runner)
