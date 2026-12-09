@@ -762,6 +762,8 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
   fi
 fi
 
+# Warn only: a container, compose project or unit bound to /tmp, a scratchpad or an OS cache.
+source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check
 # ─── Shared primary checkout (lib/guard-shared-checkout.sh) ───────────
 # Last, since its warning exits; without the lib only this rule is lost (see it).
 # shellcheck source=SCRIPTDIR/lib/guard-shared-checkout.sh

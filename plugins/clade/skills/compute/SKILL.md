@@ -214,6 +214,22 @@ manifest before resuming. Respect any private cooldown/health conditions.
 Report reboot recovery as UNVERIFIED unless actually observed; interruption
 testing alone cannot prove power-loss recovery.
 
+**Unattended identity.** A timer, collector, grid or deploy authenticates as a
+service identity or with a host-local key, never with a person's login: a
+gcloud user account, Application Default Credentials of type
+`authorized_user`, an ssh-agent forwarded from a laptop, or a socket scavenged
+from `/tmp/ssh-*/agent.*`. Those expire or vanish with the session, and the
+job then stops until someone signs in again. Before enabling any unit or timer,
+run this skill's `scripts/identity-preflight.sh --unit NAME [--user]` (or
+`--command-file` with the unit file or script, plus `--env-file`, and
+`--inherit` for a job started from this shell). It checks in the job's own
+environment, exits 1 on a person's identity and prints the service account,
+key file or host-local ssh key to use instead; a personal `gh` token is a
+warning. Fix the identity, then enable. If a run hits a reauth wall anyway,
+hold it and resume through a watcher, not a retry loop. A reauth blocker that
+comes back is a mechanism gap: replace the credential with a service identity
+rather than parking the same "please log in again" blocker a second time.
+
 ## Evidence and stopping conditions
 
 Keep private execution evidence under the task's existing evidence directory or
