@@ -708,6 +708,11 @@ if declare -F gd_rm_check >/dev/null; then
 elif printf '%s\n' "$COMMAND" | grep -qE '\brm\b'; then
   gd_deny "pre-tool-guardian cannot check this delete: $GD_LIB/rm-guard.sh is missing or incomplete, so a command with an rm word is refused. Reinstall Clade (./install.sh) to restore it. Command: $GD_CMD"
 fi
+# ─── A gate's exit status lost before a commit, push or merge ─────────
+# lib/guard-gate-exit.sh; it fails open, and says why.
+# shellcheck source=SCRIPTDIR/lib/guard-gate-exit.sh
+source "$GD_LIB/guard-gate-exit.sh" 2>/dev/null
+declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
 
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
@@ -746,6 +751,8 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     # PAT twice, matched in bash: as a grep argument a PAT over 128 KiB never ran.
     _PK_TWICE=false
     [[ "$COMMAND" == *"$_PK_PAT"*"$_PK_PAT"* ]] && _PK_TWICE=true
+    # However often a [n]ame pattern is written, it cannot match its own text.
+    [[ "$_PK_PAT" == *'['* ]] && _PK_TWICE=false
     _PK_WRAPPED=false
     printf '%s\n' "$COMMAND" | grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' \
       && _PK_WRAPPED=true
