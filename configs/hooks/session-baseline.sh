@@ -11,10 +11,14 @@
 # which stop-check already ignores).
 
 set -u
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 cd "$PROJECT_DIR" 2>/dev/null || exit 0
-git rev-parse --is-inside-work-tree &>/dev/null || exit 0
+clade_git rev-parse --is-inside-work-tree &>/dev/null || exit 0
 
 # Read session_id from hook input JSON (stdin)
 HOOK_INPUT=""
@@ -32,7 +36,7 @@ mkdir -p "$SESS_DIR" 2>/dev/null || exit 0
 
 # Capture baseline: sorted porcelain output, excluding .claude/ paths
 # Porcelain format: "XY path" — path starts at column 4
-git status --porcelain 2>/dev/null \
+clade_git status --porcelain 2>/dev/null \
   | awk 'substr($0,4) !~ /^\.claude\// { print }' \
   | LC_ALL=C sort \
   > "$SESS_DIR/$SESSION_ID.baseline" 2>/dev/null || true
