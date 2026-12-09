@@ -242,7 +242,7 @@ json.dump({
 }, open(path, "w"))
 PY
 _sl_payload='{"model":"K2.8 Preview","cwd":"/tmp/proj","gitBranch":"feat/x","permissionMode":"auto","planMode":false,"contextTokens":10,"sessionId":"s1","version":"2.0.1"}'
-_sl_out=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>/dev/null; echo "rc=$?")
+_sl_out=$("$HOME/.kimi-code/hooks/statusline.sh" <<<"$_sl_payload" 2>/dev/null; echo "rc=$?")
 _sl_rc="${_sl_out##*rc=}"
 _sl_line="${_sl_out%rc=*}"
 [[ "$_sl_rc" == "0" ]] \
@@ -291,7 +291,9 @@ _sl_off=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>
 rm -f "$HOME/.kimi-code/.clade-usage-style"
 # Missing helper: the launcher must stay silent and green, never break a footer.
 mv "$HOME/.claude/skills/kimi-usage/scripts/kimi_usage.py" "$SANDBOX/kimi_usage.py.moved"
-_sl_missing=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>&1; echo "rc=$?")
+# A here-string, not printf | launcher: without its helper the launcher exits
+# before reading stdin, so printf could take SIGPIPE and pipefail read 141.
+_sl_missing=$("$HOME/.kimi-code/hooks/statusline.sh" <<<"$_sl_payload" 2>&1; echo "rc=$?")
 [[ "$_sl_missing" == "rc=0" ]] \
   && pass "launcher without its helper exits 0 with no output" \
   || fail "launcher without its helper exits 0 with no output" "$_sl_missing"
