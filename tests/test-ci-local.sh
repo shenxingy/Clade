@@ -1181,6 +1181,20 @@ assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
+# ─── 8m. --clean-home keeps the real user base: a pip --user tool imports ─
+section "--clean-home keeps PYTHONUSERBASE; a value already set wins"
+UB="$SANDBOX/userbase"; mkdir -p "$UB/.github/workflows"
+printf 'name: CI\non: [push]\njobs:\n  ub:\n    name: Ub\n    runs-on: ubuntu-latest\n    steps:\n      - name: Show\n        run: printf %%s "$PYTHONUSERBASE" > %s\n' \
+  "$SANDBOX/ub.out" > "$UB/.github/workflows/ci.yml"
+# Without it the step saw a user base under the empty HOME, and ~/.local/bin/mypy
+# crashed with ModuleNotFoundError: four post-edit-check cases red, here only.
+rm -f "$SANDBOX/ub.out"
+env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "$(env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 -m site --user-base)" "a --clean-home step sees the real user base"
+rm -f "$SANDBOX/ub.out"
+PYTHONUSERBASE=/preset/ub python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "/preset/ub" "--clean-home keeps a PYTHONUSERBASE already set"
+
 # ─── 9. Mutations: removing each guard turns this suite red ──────────
 # A clean run and a run with a guard missing print the same "ALL PASSED"
 # unless something removes the guard and looks. Each entry edits ONE guard out
@@ -1227,6 +1241,8 @@ PY
 
 mutation green "no-op control (a comment reworded)" \
   '# On by default since the report-only week' '# On by default since the report-only  week'
+mutation red "the real user base under --clean-home" \
+  'env["PYTHONUSERBASE"] = site.getuserbase()' 'pass'
 mutation red "the reasoned-first order (unmodelled tested before pull_request_target)" \
   '    triggers = workflow_triggers(on_block)
 ' '    if job.unmodelled:

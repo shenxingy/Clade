@@ -115,9 +115,10 @@ their tracking refs, and the tracked and untracked changes; ignored files
 tree a job that edits files in place would show its edits to every job
 beside it. Each copied job gets its own python env and, under --clean-home,
 its own HOME, all removed at the end, and its lines print together when it
-ends. --jobs N caps how many run at once (default: every job, up to half the
-CPUs); --jobs 1 runs them one after another in the checkout itself, as
-before, and so does a checkout a copy cannot hold (not git, not its top
+ends. (--clean-home keeps PATH and the real PYTHONUSERBASE, so a `pip install
+--user` tool on PATH still imports its packages.) --jobs N caps how many run
+at once (default: every job, up to half the CPUs); --jobs 1 runs them one
+after another in the checkout itself, as before, and so does a checkout a copy cannot hold (not git, not its top
 level, submodules, Git LFS). The JSON names the choice (`jobs_at_once`,
 `workspace`, `workspace_why`) and each job's time (`job_seconds`); `seconds`
 is the run's wall clock.
@@ -152,6 +153,7 @@ import os
 import platform
 import re
 import shutil
+import site
 import subprocess
 import tempfile
 import sys
@@ -992,6 +994,11 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             env["HOME"] = str(home)
             env["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
             env["XDG_CACHE_HOME"] = str(home / ".cache")
+            # PATH is kept, so a `pip install --user` tool (~/.local/bin/mypy)
+            # still runs, but its packages sit in a user site that follows HOME:
+            # it crashed with ModuleNotFoundError here and nowhere else. Keep the
+            # real user base (this process's HOME); the workflow env below wins.
+            env["PYTHONUSERBASE"] = site.getuserbase()
         # The runner's order: workflow and job env < $GITHUB_ENV < the step's own env.
         env.update(files.env)
         for key, value in step.env.items():
@@ -1184,7 +1191,9 @@ def main() -> int:
     ap.add_argument("--clean-home", action="store_true",
                     help="Run every step with HOME pointed at an empty directory, "
                          "so a step that passes only because this machine has "
-                         "~/.claude installed fails here instead of on the runner.")
+                         "~/.claude installed fails here instead of on the runner. "
+                         "PATH and the real PYTHONUSERBASE are kept, so a pip --user "
+                         "tool on PATH still imports; neither is hidden.")
     ap.add_argument("--json", action="store_true", help="Machine-readable result.")
     # On by default since the report-only week (2026-11-06 to 11-13) ended.
     # --no-strict is that week's exit code, for a caller that keys on exit 0.
