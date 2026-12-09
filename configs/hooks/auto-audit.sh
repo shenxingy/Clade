@@ -176,8 +176,29 @@ run_auto_audit() {
     # Find rule_hashes appearing in 2+ DISTINCT projects. Counting raw
     # occurrences let same-project repeats qualify (a prompt pasted twice in
     # one repo promoted verbatim into global CLAUDE.md — the 2026-06 noise).
-    local multi_project_hashes
-    multi_project_hashes=$(jq -r '"\(.rule_hash)\t\(.project)"' "$CROSS_FILE" 2>/dev/null \
+    #
+    # A project is a REPOSITORY, not a directory: three worktrees or a
+    # subdirectory of one repository used to count as three projects, so one
+    # repo's repeat passed the cross-project bar. Records carry `repo` since
+    # 2026-12 (lib/repo-key.sh); an older record's `project` is mapped at read
+    # time, never rewritten. Mapping only merges directories, so it is done
+    # just for the hashes that already pass on the unmapped keys, at most 20
+    # directories: each is a git call, some sit on a network mount, and this
+    # runs inside SessionStart's 10 s. A directory past the cap keeps its raw
+    # key, which can only over-count, as every record did before.
+    local multi_project_hashes _xmap='{}' _xcand
+    _xcand=$(jq -rR 'fromjson? | "\(.rule_hash)\t\(.repo // .project)"' "$CROSS_FILE" 2>/dev/null \
+      | sort -u | cut -f1 | uniq -c | awk '$1 >= 2 {print $2}')
+    if [[ -n "$_xcand" ]] && source "$LIBDIR/repo-key.sh" 2>/dev/null \
+       && declare -f cp_repo_map >/dev/null 2>&1; then
+      _xmap=$(jq -rR --arg c "$_xcand" '($c | split("\n")) as $cand
+          | fromjson? | select((.repo // "") == "" and (.rule_hash as $h | $cand | index([$h])))
+          | .project // empty' "$CROSS_FILE" 2>/dev/null | sort -u | cp_repo_map 20)
+    fi
+    multi_project_hashes=$(jq -rR --argjson map "${_xmap:-"{}"}" 'fromjson?
+        | "\(.rule_hash)\t\(if (.repo // "") != "" then .repo
+                            else ($map[.project // ""].repo // .project) end)"' \
+        "$CROSS_FILE" 2>/dev/null \
       | sort -u | cut -f1 | uniq -c | sort -rn \
       | awk '$1 >= 2 {print $2}')
 

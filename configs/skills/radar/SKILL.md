@@ -80,8 +80,13 @@ the record was written:
   `projects/<slug>/` directory of the Claude config directory. Either field is
   `null` when the hook input lacked it. A path holding a control character, or
   longer than 1,024 characters, is also written as `null`.
+- Both types add `repo` from 2026-12: the main worktree of the repository
+  `project` is in (`project` itself outside a repository). `implicit-revert`
+  also adds `worktree`, the root of the checkout it ran in.
 - Records without a session link can only be clustered by `project` and
-  `timestamp`. Claude Code deletes transcripts after 30 days by default
+  `timestamp`. Cluster by `repo` where a record has it (since 2026-12): `project`
+  is the directory, so one repository's worktrees and subdirectories are
+  different `project` values. Claude Code deletes transcripts after 30 days by default
   (`cleanupPeriodDays`), so a `transcript_path` may name a file that is gone.
 
 There is no `root_cause` field. This spec asked for one until 2026-08-31, which
