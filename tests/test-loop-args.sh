@@ -23,6 +23,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 RUNNER="$REPO_ROOT/configs/scripts/loop-runner.sh"
 
 TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
@@ -46,7 +49,7 @@ EOF
 
 # run_dry <args...> → captures combined output in $OUT, exit code in $RC
 run_dry() {
-  OUT=$(cd "$WORK" && timeout 60 bash "$RUNNER" "$@" 2>&1)
+  OUT=$(cd "$WORK" && with_timeout 60 bash "$RUNNER" "$@" 2>&1)
   RC=$?
 }
 

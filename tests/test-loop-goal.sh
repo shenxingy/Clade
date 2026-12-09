@@ -4,6 +4,9 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$ROOT/tests/lib/with-timeout.sh"
 RUNNER="$ROOT/configs/scripts/loop-runner.sh"
 HELPER="$ROOT/configs/scripts/loop_goal.py"
 ATTEMPTS="$ROOT/configs/scripts/loop_attempts.py"
@@ -120,7 +123,7 @@ chmod +x "$TEST_ROOT/bin/claude"
 
 output=$(
   cd "$REPO" || exit
-  PATH="$TEST_ROOT/bin:$PATH" timeout --kill-after=5s 60s \
+  PATH="$TEST_ROOT/bin:$PATH" with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/goal.md --max-iter 2 --max-workers 1 \
     --state .claude/state.json --log-dir logs/loop 2>&1
 ) || true
@@ -132,7 +135,7 @@ contains "$(cat "$REPO/.claude/goal.md")" "- [x] exact item" "worker never neede
 printf '# Goal\n\n- [ ] exact item\n' > "$REPO/.claude/fail-goal.md"
 output=$(
   cd "$REPO" || exit
-  PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_FAIL=true timeout --kill-after=5s 60s \
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_FAIL=true with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/fail-goal.md --max-iter 1 --max-workers 1 \
     --state .claude/fail-state.json --log-dir logs/fail-loop 2>&1
 ) || true
@@ -149,7 +152,7 @@ for workers in 1 2; do
   printf '# Goal\n\n- [ ] exact item\n' > "$REPO/.claude/noop-goal-$workers.md"
   output=$(
     cd "$REPO" || exit
-    PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_NOOP=true timeout --kill-after=5s 60s \
+    PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_NOOP=true with_timeout --kill-after=5s 60s \
       bash "$RUNNER" ".claude/noop-goal-$workers.md" --max-iter 1 --max-workers "$workers" \
       --state ".claude/noop-state-$workers.json" --log-dir "logs/noop-loop-$workers" 2>&1
   ) || true
@@ -168,7 +171,7 @@ done
 printf '# Goal\n\n- [ ] exact item\n- [ ] second item\n' > "$REPO/.claude/mixed-goal.md"
 output=$(
   cd "$REPO" || exit
-  PATH="$TEST_ROOT/bin:$PATH" MOCK_TWO_TASKS=true timeout --kill-after=5s 90s \
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_TWO_TASKS=true with_timeout --kill-after=5s 90s \
     bash "$RUNNER" .claude/mixed-goal.md --max-iter 1 --max-workers 2 \
     --state .claude/mixed-state.json --log-dir logs/mixed-loop 2>&1
 ) || true
@@ -234,7 +237,7 @@ output=$(
   cd "$REPO" || exit
   PATH="$TEST_ROOT/bin:$PATH" MOCK_TWO_TASKS=true \
     MOCK_PROMPT_LOG="$TEST_ROOT/prompts.log" MOCK_WORKER_LOG="$TEST_ROOT/workers.log" \
-    timeout --kill-after=5s 180s \
+    with_timeout --kill-after=5s 180s \
     bash "$RUNNER" .claude/ledger-goal.md --max-iter 4 --max-workers 2 \
     --state .claude/ledger-state.json --log-dir logs/ledger-loop 2>&1
 ) || true
@@ -267,7 +270,7 @@ printf '# Goal\n\n- [ ] exact item\n' > "$REPO/.claude/ledger-serial-goal.md"
 output=$(
   cd "$REPO" || exit
   PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_NOOP=true MOCK_PROMPT_LOG="$TEST_ROOT/prompts-serial.log" \
-    timeout --kill-after=5s 90s \
+    with_timeout --kill-after=5s 90s \
     bash "$RUNNER" .claude/ledger-serial-goal.md --max-iter 2 --max-workers 1 \
     --state .claude/ledger-serial-state.json --log-dir logs/ledger-serial-loop 2>&1
 ) || true
@@ -298,7 +301,7 @@ rm -f "$calls_log"
 prose_status=0
 output=$(
   cd "$REPO" || exit
-  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" timeout --kill-after=5s 60s \
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/prose-goal.md --max-iter 2 --max-workers 1 \
     --state .claude/prose-state.json --log-dir logs/prose-loop 2>&1
 ) || prose_status=$?
@@ -321,7 +324,7 @@ rm -f "$calls_log"
 output=$(
   cd "$REPO" || exit
   PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" \
-    MOCK_PROMPT_LOG="$TEST_ROOT/prompts-freeform.log" timeout --kill-after=5s 60s \
+    MOCK_PROMPT_LOG="$TEST_ROOT/prompts-freeform.log" with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/prose-goal.md --freeform --max-iter 1 --max-workers 1 \
     --state .claude/freeform-state.json --log-dir logs/freeform-loop 2>&1
 ) || true
@@ -368,7 +371,7 @@ run_start() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
-      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
   ) || true
 }
 
@@ -400,7 +403,7 @@ run_start_orchestrated() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/orch-bin:$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" STUB_KILL_PARENT=true \
-      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 </dev/null >/dev/null 2>&1
   ) || true
 }
 mkdir -p "$TEST_ROOT/orch-bin"

@@ -93,6 +93,9 @@ fi
 
 # ─── Setup: throwaway repo + mock committer (claude stays REAL) ──────
 SCRIPTS_DIR="$(cd "$(dirname "$0")/../configs/scripts" && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$(dirname "$0")/lib/with-timeout.sh"
 TEST_DIR=$(mktemp -d /tmp/test-loop-real-XXXXXX)
 ORIG_DIR=$(pwd)
 MOCK_BIN="$TEST_DIR/mock-bin"
@@ -139,7 +142,7 @@ EOF
 # ─── One cheap live scenario ─────────────────────────────────────────
 echo "  (live run: supervisor=haiku, max-iter=1, max-workers=1, ~\$0.05)"
 output=$(
-  timeout --kill-after=10s 600s bash "$SCRIPTS_DIR/loop-runner.sh" goal.md \
+  with_timeout --kill-after=10s 600s bash "$SCRIPTS_DIR/loop-runner.sh" goal.md \
     --model haiku --max-iter 1 --max-workers 1 \
     --state .claude/loop-state-real --log-dir logs/loop 2>&1
 ) || true
