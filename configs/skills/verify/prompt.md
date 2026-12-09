@@ -80,21 +80,58 @@ Anchor test examples:
 
 ### Strategy: UI Interaction (frontend only)
 
-**Conditions** — ALL must be true:
-1. Project type is `web-fullstack` (from CLAUDE.md `## Project Type`)
-2. Playwright MCP tools are available — check your tool list for `mcp__playwright__browser_navigate` (Playwright MCP tools carry the `mcp__playwright__` prefix). If absent, the browser MCP is not wired in — skip.
+**Condition:** project type is `web-fullstack` (from CLAUDE.md `## Project Type`).
+Otherwise set `INTERACTION_RESULT: skipped` and move on.
 
-If conditions are not met, set `INTERACTION_RESULT: skipped` and move on.
+**Step 1 — render matrix (always, before any walk).** Find the URL users meet:
+a deployed or preview URL named in CLAUDE.md or `.claude/PROJECT_PROFILE.md`
+first; otherwise start the app with `configs/scripts/ensure-dev-server.sh` (no
+args needed — it reads `CLAUDE.md`'s `Frontend: ... port NNNN` line itself,
+defaulting to 3000; idempotent and flock-guarded, so concurrent worktree
+workers share one server via `.claude/dev-server.json`). It prints
+`PORT=<port> STATUS=reused|started|unreachable [PID=<pid>]`; on
+`STATUS=unreachable` (exit 1) set `INTERACTION_RESULT: partial`, write "App
+unreachable at localhost:{port}" to `.claude/playwright-issues.md`, and skip the
+rest of this strategy — do not retry startup yourself. Then:
+
+```bash
+python3 ~/.claude/scripts/render-matrix.py <url> --out .claude/render-matrix --timeout 20
+```
+
+Add `--storage-state <file>` when CLAUDE.md names a signed-in test state. It
+bounds itself (`--timeout 20` per page load, 5 s for network idle, 4 cells at
+once), so it needs no `timeout` wrapper — macOS ships none. It renders
+390/768/1280/1440 × light/dark × Chromium/WebKit with reduced motion and every
+`<details>` open, and writes PNGs, `contact-sheet.png` and `manifest.json`, and
+it clears the previous run's files from `--out` first, so the sheet you open is
+this run's or absent.
+
+- **Open `.claude/render-matrix/contact-sheet.png` with the Read tool and look
+  at every tile.** Until you have, `INTERACTION_RESULT` is at most `partial`,
+  whatever else passed — a screenshot nobody looked at is not verification.
+  Record what you saw (overlap, overflow, unreadable dark surface, blank or
+  error page) as `[BUG]`/`[UX]` lines in `.claude/playwright-issues.md`; the
+  manifest's `horizontal_overflow` and `console_errors` per cell are findings
+  to confirm on the image, not a substitute for looking.
+- Exit 2 (NOT RUN or PARTIAL: Playwright or a browser engine missing; the output
+  names the install command) → `partial`, and say which engines were not
+  rendered. Exit 1 (a cell failed to load) → a `[BUG]`.
+- If the manifest's `looks_like_dev_server` is true, say so in the report: a
+  dev server render is not proof of the shipped page.
+
+**Step 2 — interaction walk.** Needs the Playwright MCP — check your tool list
+for `mcp__playwright__browser_navigate` (Playwright MCP tools carry the
+`mcp__playwright__` prefix). If absent, skip the walk; step 1 still counts.
 
 > Enable browser verification once per project with `configs/scripts/setup-browser-verify.sh <project_dir>` — it adds the Playwright MCP to `.claude/mcp.json` (which both worker spawns and `/verify` already load) and installs the Chromium binary. Below, `browser_navigate`/`browser_snapshot`/etc. are shorthand for the `mcp__playwright__`-prefixed tools.
 
-**Flow:**
+**Walk:**
 
-1. Run `configs/scripts/ensure-dev-server.sh` (no args needed — it reads `CLAUDE.md`'s `Frontend: ... port NNNN` line itself, defaulting to 3000). It is idempotent and flock-guarded (Thorsten Ball: shared discovery state, `.claude/dev-server.json`) — safe to call even when a concurrent worktree worker is also verifying, since only one of you will actually start it; the rest reuse the same server. Read its one-line output: `PORT=<port> STATUS=reused|started|unreachable [PID=<pid>]`.
+1. Reuse the server from step 1 (or the deployed URL).
 
-2. If `STATUS=unreachable` (exit code 1) → set `INTERACTION_RESULT: partial`, write "App unreachable at localhost:{port}" to `.claude/playwright-issues.md`, and move on. Do NOT block the verify. Do NOT retry startup yourself — the script already tried for 30s.
+2. If step 1 found the app unreachable, there is nothing to walk.
 
-3. Otherwise (`reused` or `started`), connect to `http://localhost:{port}` via `browser_navigate` — the server is confirmed reachable at this point.
+3. Connect to the same URL via `browser_navigate` — it is confirmed reachable at this point.
 
 4. Take a `browser_snapshot` of the home page to get the accessibility tree.
 
@@ -137,12 +174,13 @@ If conditions are not met, set `INTERACTION_RESULT: skipped` and move on.
    - `[UX]` tag for usability issues (confusing layout, missing feedback, accessibility gaps)
    - Include which page/element was affected
 
-9. Set result:
-   - `INTERACTION_RESULT: pass` — all flows work, no bugs found
+9. Set result (step 1 included):
+   - `INTERACTION_RESULT: pass` — the contact sheet was opened and showed no
+     defect, all flows work, no bugs found
    - `INTERACTION_RESULT: partial` — some flows unverifiable (app didn't start, pages unreachable)
    - `INTERACTION_RESULT: fail` — broken UI or unexpected errors found (`[BUG]` items exist)
 
-**Bounds:** Max 2 minutes of interaction time. Max 5 pages. If time runs out, report what you found so far.
+**Bounds:** Max 2 minutes of interaction time in the walk (step 1 is bounded by its own `--timeout`). Max 5 pages. If time runs out, report what you found so far.
 
 ### Strategy: Lint/format (optional, lightweight)
 Only if project has linting configured (`.eslintrc`, `ruff.toml`, etc.):
@@ -190,6 +228,7 @@ Write a human-readable summary, then the machine-parseable footer.
 
 ### UI Interaction (frontend only)
 {pass/partial/fail/skipped + details if applicable}
+{render matrix: contact sheet path, verdict, engines not run, dev-server flag, opened: yes/no}
 
 ### VERIFY.md Coverage
 {N ✅  N ❌  N ⚠  N ⬜ — or "not present"}
@@ -262,10 +301,10 @@ VERIFY_COVERAGE: N_pass/N_total|none
 **VERIFY_COVERAGE**: `N_pass/N_total` where N_pass = ✅ count, N_total = all checkpoints in VERIFY.md. Use `none` if VERIFY.md does not exist.
 
 **INTERACTION_RESULT**: UI interaction test outcome.
-- `pass` — all flows work, no bugs found
-- `partial` — some flows unverifiable (app didn't start, page unreachable)
+- `pass` — contact sheet opened and clean, all flows work, no bugs found
+- `partial` — some flows unverifiable (app didn't start, page unreachable, render matrix NOT RUN/PARTIAL, or the contact sheet was not opened)
 - `fail` — broken UI or unexpected errors found (`.claude/playwright-issues.md` has details)
-- `skipped` — not a frontend project or no Playwright MCP available
+- `skipped` — not a frontend project (without the Playwright MCP, step 1 still runs and the walk alone is skipped)
 
 ## Rules
 
