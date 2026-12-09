@@ -255,6 +255,31 @@ python3 configs/scripts/regen-codex-plugin.py --check
 **Per-attempt checkpoints** (separate from the correction pipeline above): `worker-checkpoint.sh` (PostToolUse **Edit|Write and Bash**, async) commits the whole worktree into a shadow repo OUTSIDE it, once per agent write. Until 2026-09-16 it was wired to Edit|Write only AND gated on a non-empty `tool_input.file_path`, so it was blind to a `python - <<EOF` heredoc — the one failure mode Ronacher's unattended run actually named. The path was only ever a commit-message label; the snapshot is `add -A`. In the same pass it stopped being inert on the terminal path: its only setter had been `orchestrator/worker.py`, in the layer `docs/layers.json` marks dormant, so the half of the system actually in use kept no checkpoints at all. `run-tasks-parallel.sh` now exports `CLADE_WORKER_SHADOW_DIR` per task. A worker commits exactly once — at the end of verification — and `stop()` force-removes the worktree, so "correct at call 14, wrong at 15" had no record. A separate `--git-dir` means a separate index, so checkpoints cannot contend with the worker's own commits (measured, see `tests/test-worker-checkpoint.sh`). A separate git-dir also has its own (empty) `info/exclude` and its own idea of what is tracked, so since 2026-11-26 the hook hands it the worktree's `info/exclude` (the common dir's, on a linked worktree) and `core.excludesFile`, drops a recorded path once a rule matches it, and keeps a tracked forced one: a snapshot holds what `git add -A` in the worktree would stage. The final SHA and count land in the evidence bundle before cleanup deletes the repo. Setting: `worker_checkpoint_shadow`.
 - `revert-detector.sh` (PreToolUse Bash, async) on `git revert/reset/restore` cross-refs that shadow **against the command's own pathspec** → writes `reverted_files` (the intersection), `session_files` (the loose session list, under its true name), `revert_scope`, `revert_paths`, `repeat`, `session_id` and `transcript_path` into `~/.claude/corrections/history.jsonl`. `repeat` is meaningful only when `revert_scope` is `paths`: `git revert` takes no pathspec, `git reset --hard` cannot take one, and the hook is async, so for those the file set is not knowable at hook time — `reverted_files` is `[]` and `repeat` is `null`. Records written before 2026-09 carry the old semantics. `revert_scope:"probe"` marks a command that puts back what it reverted (`git apply`/`git stash pop` after the revert), edits the very path it reverts (`sed -i`, `python3 - "$f" <<'EOF'` — the dominant shape: 62 of the 115 implicit-revert records on the author's machine 2026-10-05 → 10-12, by a Python replay of the rule, none labelled), writes into it through a redirect or `tee` (`git show REV:f > f`), saves a diff it then applies elsewhere before cleaning this checkout (a move to another worktree), or carries the `MUTATION` label agents print — the mutation test the global CLAUDE.md requires, not a rejection — so it carries no `reverted_files`, no `session_files` and a null `repeat` (seven such records on 2026-09-23 had been feeding correction-detector false "files behind this correction"). `project` is the `cd` that runs BEFORE the revert, with `~` and variables the command itself assigns resolved; an unresolvable `$VAR` falls back to the session directory rather than being filed as a literal `$WT`. Heredoc bodies are stripped before any of this parsing, because agents write files through `python3 - <<'EOF'` and prose about git in the body used to trigger the hook and pick its project. Only the persisted `prompt` keeps the raw command. An index-only `git restore --staged` (no `--worktree`) changes no file, so it records nothing. Only the main thread writes: a call whose hook input carries `agent_id` (a subagent) or that runs under `CLADE_WORKER_TASK_ID` (a dispatched worker) records nothing. Of the 220 implicit-revert records on the author's machine 2026-09-22 → 10-22, 172 were issued by Workflow subagents inside their own runs, and every reader — `session-scorecard.sh`, the concrete-signal block of `correction-detector.sh`, `repeat`, radar Lane C — counted them as the owner rejecting a change; skipping rather than tagging keeps all of them correct without a new filter.
 - `correction-detector.sh` (UserPromptSubmit, **sync**) on an explicit "that's wrong" surfaces those rejected files into the rule-extraction context. Silent when `CLADE_WORKER_TASK_ID` is set: a dispatched worker's brief is its only "user prompt", reads like a correction ("fix any…", "instead of", "不要"), and was being persisted as one per retry — 13 of the 72 explicit records `~/.claude/corrections/history.jsonl` holds for 2026-09-07 → 2026-09-21 on the author's machine. A `对不对` tag question ("…, right?") no longer fires; a real 不对 beside another 对 (绝对不对, 不对不对, a tag running into 不对) is split off first, so it still does. On 364 hand-labelled owner messages typed after Workflow runs (37 rejections) the strip takes precision from 41% to 57% at unchanged recall (35%), and on the 490 other main-thread messages the owner typed on the same machine 2026-08-26 → 10-23 all 5 fires it removed were tag questions. Eight rejection phrasings were added too (不太对, 理解错, 没懂, 不满意, 打不开, 做多了, 四不像, 说的/得太多), but only in-sample: they lift the labelled replay to 66% precision and 51% recall because they were read off that set's misses, they caught no rejection among the 490 (one non-rejection fire), and four of them — 理解错, 做多了, 四不像, 说得太多 — are never a message's only trigger, so they are unmeasured
+- **A closed question goes to the decisions-of-record ledger.**
+  `~/.claude/decisions-of-record.md` (private, outside every repository;
+  `CLADE_DECISIONS_FILE`) holds one line per question the owner has closed:
+  `YYYY-MM-DD | scope | decision | never-mention terms`, scope `global` or
+  comma-separated path globs (`~` is `$HOME`) that match the session directory
+  or a directory above it. A decision used to live in one repository's auto
+  memory, so a session in another asked it again: 14 re-raises across 8
+  repositories' memory stores on the author's machines, in a mining pass of
+  2026-12-07. `session-context.sh` injects the matching lines right after
+  current work: lines scoped to the directory claim room first, then global
+  ones, newest first, whole lines, at most 600 bytes
+  (`CLADE_DECISIONS_BUDGET_BYTES`), with a count of what it left out. The rules
+  block went from 4,000 to 3,400 bytes to pay for it, and the model-guide and
+  close-the-loop lines were shortened, which brought this repository's own
+  payload back under the 9,500-character ceiling. `correction-detector.sh`
+  treats a closing phrase (不要再提, 别再问, 我说过了, 又在问, "don't mention",
+  "I already told you", "is paused") as a correction even with no other
+  trigger, and appends one `(auto, unreviewed)` line scoped to the project:
+  the redacted prompt with pasted content stripped, one line of at most 200
+  characters, never twice, not past 64 KiB, and never from a conversation-mode
+  project, a private session or a worker. Its notice asks the model to delete
+  the line or rewrite it with the real scope and terms. Pinned, with a mutation
+  per guard, by `tests/test-session-context.sh` and
+  `tests/test-correction-pairing.sh`. The Codex plugin's `session_context.py`
+  does not read the ledger yet.
 - **Every record links to its session:** both detectors write `session_id` and
   `transcript_path`, so a corrected session can be found and replayed as an eval
   while its transcript lasts (Claude Code deletes transcripts after 30 days).
@@ -462,15 +487,22 @@ After the commit it pushes, but only to the remote branch with the same name as
 the local one (`<remote> HEAD:refs/heads/<branch>`, `-u` when there is no
 upstream). A branch tracking another name — `git worktree add -b X <path>
 origin/main` makes origin/main the upstream — is committed and not pushed, exit 0;
-a detached HEAD likewise. An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
+a detached HEAD likewise. So is the remote's default branch (its
+`refs/remotes/<remote>/HEAD`, or a branch named main or master when that ref is
+absent): committed, not pushed, and one line prints the push command, unless
+`--push-default` is passed or `git config clade.pushDefault true` is set
+(decided 2026-12-08). An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
 pushes: its runner owns delivery — `run-tasks-parallel.sh` merges each
 `batch/task-*` branch locally, `run-tasks.sh` leaves its commits on the current
 branch for the caller to push, and `worker.py` gates its own `auto_push` — so the
 `-u` path would otherwise publish every unreviewed task branch. Both runners give
 each task its own id (`batch-<ts>-<n>`) unless the caller passed one
 (`loop-runner.sh`: `loop-iter<N>`). `--no-push` skips
-the push; a push git rejects exits 3, never forced. `tests/test-checks.sh` pins
-each case against a bare remote.
+the push; a push git rejects exits 3, never forced. A closed stdout or stderr
+(`committer … | head -1`) changes nothing it does: SIGPIPE is ignored and every
+write tolerates a dead reader, so a closed pipe can no longer kill it between
+`git add` and `git commit`. `tests/test-checks.sh` pins each case against a bare
+remote, and removes each guard in turn to show the suite goes red.
 
 Conventional commit types: `feat` / `fix` / `refactor` / `test` / `chore` / `docs` / `perf`
 

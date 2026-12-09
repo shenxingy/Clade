@@ -16,6 +16,17 @@
 
 set -u
 
+# A dispatched worker has no human in it, and its runner owns delivery.
+# run-tasks*.sh, loop-runner.sh, fast-run.py and orchestrator/worker.py export
+# CLADE_WORKER_TASK_ID and run a headless `claude -p` / `kimi -p` / `codex exec`.
+# Exit 2 here is a block (Claude Code) or a continuation (Kimi) that nothing
+# reads, or that nudges the worker to commit against a "do not commit" brief;
+# the runner checks the tree and commits itself. Same marker
+# correction-detector.sh, mailbox-drain.sh and context-warning-drain.sh gate on.
+if [[ -n "${CLADE_WORKER_TASK_ID:-}" ]]; then
+  exit 0
+fi
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 cd "$PROJECT_DIR" 2>/dev/null || exit 0
 git rev-parse --is-inside-work-tree &>/dev/null || exit 0

@@ -20,7 +20,7 @@
 
 | Hook | Trigger | What it does |
 |------|---------|-------------|
-| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance and correction rules. A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
+| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance, correction rules and the owner's decisions of record whose scope matches the directory (`~/.claude/decisions-of-record.md`, at most 600 bytes). A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
 | `pre-tool-guardian.sh` | PreToolUse (Bash) | Blocks dangerous commands (force-push, rm -rf, migrations outside dev mode). Inside a subagent, warns — never blocks — when a foreground wait (`until … sleep`, `sleep 600`, `tail -f`, …) can outlive the subagent prompt cache (5 minutes by default). Fails closed: wired with `"onFailure": "block"`, so on Claude Code 2.1.295+ a guardian that crashes or times out (15 s) refuses the call instead of letting it run unchecked |
 | `linter-config-guard.sh` | PreToolUse (Edit/Write) | Guards linter config files from accidental overwrite |
 | `workflow-preflight.sh` | PreToolUse (Workflow) | Runs `check-workflow-script.py --hook` on the launch. **Denies** args that carry a placeholder sentinel instead of data (`"__FILL__"`, `{"__see": …}`, `"(see packet file)"`, a lone `...`): 10 of 324 launches on one host did and one ran to "completed" on it; replayed over all 370 launches in that host's transcripts (2026-09-22 → 10-23), it denies 9 of those 10 plus one later placeholder launch, and no real data. **Warns** (the launch proceeds) when a stringified prior result is `.slice()`d into a prompt with no `log()` naming the cut, when `args` is a JSON-encoded string, and when the profile's usage cache is under 10 minutes old and reads 7-day ≥ 90% or 5-hour ≥ 85% — refreshing that cache first with `claude-usage-watch.py --refresh-only`, because the status line rarely writes it. Reads inline `script`, `scriptPath` and saved `name` launches. Fails open on every error |
@@ -37,7 +37,7 @@
 | `failure-detector.sh` | PostToolUse (Bash) | Tracks consecutive Bash failures; injects debugging pressure |
 | `memory-sync.sh` | PostToolUse (Write/Edit) | Syncs memory files to NFS/GitHub when written |
 | `doc-align-check.sh` | PostToolUse (Edit/Write) | Advisory: warns if edited markdown disagrees with docs/facts.json; async systemMessage only |
-| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md |
+| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md. A phrase that closes a question (不要再提, 别再问, "don't mention", "I already told you") also appends an unreviewed line to `~/.claude/decisions-of-record.md`, scoped to the project |
 | `prompt-tracker.sh` | UserPromptSubmit, **sync** | Fingerprints long prompts and, once per pattern, injects a note through `hookSpecificOutput.additionalContext` when the same standing brief is being typed again. Stores fingerprints only, never prompt text |
 | `pre-compact.sh` | PreCompact | Saves a repository snapshot (commits, uncommitted changes, the current-work file) before compaction, and nothing for a subagent's compaction; `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
 | `stop-check.sh` | Stop | Blocks stop on uncommitted changes this session produced, or on `## Blocker` headings this session added to blockers.md (against the snapshot `session-baseline.sh` takes) |
@@ -416,7 +416,7 @@ clade/
 │   ├── hooks/               # 36 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 80 Python utilities
+│   └── scripts/             # 45 shell + 81 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER
