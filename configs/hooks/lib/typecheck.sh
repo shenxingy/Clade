@@ -11,6 +11,11 @@
 _TC_LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 # shellcheck source=/dev/null
 [[ -f "$_TC_LIBDIR/runtime-dir.sh" ]] && . "$_TC_LIBDIR/runtime-dir.sh" 2>/dev/null
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 
 # ─── Per-File Type Check ─────────────────────────────────────────────
 
@@ -37,9 +42,9 @@ _mypy_new_only() {  # <file> <mypy output> <mypy flags...>
   shift 2
   dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || { printf '%s\n' "$out"; return 0; }
   base=$(basename "$f")
-  if git -C "$dir" cat-file -e "HEAD:./$base" 2>/dev/null; then
+  if clade_git -C "$dir" cat-file -e "HEAD:./$base" 2>/dev/null; then
     if tmp=$(mktemp -d "${TMPDIR:-/tmp}/clade-mypy-base.XXXXXX"); then
-      git -C "$dir" show "HEAD:./$base" > "$tmp/$base" 2>/dev/null
+      clade_git -C "$dir" show "HEAD:./$base" > "$tmp/$base" 2>/dev/null
       # --shadow-file checks the HEAD text AS the file at its own path: same module name, so a package module's relative
       # imports resolve. A copy checked from a temp dir failed on them ("errors prevented further checking": 4 errors
       # of its 13), and every one of the other 9 then read as new (docforensics model_localize.py, 2026-11-04).

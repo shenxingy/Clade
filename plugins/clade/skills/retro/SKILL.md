@@ -112,8 +112,9 @@ counted as kept) or **kept**. The 7-day `--settle` bounds only fix-forwards and
 which PRs count as settled; a revert counts whenever it landed. Your own PRs
 that revert another PR are listed but not rated, even when that PR merged before
 the window. It also
-reports review load, and with `--tokens` the host's Codex tokens per
-merged PR, per settled PR and per kept PR.
+reports review load, and with `--tokens` the host's Claude Code tokens per
+merged PR, per settled PR and per kept PR (Codex and Kimi usage is not
+counted).
 
 - **Its population is not the Metrics'.** Steps 1–2 read this repository's
   `git log`, every author; this step scores YOUR PRs across every repository

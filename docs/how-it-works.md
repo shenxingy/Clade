@@ -33,7 +33,7 @@
 | `post-tool-use-lint.sh` | PostToolUse (Edit/Write) | Runs project verify_cmd; exits 2 on failure so Claude fixes it immediately |
 | `post-tool-use-failure.sh` | PostToolUseFailure | Injects a recovery hint chosen by the failed call's own `error` (a Read over the token limit is told to read in parts, not that the file is missing; an error it does not recognise gets none), at most once per identical hint per thread (session + subagent) |
 | `rule-injector.sh` | PostToolUse (Edit/Write **and Bash**) | Injects path-scoped rules from `.claude/rules/`, nested `<dir>/.claude/rules/` (globs relative to `<dir>`) and `~/.claude/rules/` when the edited file — or an existing file named in a Bash command (`cat`, `sed -i`, a heredoc write) — matches their `paths:` frontmatter (once per session per rule, and once per subagent via `agent_id`) |
-| `edit-shadow-detector.sh` | PostToolUse (Edit/Write) | Logs every file Claude writes to a session-keyed shadow, for correction pairing; async, data-only, no output |
+| `edit-shadow-detector.sh` | PostToolUse (Edit/Write, Bash) + PreToolUse (Bash) + PostToolUseFailure (Bash) | Logs every file Claude writes to a session-keyed shadow, for correction pairing; async, data-only, no output. For a Bash command it snapshots the repository's dirty state (git status plus blob ids) before the command, sync, and records the paths that changed after it, whether the command exited zero (PostToolUse) or not (PostToolUseFailure); a command that changed more than 20 paths records none. Claude Code only: the Codex and Kimi ports still hear Edit/Write alone |
 | `worker-checkpoint.sh` | PostToolUse (Edit/Write **and Bash**) | One shadow-repo commit per agent write, so a failed attempt can say *when* it went wrong. Armed by `run-tasks-parallel.sh` on the terminal path and by orchestrator workers; inert unless `CLADE_WORKER_SHADOW_DIR` is set. It watches Bash too, because an agent that abandons the edit tool for a `python - <<EOF` heredoc is exactly the case a checkpointer exists for |
 | `failure-detector.sh` | PostToolUse (Bash) | Tracks consecutive Bash failures; injects debugging pressure |
 | `memory-sync.sh` | PostToolUse (Write/Edit) | Syncs memory files to NFS/GitHub when written |
@@ -359,7 +359,12 @@ refits now. Nothing leaves the machine.
 those go quiet while the main thread waits on background work. `install.sh`
 therefore sets `statusLine.refreshInterval` to 10 seconds, and keeps a value you
 set yourself. Each refresh is one `python3` call that reads the end of the
-transcript, not all of it.
+transcript, not all of it, and from the second refresh on only what was appended
+since the last: a small per-transcript cache in the per-user runtime dir
+(`task-eta-tail/` under `$XDG_RUNTIME_DIR/clade`, else under `${TMPDIR:-/tmp}/clade-<uid>`)
+records where the last read stopped and which lines of the window mattered. Its
+answer is the uncached read's; the self-test compares the two after every line
+of a growing transcript.
 
 **It fails soft.** No python3, no transcript, a malformed line or a call over
 one second prints nothing for this segment and leaves the rest of
@@ -417,7 +422,7 @@ clade/
 │   ├── hooks/               # 37 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 83 Python utilities
+│   └── scripts/             # 45 shell + 87 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER

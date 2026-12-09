@@ -3,6 +3,11 @@
 # exists-for: no incident recorded (added 2026-02-18 in 5e9103b); need: load the handoff, learned rules and project context at session start · retire-when: an ablation of each block it injects shows no effect, or every block has a native loader (CLAUDE.md, auto memory, path-scoped rules)
 # Triggered by SessionStart
 
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 cd "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null || exit 0
 
 # Cross-platform sha256 (Linux: sha256sum, macOS: shasum -a 256)
@@ -201,7 +206,7 @@ _decisions_block() {
 }
 
 # Only run for git repos
-if ! git rev-parse --is-inside-work-tree &>/dev/null; then
+if ! clade_git rev-parse --is-inside-work-tree &>/dev/null; then
   exit 0
 fi
 
@@ -233,21 +238,21 @@ fi
 # ─── Auto-pull from remote ────────────────────────────────────────────
 # Only pull if: tracking branch exists, working tree is clean, and remote has new commits
 # Throttle fetch to once per 5 minutes to avoid slow session startup
-TRACKING=$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null)
+TRACKING=$(clade_git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null)
 if [[ -n "$TRACKING" ]]; then
   _FETCH_TS_FILE=".git/.last-session-fetch"
   _NOW=$(date +%s)
   _LAST_FETCH=$(cat "$_FETCH_TS_FILE" 2>/dev/null || echo 0)
   if [[ $(( _NOW - _LAST_FETCH )) -gt 300 ]]; then
-    git fetch --quiet 2>/dev/null
+    clade_git fetch --quiet 2>/dev/null
     echo "$_NOW" > "$_FETCH_TS_FILE"
   fi
-  BEHIND=$(git rev-list HEAD..@{u} --count 2>/dev/null)
-  DIRTY=$(git status --short 2>/dev/null)
+  BEHIND=$(clade_git rev-list HEAD..@{u} --count 2>/dev/null)
+  DIRTY=$(clade_git status --short 2>/dev/null)
 
   if [[ "${BEHIND:-0}" -gt 0 ]]; then
     PULL_OUT=""
-    if [[ -z "$DIRTY" ]] && PULL_OUT=$(git pull --ff-only 2>&1); then
+    if [[ -z "$DIRTY" ]] && PULL_OUT=$(clade_git pull --ff-only 2>&1); then
       CONTEXT="${CONTEXT}Auto-pulled ${BEHIND} new commit(s) from ${TRACKING}:\n${PULL_OUT}\n\n"
     else
       # Say what a skipped pull means for this session, not only that it was
@@ -262,7 +267,7 @@ if [[ -n "$TRACKING" ]]; then
       else
         _PULL_WHY="the fast-forward failed ($(printf '%s\n' "$PULL_OUT" | tail -1))"
       fi
-      CONTEXT="${CONTEXT}⚠ STALE CHECKOUT: HEAD ($(git log -1 --format=%cs HEAD 2>/dev/null)) is ${BEHIND} commit(s) behind ${TRACKING}. CLAUDE.md, docs and code read here are that old. The auto-pull was skipped: ${_PULL_WHY}. Tell the user before relying on files here, then pull once the tree allows it (git pull --ff-only) or work in a fresh worktree of ${TRACKING}.\n\n"
+      CONTEXT="${CONTEXT}⚠ STALE CHECKOUT: HEAD ($(clade_git log -1 --format=%cs HEAD 2>/dev/null)) is ${BEHIND} commit(s) behind ${TRACKING}. CLAUDE.md, docs and code read here are that old. The auto-pull was skipped: ${_PULL_WHY}. Tell the user before relying on files here, then pull once the tree allows it (git pull --ff-only) or work in a fresh worktree of ${TRACKING}.\n\n"
     fi
   fi
 fi
@@ -272,7 +277,7 @@ fi
 # away the auto-pull notice built just above in every repository with a commit:
 # the hook pulled, and the session was never told its tree had moved. Measured
 # 2026-11-02: 0 of 155 SessionStart payloads in local transcripts carried it.
-GIT_LOG=$(git log --oneline -5 2>/dev/null)
+GIT_LOG=$(clade_git log --oneline -5 2>/dev/null)
 if [[ -n "$GIT_LOG" ]]; then
   CONTEXT="${CONTEXT}Recent commits:\n${GIT_LOG}\n\n"
 fi
@@ -285,7 +290,7 @@ fi
 # said what was in flight. In one, the compact snapshot handed a session the ten
 # oldest open items of a 4,689-line TODO.md, four of them in a layer marked
 # dormant; in the other, current state was split over about eight stores.
-_REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+_REPO_ROOT=$(clade_git rev-parse --show-toplevel 2>/dev/null || pwd)
 NOW_FILE=""
 for _rel in docs/NOW.md NOW.md; do
   if [[ -f "$_REPO_ROOT/$_rel" ]]; then NOW_FILE="$_rel"; break; fi
@@ -293,9 +298,9 @@ done
 if [[ -n "$NOW_FILE" ]]; then
   # Age from the last commit that touched it; an uncommitted file has none, so
   # its mtime stands in.
-  _NOW_TS=$(git -C "$_REPO_ROOT" log -1 --format=%ct -- "$NOW_FILE" 2>/dev/null)
+  _NOW_TS=$(clade_git -C "$_REPO_ROOT" log -1 --format=%ct -- "$NOW_FILE" 2>/dev/null)
   if [[ -n "$_NOW_TS" ]]; then
-    _NOW_WHEN="last changed $(git -C "$_REPO_ROOT" log -1 --format=%cs -- "$NOW_FILE" 2>/dev/null)"
+    _NOW_WHEN="last changed $(clade_git -C "$_REPO_ROOT" log -1 --format=%cs -- "$NOW_FILE" 2>/dev/null)"
   else
     _NOW_TS=$(stat -c %Y "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || stat -f %m "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || echo 0)
     _NOW_WHEN="not committed yet"
@@ -537,13 +542,13 @@ if [[ -n "$NEXT_TODO" ]]; then
 fi
 
 # Uncommitted changes
-GIT_STATUS=$(git status --short 2>/dev/null | head -15)
+GIT_STATUS=$(clade_git status --short 2>/dev/null | head -15)
 if [[ -n "$GIT_STATUS" ]]; then
   CONTEXT="${CONTEXT}Uncommitted changes:\n${GIT_STATUS}\n\n"
 fi
 
 # Current branch
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+BRANCH=$(clade_git rev-parse --abbrev-ref HEAD 2>/dev/null)
 if [[ -n "$BRANCH" ]]; then
   CONTEXT="${CONTEXT}Branch: ${BRANCH}\n"
 fi
@@ -556,8 +561,8 @@ fi
 # without it the original branch-and-subject lines are unchanged.
 _KIT_SRC=$(cat "$HOME/.claude/.kit-source-dir" 2>/dev/null || true)
 if [[ -n "$_KIT_SRC" ]]; then
-  _HERE_GIT=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
-  _KIT_GIT=$(cd "$_KIT_SRC" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
+  _HERE_GIT=$(cd "$(clade_git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
+  _KIT_GIT=$(cd "$_KIT_SRC" 2>/dev/null && cd "$(clade_git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
   if [[ -n "$_HERE_GIT" && "$_HERE_GIT" == "$_KIT_GIT" ]]; then
     _RADAR_STATE="${CLADE_RADAR_BRANCH_STATE:-$HOME/.claude/research/radar-branch-state.tsv}"
     _RADAR_DELETE_WEEKS="${CLADE_RADAR_DELETE_AFTER_WEEKS:-4}"
@@ -581,7 +586,7 @@ if [[ -n "$_KIT_SRC" ]]; then
       fi
       [[ -z "$RADAR_BRANCHES" ]] || RADAR_BRANCHES+=$'\n'
       RADAR_BRANCHES+="$_RADAR_LINE"
-    done < <(git for-each-ref --format='%(refname:short)%09%(subject)' 'refs/heads/radar/' 2>/dev/null | head -5)
+    done < <(clade_git for-each-ref --format='%(refname:short)%09%(subject)' 'refs/heads/radar/' 2>/dev/null | head -5)
     if [[ -n "$RADAR_BRANCHES" ]]; then
       CONTEXT="${CONTEXT}Radar edits awaiting review (unattended, never pushed; read with git log -p origin/main..<branch>, then land via PR or delete):\n${RADAR_BRANCHES}\n"
     fi
@@ -694,7 +699,7 @@ if [[ -d "$HANDOFF_DIR" ]]; then
       # conditional and asks for every PR and branch it names to be checked
       # before its "Now" is used.
       _HANDOFF_REF="${TRACKING:-HEAD}"
-      _HANDOFF_SINCE=$(git rev-list --count --since="@${FILE_MTIME}" "$_HANDOFF_REF" 2>/dev/null || echo "?")
+      _HANDOFF_SINCE=$(clade_git rev-list --count --since="@${FILE_MTIME}" "$_HANDOFF_REF" 2>/dev/null || echo "?")
       CONTEXT="${CONTEXT}\n## Handoff from a previous session (written ${AGE_HOURS}h ago; ${_HANDOFF_SINCE} commit(s) on ${_HANDOFF_REF} since) — a snapshot, not the current state\n${HANDOFF_CONTENT}\nIf the user's request continues this work, run \`/pickup\` first; if it does not, leave the handoff alone. Either way, check every PR and branch it names (\`gh pr view <n>\`) before acting on its \"Now\": they may have merged or moved since.\n"
     fi
   fi
@@ -843,8 +848,8 @@ if [[ -f "$KIT_SOURCE_FILE" && -f "$KIT_CHECKSUM_FILE" ]] && ! $CONVERSATION_MOD
 fi
 
 # Revert rate check
-REVERT_COUNT=$(git log --oneline --since="7 days ago" --grep="^Revert" 2>/dev/null | wc -l | tr -d ' ')
-TOTAL_COUNT=$(git log --oneline --since="7 days ago" 2>/dev/null | wc -l | tr -d ' ')
+REVERT_COUNT=$(clade_git log --oneline --since="7 days ago" --grep="^Revert" 2>/dev/null | wc -l | tr -d ' ')
+TOTAL_COUNT=$(clade_git log --oneline --since="7 days ago" 2>/dev/null | wc -l | tr -d ' ')
 if [[ "${TOTAL_COUNT:-0}" -gt 10 && "${REVERT_COUNT:-0}" -gt 0 ]] && ! $CONVERSATION_MODE; then
   REVERT_RATE=$(( REVERT_COUNT * 100 / TOTAL_COUNT ))
   if [[ "$REVERT_RATE" -gt 10 ]]; then
