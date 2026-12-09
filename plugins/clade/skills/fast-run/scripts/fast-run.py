@@ -343,7 +343,9 @@ def run_daemon(run_dir: Path) -> int:
         print(f"fast-run: a dispatcher already runs {run_dir.name}", file=sys.stderr)
         return 0
     if ledgers.run_abandoned(run_dir) is not None:
-        # A supervisor restart that was due when the run was given up ends here.
+        # A supervisor restart that was due when the run was given up ends here. Unlock before the
+        # close, for the reason abandon_run gives.
+        fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
         print(f"fast-run: run {run_dir.name} was abandoned; no dispatcher runs it again", file=sys.stderr)
         return 0
@@ -641,19 +643,25 @@ def abandon_run(run_dir: Path) -> tuple[dict[str, Any], bool]:
             pid = daemon_pid(run_dir)
             raise Refused(f"run {run_dir.name} has a live daemon{f' (pid {pid})' if pid else ''}; "
                           f"`fast-run.py stop --run {run_dir.name}` first") from None
-        running = live_jobs(run_dir)
-        if running:
-            raise Refused(f"run {run_dir.name} has no daemon, but jobs it started still run ("
-                          + "; ".join(running) + f"). Stop them: `fast-run.py resume --run {run_dir.name}`, "
-                          f"then `stop --run {run_dir.name}`, then abandon")
-        state_file = run_dir / "state.json"
-        tasks = json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}
-        released = {key: {"phase": phase, "owns": paths, "worktree": tasks.get(key, {}).get("worktree"),
-                          "branch": tasks.get(key, {}).get("branch"), "pr": tasks.get(key, {}).get("pr")}
-                    for key, (phase, paths) in holds(run_dir).items()}
-        record = {"schema": "clade.fast-run.abandoned/v1", "run_id": run_dir.name,
-                  "abandoned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "released": released}
-        return ledgers.mark_run_abandoned(run_dir, record)
+        try:
+            running = live_jobs(run_dir)
+            if running:
+                raise Refused(f"run {run_dir.name} has no daemon, but jobs it started still run ("
+                              + "; ".join(running) + f"). Stop them: `fast-run.py resume --run {run_dir.name}`, "
+                              f"then `stop --run {run_dir.name}`, then abandon")
+            state_file = run_dir / "state.json"
+            tasks = json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}
+            released = {key: {"phase": phase, "owns": paths, "worktree": tasks.get(key, {}).get("worktree"),
+                              "branch": tasks.get(key, {}).get("branch"), "pr": tasks.get(key, {}).get("pr")}
+                        for key, (phase, paths) in holds(run_dir).items()}
+            record = {"schema": "clade.fast-run.abandoned/v1", "run_id": run_dir.name,
+                      "abandoned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "released": released}
+            return ledgers.mark_run_abandoned(run_dir, record)
+        finally:
+            # Unlock, not only close: a child forked meanwhile (by another thread, before it execs)
+            # holds a copy of this open file, and a close leaves the lock held while that copy lives,
+            # so the next caller read a live daemon (fast-run self-test, a loaded host, 2026-12-08).
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def cmd_abandon(args: argparse.Namespace) -> int:
