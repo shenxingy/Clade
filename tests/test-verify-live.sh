@@ -515,12 +515,11 @@ VL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$VL_JOBS" -gt 8 ]] && VL_JOBS=8
 VL_SELF="$REPO_ROOT/tests/test-verify-live.sh"
 
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
+# with_timeout, not timeout: macOS ships none, and there a mutant ran unbounded.
 run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    VL_MUTANT=1 VL_SCRIPT="${MUT_FILES[$1]}" timeout 180 bash "$VL_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    VL_MUTANT=1 VL_SCRIPT="${MUT_FILES[$1]}" bash "$VL_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  VL_MUTANT=1 VL_SCRIPT="${MUT_FILES[$1]}" with_timeout 180 bash "$VL_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
 
 # shellcheck source=lib/mutant-dispatch.sh
