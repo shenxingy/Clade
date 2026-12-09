@@ -198,9 +198,15 @@ python3 -m mypy --config-file mypy.ini
 #    can_fire/fast_run.py, run as `--self-test --only`) and must turn that
 #    scenario red: run whole, about 68 CPU-seconds each, fast-run's tests took
 #    1,129 s of the 1,563 s self-test mutation job in hosted run 46660668631.
+#    Since 2026-12-08 `pytest-self-tests` is three jobs, CAN_FIRE_SHARD=1/3,
+#    2/3 and 3/3 (every third collected item, conftest.py): whole, it ran
+#    930-1,110 s on a loaded local-CI host against the 900 s step timeout and
+#    killed five green gates. tests/test_can_fire_shards.py (in `pytest`)
+#    fails when the shards overlap, miss an item, or ci.yml drops one.
 cd orchestrator && .venv/bin/python -m pytest tests/ -v --ignore=tests/test_hook_guards_can_fire.py --ignore=tests/test_self_tests_can_fire.py
 cd orchestrator && .venv/bin/python -m pytest tests/test_hook_guards_can_fire.py -v
 cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v
+CAN_FIRE_SHARD=1/3 bash -c 'cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v'   # one shard, as one CI job runs it
 cd orchestrator && .venv/bin/python evals/run_provider_conformance.py
 cd orchestrator && .venv/bin/python evals/run_hack_eval.py
 
@@ -570,8 +576,8 @@ On push/PR to `main`, four workflow files fire:
 
 - `ci.yml` — `syntax-check` (29 gates); Tests split into `pytest` (suite minus
   the two files below, + 2 offline evals), `pytest-hook-guards`
-  (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
-  (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
+  (tests/test_hook_guards_can_fire.py) and `pytest-self-tests-1`..`-3`
+  (tests/test_self_tests_can_fire.py, one third each); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
   `shell-tests-sync` (50 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in

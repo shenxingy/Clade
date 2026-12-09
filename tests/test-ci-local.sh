@@ -1003,68 +1003,8 @@ assert_contains "$(cafter 'Quoted Operator')" "conditional" "a || inside a quote
 assert_contains "$(cafter 'Negated Schedule')" "UNPROVEN — job-level if:" "!(schedule) runs on push: UNPROVEN"
 
 # ─── 8d. pull_request_target is GitHub-side only without push/PR ────
-# A substring test over the raw on: block, comments included, ran a
-# pull_request_target job here when a comment said `pull_request:`, and
-# skipped a workflow that ALSO runs on push.
-TRIG="$SANDBOX/trig"; mkdir -p "$TRIG/.github/workflows"
-cat > "$TRIG/.github/workflows/both.yml" <<'YAML'
-name: Both
-on:
-  push:
-  pull_request_target:   # labels fork PRs as well
-jobs:
-  both:
-    name: Push And Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .both-ran
-YAML
-cat > "$TRIG/.github/workflows/target.yml" <<'YAML'
-name: Target
-on:
-# pull_request: retired when fork PRs needed write scopes
-  pull_request_target:   # was pull_request: before
-    types: [opened]
-jobs:
-  target:
-    name: Target Only
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .target-ran
-YAML
-cat > "$TRIG/.github/workflows/flow.yml" <<'YAML'
-name: Flow
-on: [pull_request_target, issues]
-jobs:
-  flow:
-    name: Flow Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .flow-target-ran
-YAML
-cat > "$TRIG/.github/workflows/quoted.yml" <<'YAML'
-name: Quoted
-"on": pull_request_target
-"jobs":
-  quoted:
-    name: Quoted Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .quoted-target-ran
-YAML
-section "pull_request_target: GitHub-side only when no push/pull_request triggers it"
-rm -f "$TRIG"/.*-ran
-OUT="$(python3 "$RUNNER" --repo "$TRIG" 2>&1)"
-assert_contains "$OUT" "ci-local: 1/1 job(s) passed" "only the workflow that also runs on push ran"
-for j in "Target Only" "Flow Target" "Quoted Target"; do
-  assert_contains "$OUT" "skipped $j: runs on GitHub's side only" "$j is GitHub-side only"
-done
-if [[ -e "$TRIG/.both-ran" ]]; then pass "push + pull_request_target runs here: the push run executes it"
-else fail "push + pull_request_target runs here: the push run executes it" "marker missing"; fi
-for m in target flow-target quoted-target; do
-  if [[ -e "$TRIG/.$m-ran" ]]; then fail "the .$m-ran job did not run here" "it executed"
-  else pass "the .$m-ran job did not run here"; fi
-done
+# shellcheck source=lib/ci-local-trigger.sh
+. "$REPO_ROOT/tests/lib/ci-local-trigger.sh"
 
 # ─── 8e. Gates that are actions are UNPROVEN ────────────────────────
 # A job whose only gate is an action — a lint action, a local composite —
@@ -1184,6 +1124,20 @@ assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
+# ─── 8m. --clean-home keeps the real user base: a pip --user tool imports ─
+section "--clean-home keeps PYTHONUSERBASE; a value already set wins"
+UB="$SANDBOX/userbase"; mkdir -p "$UB/.github/workflows"
+printf 'name: CI\non: [push]\njobs:\n  ub:\n    name: Ub\n    runs-on: ubuntu-latest\n    steps:\n      - name: Show\n        run: printf %%s "$PYTHONUSERBASE" > %s\n' \
+  "$SANDBOX/ub.out" > "$UB/.github/workflows/ci.yml"
+# Without it the step saw a user base under the empty HOME, and ~/.local/bin/mypy
+# crashed with ModuleNotFoundError: four post-edit-check cases red, here only.
+rm -f "$SANDBOX/ub.out"
+env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "$(env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 -m site --user-base)" "a --clean-home step sees the real user base"
+rm -f "$SANDBOX/ub.out"
+PYTHONUSERBASE=/preset/ub python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "/preset/ub" "--clean-home keeps a PYTHONUSERBASE already set"
+
 # ─── 9. Mutations: removing each guard turns this suite red ──────────
 # A clean run and a run with a guard missing print the same "ALL PASSED"
 # unless something removes the guard and looks. Each entry edits ONE guard out
@@ -1230,6 +1184,8 @@ PY
 
 mutation green "no-op control (a comment reworded)" \
   '# On by default since the report-only week' '# On by default since the report-only  week'
+mutation red "the real user base under --clean-home" \
+  'env["PYTHONUSERBASE"] = site.getuserbase()' 'pass'
 mutation red "the reasoned-first order (unmodelled tested before pull_request_target)" \
   '    triggers = workflow_triggers(on_block)
 ' '    if job.unmodelled:

@@ -22,6 +22,8 @@ Options:
 - `--holdout DIR` — acceptance scenarios kept outside the repository (see the
   loop SKILL.md "Holdout scenarios"); pass the absolute path through to
   `loop-runner.sh` unchanged, on `--resume` too
+- `--freeform` — run a goal file with no `- [ ]` items; `loop-runner.sh`
+  refuses such a goal without it. Pass it only when the user asked for it
 
 ---
 
@@ -127,7 +129,19 @@ Hard limits (not overridable by LLM):
    ```
    - Use `.claude/loop-goal-resolved.md` for all subsequent steps
    - Pass `.claude/loop-goal-resolved.md` to `loop-runner.sh` instead of the original
-4. Choose recovery behavior:
+4. **Checklist check** — count the goal's `- [ ]` / `- [x]` lines. With none,
+   `loop-runner.sh` refuses to start (it could never converge). Do not add
+   `--freeform` on your own: offer to rewrite the requirements as `- [ ]` items,
+   and pass `--freeform` only if the user asks for a checkbox-free run
+5. **Production check** — the gates (verify command included) run in place in
+   this checkout. Unless it is already a worktree made for this loop, find out
+   whether it serves production: a running service, process manager entry
+   (`pm2`, systemd `WorkingDirectory`) or web server root pointing into it.
+   If one does, or you cannot tell, create a worktree
+   (`git worktree add ../<name>-loop -b loop/<name>`), resolve the goal path in
+   it and launch from there, or get the lead's explicit confirmation that the
+   checkout serves nothing live. Never launch in place on a production checkout
+6. Choose recovery behavior:
    - No `--resume`: start fresh; stale state/checkpoints are never consumed
    - `--resume`: proceed directly to Step 4; the runner fails closed unless
      checkpoint checkout, goal path, branch, HEAD and `--holdout` directory all
@@ -318,5 +332,5 @@ C. Show me what was done first, then decide  (human: ~3min / Claude: ~2min)
 End every run with one of:
 - ✅ **DONE** — loop launched (background), status shown
 - ⚠ **DONE_WITH_CONCERNS** — loop launched but goal file lacks verification checklist
-- ❌ **BLOCKED** — goal file missing, script not found, or loop stuck after 3 fruitless iterations; details in `.claude/blockers.md`
+- ❌ **BLOCKED** — goal file missing or without `- [ ]` items, checkout serves production and no worktree was made, script not found, or loop stuck after 3 fruitless iterations; details in `.claude/blockers.md`
 - ❓ **NEEDS_CONTEXT** — goal file path not provided or unreadable
