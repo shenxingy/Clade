@@ -220,8 +220,11 @@ run_auto_audit() {
         continue
       fi
 
-      # Skip if already in global CLAUDE.md
-      if rule_exists_in_file "$rule_text" "$global_claude"; then
+      # Skip if already in global CLAUDE.md, or promoted earlier and archived
+      # verbatim by /audit: the jsonl keeps the excerpt, so the next pass
+      # would append it again once /audit had moved it out.
+      if rule_exists_in_file "$rule_text" "$global_claude" \
+         || rule_exists_in_file "$rule_text" "$HOME/.claude/corrections/promoted-archive.md"; then
         continue
       fi
 

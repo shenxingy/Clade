@@ -35,6 +35,9 @@ fail() {
   TESTS_FAILED=$((TESTS_FAILED + 1))
   echo -e "  ${RED}✗${NC} $1"
   [[ -n "${2:-}" ]] && echo -e "    ${RED}→ $2${NC}"
+  # `cond && fail ... || pass ...` is used throughout: without this, a fail
+  # with no detail returned 1 and the `|| pass` fired as well.
+  return 0
 }
 
 assert_contains() {
@@ -266,6 +269,18 @@ assert_contains "$OUT" "spec compliance checker" \
   "withheld excerpts are named, not just counted"
 rm -rf "$H"
 
+# The same re-append on the cross-project path: the jsonl keeps the excerpt
+# after /audit archives the promoted line, so the global promoted-archive.md
+# must count as "already there" too.
+H="$(make_cross_home)"
+echo "- [2026-08-04] real-lesson (deploy-gap): verify source equals deployed before reasoning about behavior [cross-project 2026-08-10]" \
+  > "$H/.claude/corrections/promoted-archive.md"
+run_audit "$H" >/dev/null
+grep -q "real-lesson (deploy-gap)" "$H/.claude/CLAUDE.md" \
+  && fail "cross-project: archived rule re-appended to global CLAUDE.md" \
+  || pass "cross-project: a rule in promoted-archive.md is not promoted again"
+rm -rf "$H"
+
 # ─── Instruction budget on CLAUDE.md promotion ───────────────────────
 # Claude Code loads every instruction file whole and only warns past
 # max(40000, window × 0.05 × chars/token) per file. Nothing here checked it, so
@@ -419,8 +434,8 @@ rm -rf "$H"
 
 echo ""
 if [[ $TESTS_FAILED -eq 0 ]]; then
-  echo -e "  ${GREEN}ALL $TESTS_RUN TESTS PASSED${NC}"
+  echo -e "  ${GREEN}ALL $((TESTS_PASSED + TESTS_FAILED)) TESTS PASSED${NC}"
 else
-  echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $TESTS_RUN total"
+  echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $((TESTS_PASSED + TESTS_FAILED)) total"
 fi
 exit $TESTS_FAILED
