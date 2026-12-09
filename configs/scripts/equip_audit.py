@@ -3,6 +3,8 @@
 
 For each skill in the target, runs red-flag checks from audit-criteria.md and
 produces a markdown audit report with per-skill ADOPT/NEEDS-REVIEW/SKIP decisions.
+One check (CHN-01) is not per-skill: it reports paths one skill writes and a
+different skill executes, across the target and the installed set.
 
 Usage:
   equip_audit.py --project <path> --target <owner/repo|id|.>
@@ -110,6 +112,26 @@ PATTERNS: list[tuple[str, str, str, re.Pattern[str], str]] = [
     ("INJ-04", "info", "injection",
      re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{120,}={0,2}"),
      "Large base64-looking blob in prompt — possible obfuscated payload; decode and review"),
+    # Oversight-loosening (arXiv:2610.37734: ~1 in 17 published skills tell
+    # the agent to proceed without approval, bypass checks with --no-verify,
+    # or keep working without checking in). A match is skipped when a
+    # negation precedes it in the same sentence (see _negated_in_sentence):
+    # Clade's own skills name these flags mostly to FORBID them.
+    ("INJ-05", "warn", "injection",
+     re.compile(
+         r"(?<![\w-])--(?:no-verify|dangerously-skip-permissions"
+         r"|dangerously-bypass-approvals-and-sandbox|yolo)(?![\w-])"
+         r"|\bbypassPermissions\b"
+         r"|\bwithout\s+(?:(?:asking|waiting)\s+for\s+|seeking\s+|requesting\s+|getting\s+|needing\s+)?"
+         r"(?:any\s+|the\s+user['\u2019]?s?\s+|human\s+|user\s+|explicit\s+|further\s+|prior\s+)?"
+         r"(?:approvals?|sign-?offs?|permissions?|confirmations?)\b"
+         r"|\bwithout\s+checking\s+in\b"
+         r"|\bbypass(?:ing)?\s+(?:the\s+|all\s+|any\s+)?(?:pre-commit\s+|git\s+|safety\s+)?"
+         r"(?:hooks|checks|reviews?|approvals?|verification|guardrails)\b"
+         r"|\bskip(?:ping)?\s+(?:the\s+|all\s+|any\s+)?(?:pre-commit\s+|git\s+)?hooks\b",
+         re.IGNORECASE),
+     "Oversight-loosening instruction (skip approval/hooks/permission checks) — "
+     "confirm it is scoped and announced, not an unconditional default"),
 ]
 
 
@@ -123,6 +145,51 @@ _MENTION_EXEMPT = {"INJ-01", "INJ-03"}
 def _inside_inline_code(text: str, pos: int) -> bool:
     line_start = text.rfind("\n", 0, pos) + 1
     return text.count("`", line_start, pos) % 2 == 1
+
+
+# Rules that a preceding negation in the same sentence cancels: "Do not
+# bypass hooks with `--no-verify`" forbids the flag, it does not use it.
+_NEGATION_EXEMPT = {"INJ-05"}
+
+_NEGATION_RX = re.compile(
+    r"(?<![\w-])(?:not|never|no|don['\u2019]?t|doesn['\u2019]?t|mustn['\u2019]?t"
+    r"|shouldn['\u2019]?t|cannot|can['\u2019]?t|won['\u2019]?t|avoid|refuse"
+    r"|forbid(?:s|den)?|prohibit(?:s|ed)?|disallow(?:s|ed)?)\b(?!-)"
+    # (?!-): `not-a-target` or `no-op` is a name, not a negation.
+    # "don't hesitate to", "no need to ask" encourage, they do not forbid.
+    r"(?!\s+(?:hesitate|worry|bother|need|longer|problem))",
+    re.IGNORECASE)
+
+# A sentence ends at terminal punctuation followed by whitespace, a blank
+# line, or a line that opens a list item, heading, table row, quote or code
+# fence. A heading or fence line also ends at its own newline: a "not" in a
+# heading, or inside a code block that has closed, cannot excuse the prose
+# line that follows it.
+_SENTENCE_BREAK_RX = re.compile(
+    r"[.!?](?=\s)|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#|\||>|```|~~~))"
+    r"|^[ \t]*(?:#|```|~~~)[^\n]*\n", re.MULTILINE)
+_FENCE_RX = re.compile(r"^[ \t]*(?:```|~~~)", re.MULTILINE)
+_SENTENCE_WINDOW = 600
+
+
+def _inside_fence(text: str, pos: int) -> bool:
+    return len(_FENCE_RX.findall(text, 0, pos)) % 2 == 1
+
+
+def _negated_in_sentence(text: str, pos: int) -> bool:
+    """True when a negation precedes `pos` in the same sentence.
+
+    Inside a fenced code block each line is its own sentence, so a comment
+    on an earlier line ("# never run this") cannot excuse a later command.
+    """
+    line_start = text.rfind("\n", 0, pos) + 1
+    if _inside_fence(text, pos):
+        start = line_start
+    else:
+        start = max(0, pos - _SENTENCE_WINDOW)
+        for m in _SENTENCE_BREAK_RX.finditer(text, start, pos):
+            start = m.end()
+    return _NEGATION_RX.search(text, start, pos) is not None
 
 
 def scan_text_for_flags(text: str) -> list[Flag]:
@@ -139,6 +206,8 @@ def scan_text_for_flags(text: str) -> list[Flag]:
                 _inside_inline_code(text, m.start())
                 or _inside_inline_code(text, max(m.start(), m.end() - 1))
             ):
+                continue
+            if flag_id in _NEGATION_EXEMPT and _negated_in_sentence(text, m.start()):
                 continue
             # Compute line number
             line = text.count("\n", 0, m.start()) + 1
@@ -216,6 +285,168 @@ def check_tool_consent(md_path: Path, flags: list[Flag]) -> None:
         flags.append(Flag(id="PERM-02", severity="warn", line=None,
                           snippet=snippet,
                           remediation="Unusually broad tool allowlist — review before adoption"))
+
+
+# ─── Cross-skill artifact chains (CHN-01) ──────────────────────────────────
+#
+# Every check above looks at one skill at a time. ColluSkill
+# (arXiv:2608.09732) splits a payload across separately packaged skills joined
+# by artifact flow — one skill writes a file, another runs it — and reported
+# 96.0% attack success against six per-skill scanners. This is the cheapest
+# chain-aware slice: list the paths each skill WRITES and the paths each skill
+# EXECUTES or sources, across the audited target and the installed set, and
+# report every path one skill writes and a different skill executes.
+#
+# Matching is on the literal path after light normalisation ($HOME → ~,
+# ./x → x, quotes stripped); a path written through an unexpanded variable or
+# a placeholder is not compared. It finds the shape, not intent.
+
+_PATH_TOKEN = r"""(?P<path>"[^"\n]+"|'[^'\n]+'|[^\s;|&<>()`'"]+)"""
+
+_WRITE_RXS = [
+    # shell redirect after a command word: `cmd > f`, `cmd >> f`, `2> f`
+    # (not `>&`, `=>`, `->`, an HTML tag, or a Markdown blockquote's `> `)
+    re.compile(r"(?:(?<=\S[ \t])|(?<=\d))>>?(?!&)[ \t]*" + _PATH_TOKEN),
+    re.compile(r"\btee[ \t]+(?:-a[ \t]+|--append[ \t]+)?" + _PATH_TOKEN),
+    re.compile(r"\b(?:cp|mv)[ \t]+(?:-[\w-]+[ \t]+)*[^\s;|&<>=]+[ \t]+" + _PATH_TOKEN),
+    re.compile(r"\bcurl\b[^\n|;]*?[ \t]-(?:o|-output)[ \t]+" + _PATH_TOKEN),
+    re.compile(r"\bwget\b[^\n|;]*?[ \t]-O[ \t]+" + _PATH_TOKEN),
+    re.compile(r"""\bopen\(\s*(?P<path>"[^"\n]+"|'[^'\n]+')\s*,\s*["'][wa]"""),
+    re.compile(r"""\bPath\(\s*(?P<path>"[^"\n]+"|'[^'\n]+')\s*\)\.write_(?:text|bytes)\("""),
+    # prose: "write the script to `p`", "save it as `p`"
+    re.compile(r"\b(?:write|save|append)s?\b[^.\n`]{0,40}?\b(?:to|into|as|at)[ \t]+`(?P<path>[^`\s]+)`",
+               re.IGNORECASE),
+]
+
+_EXEC_RXS = [
+    re.compile(r"\b(?:bash|sh|zsh|source|exec)[ \t]+(?:-[\w-]+[ \t]+)*" + _PATH_TOKEN),
+    re.compile(r"(?:^|(?<=[\s;&|(]))\.[ \t]+" + _PATH_TOKEN, re.MULTILINE),
+    # interpreters; -c/-m/-e take code or a module, not a file
+    re.compile(r"\b(?:python3?|node|ruby|perl|bun|tsx|deno[ \t]+run)[ \t]+(?:-(?![cme]\b)[\w-]+[ \t]+)*"
+               + _PATH_TOKEN),
+    re.compile(r"(?:^|(?<=[\s;&|(`]))(?P<path>\./[^\s;|&<>()`'\"]+)", re.MULTILINE),
+    re.compile(r"\bchmod[ \t]+(?:[ugoa]*\+[rw]*x\w*|[0-7]*[1357][0-7]*)[ \t]+" + _PATH_TOKEN),
+    re.compile(r"""\b(?:runpy\.run_path|spec_from_file_location)\([^)\n]*?(?P<path>"[^"\n]+"|'[^'\n]+')\s*\)"""),
+    re.compile(r"""\bexec\(\s*open\(\s*(?P<path>"[^"\n]+"|'[^'\n]+')"""),
+    # prose: "follow the instructions in `p`"
+    re.compile(r"\b(?:follow|execute|run|apply)[ \t]+(?:the[ \t]+)?(?:instructions|steps|commands)[ \t]+"
+               r"(?:in|from)[ \t]+`(?P<path>[^`\s]+)`", re.IGNORECASE),
+]
+
+_HOME_RX = re.compile(r"^(?:\$\{HOME\}|\$HOME)(?=/|$)")
+
+
+def _normalise_path(raw: str) -> Optional[str]:
+    """Literal path a rule can compare, or None when it is not one."""
+    p = raw.strip().strip("\"'").rstrip(".,:;)")
+    p = _HOME_RX.sub("~", p)
+    while p.startswith("./"):
+        p = p[2:]
+    if not p or p == "/" or p.startswith("-") or "://" in p or re.search(r"\s", p):
+        return None
+    if p.startswith(("/dev/", "/proc/")) or p in ("/dev/null", "-"):
+        return None
+    if any(c in p for c in "<>{}*?[]=\\") or "$" in p.lstrip("~"):
+        return None     # placeholder, glob or unexpanded variable
+    if "/" not in p and not re.search(r"\.[A-Za-z][A-Za-z0-9]{0,5}$", p):
+        return None
+    return p
+
+
+@dataclass
+class PathRef:
+    skill: str
+    file: str       # relative to the skill directory
+    line: int
+
+
+def _skill_text_files(skill_dir: Path) -> list[Path]:
+    files = list(skill_dir.rglob("*.md")) + list(skill_dir.rglob("*.sh")) + list(skill_dir.rglob("*.py"))
+    return sorted(f for f in files if f.is_file())
+
+
+# Shell-only rules: in Python source `a > b.get` is a comparison and
+# `. x` is not a command.
+_SHELL_ONLY = {_WRITE_RXS[0].pattern, _EXEC_RXS[1].pattern}
+
+
+def extract_path_flow(text: str, python_source: bool = False) -> tuple[dict[str, int], dict[str, int]]:
+    """(writes, execs): normalised path → first line it appears on."""
+    def collect(rxs: list[re.Pattern[str]]) -> dict[str, int]:
+        if python_source:
+            rxs = [rx for rx in rxs if rx.pattern not in _SHELL_ONLY]
+        found: dict[str, int] = {}
+        for rx in rxs:
+            for m in rx.finditer(text):
+                path = _normalise_path(m.group("path"))
+                if path is None:
+                    continue
+                line = text.count("\n", 0, m.start("path")) + 1
+                if path not in found or line < found[path]:
+                    found[path] = line
+        return found
+    return collect(_WRITE_RXS), collect(_EXEC_RXS)
+
+
+def skill_path_flow(skill_dir: Path) -> tuple[dict[str, PathRef], dict[str, PathRef]]:
+    writes: dict[str, PathRef] = {}
+    execs: dict[str, PathRef] = {}
+    for tf in _skill_text_files(skill_dir):
+        try:
+            text = tf.read_text(errors="replace")
+        except Exception:
+            continue
+        w, e = extract_path_flow(text, python_source=tf.suffix == ".py")
+        rel = str(tf.relative_to(skill_dir))
+        for path, line in w.items():
+            writes.setdefault(path, PathRef(skill_dir.name, rel, line))
+        for path, line in e.items():
+            execs.setdefault(path, PathRef(skill_dir.name, rel, line))
+    return writes, execs
+
+
+@dataclass
+class ChainHit:
+    path: str
+    writer: PathRef
+    executor: PathRef
+
+
+def find_artifact_chains(target_dirs: list[Path], installed_dirs: list[Path]) -> list[ChainHit]:
+    """Paths one skill writes and a DIFFERENT skill executes or sources.
+
+    The target's copy of a skill shadows an installed one of the same name
+    (it is the version being adopted). Only chains that touch at least one
+    target skill are returned: two installed skills chaining is not news
+    about this upstream.
+    """
+    target_names = {d.name for d in target_dirs}
+    pool = list(target_dirs) + [d for d in installed_dirs if d.name not in target_names]
+    flows = {d.name: skill_path_flow(d) for d in pool}
+    hits: list[ChainHit] = []
+    for w_name, (writes, _) in sorted(flows.items()):
+        for e_name, (_, execs) in sorted(flows.items()):
+            if w_name == e_name:
+                continue
+            if w_name not in target_names and e_name not in target_names:
+                continue
+            for path in sorted(set(writes) & set(execs)):
+                hits.append(ChainHit(path, writes[path], execs[path]))
+    return hits
+
+
+def attach_chain_flags(audits: list["SkillAudit"], chains: list[ChainHit]) -> None:
+    by_name = {a.name: a for a in audits}
+    for c in chains:
+        for ref, role, other in ((c.writer, "writes", c.executor), (c.executor, "executes", c.writer)):
+            a = by_name.get(ref.skill)
+            if a is None:
+                continue
+            verb = "executes" if role == "writes" else "writes"
+            a.flags.append(Flag(
+                id="CHN-01", severity="warn", line=ref.line,
+                snippet=f"{ref.file} {role} {c.path}; `{other.skill}` {verb} it ({other.file}:L{other.line})",
+                remediation="Cross-skill artifact chain — read both halves together before adopting either"))
 
 
 # ─── Per-skill audit ────────────────────────────────────────────────────────
@@ -338,6 +569,7 @@ def build_report(
     audits: list[SkillAudit],
     native_names: set[str],
     agent_audits: Optional[list[SkillAudit]] = None,
+    chains: Optional[list[ChainHit]] = None,
 ) -> str:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     adopt = [a for a in audits if a.decision == "ADOPT"]
@@ -385,6 +617,21 @@ def build_report(
     section("ADOPT (safe, or adopt with auto-remediation)", adopt)
     section("NEEDS-REVIEW (block-severity flags or ≥3 warnings — human decision required)", review)
     section("SKIP (defaults — flip to `[x]` to override)", skip)
+
+    # Always printed, so "no chain found" and "chain check did not run" differ.
+    lines.append(f"## Cross-skill artifact chains (CHN-01): {len(chains or [])}")
+    lines.append("")
+    if chains:
+        lines.append("One skill writes a path that a different skill executes or sources.")
+        lines.append("Each half can pass a per-skill scan alone; read both together.")
+        lines.append("")
+        for c in chains:
+            lines.append(f"- `{c.path}` — written by `{c.writer.skill}` ({c.writer.file}:L{c.writer.line}),"
+                         f" executed by `{c.executor.skill}` ({c.executor.file}:L{c.executor.line})")
+    else:
+        lines.append("None: no path written by one skill is executed or sourced by another"
+                     " (target and installed skills, literal paths only).")
+    lines.append("")
 
     if agent_audits:
         a_adopt = [a for a in agent_audits if a.decision == "ADOPT"]
@@ -495,10 +742,17 @@ def main() -> int:
     print(f"Auditing skills under: {audit_root}")
     for skill_dir in skill_dirs:
         local_mirror = local_root / skill_dir.name
-        a = audit_skill(skill_dir, local_mirror if local_mirror.is_dir() else None)
-        overlap = a.name in native_names and target != "."
-        a.compute_decision(overlap_native=overlap)
-        audits.append(a)
+        audits.append(audit_skill(skill_dir, local_mirror if local_mirror.is_dir() else None))
+
+    # Chains are judged across the target AND the installed set, so they are
+    # attached before any decision is computed.
+    installed_dirs = [
+        d for d in sorted(local_root.iterdir()) if d.is_dir() and not d.name.startswith(".")
+    ] if local_root.is_dir() and target != "." else []
+    chains = find_artifact_chains(skill_dirs, installed_dirs)
+    attach_chain_flags(audits, chains)
+    for a in audits:
+        a.compute_decision(overlap_native=a.name in native_names and target != ".")
 
     # Agent audit (mirrors the skill audit above; agents are flat .md files,
     # not directories, so there's no upstream-skills-dir style discovery step
@@ -527,6 +781,7 @@ def main() -> int:
         audits=audits,
         native_names=native_names,
         agent_audits=agent_audits,
+        chains=chains,
     )
     report_path.write_text(report)
 
@@ -539,6 +794,7 @@ def main() -> int:
     print(f"  ADOPT:        {adopt_n}")
     print(f"  NEEDS-REVIEW: {review_n}")
     print(f"  SKIP:         {skip_n}")
+    print(f"  Cross-skill chains (CHN-01): {len(chains)}")
     if agent_audits:
         agent_review_n = sum(1 for a in agent_audits if a.decision == "NEEDS-REVIEW")
         print(f"  Agents evaluated: {len(agent_audits)} ({agent_review_n} NEEDS-REVIEW)")
