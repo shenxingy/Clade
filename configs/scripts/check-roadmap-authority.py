@@ -290,11 +290,21 @@ def main() -> int:
 
     open_count = len(_open_boxes((REPO_ROOT / AUTHORITY).read_text(encoding="utf-8")))
     others = ", ".join(n for n in ROADMAP_DOCS if n != AUTHORITY)
+    if _tracked(DOCS_DIR) is None:
+        # Without git there is no tracked set, so the plan/goal and index rules
+        # yielded nothing. Say so: an unchecked rule must not read as a pass.
+        tracked_rules = (
+            f"plan/goal role lines and the {DOCS_INDEX} index NOT checked "
+            f"(git unavailable)"
+        )
+    else:
+        tracked_rules = (
+            f"{len(_role_dir_docs())} plan/goal file(s) state theirs; "
+            f"{DOCS_INDEX} links every docs/ entry"
+        )
     print(
         f"Roadmap authority OK: {AUTHORITY} carries {open_count} open item(s); "
-        f"{others} carry none and each states its role; "
-        f"{len(_role_dir_docs())} plan/goal file(s) state theirs; "
-        f"{DOCS_INDEX} links every docs/ entry."
+        f"{others} carry none and each states its role; {tracked_rules}."
     )
     return 0
 

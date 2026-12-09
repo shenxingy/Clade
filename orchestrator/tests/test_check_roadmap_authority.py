@@ -145,6 +145,24 @@ def test_missing_index_fails(repo: Path) -> None:
     assert "docs/README.md: missing" in result.stderr
 
 
+def test_without_git_the_tracked_rules_say_not_checked(repo: Path, tmp_path: Path) -> None:
+    # No git on PATH: rules 2 (plans/goals) and 4 have nothing to compare, and
+    # the pass line must not claim they held.
+    _write(repo, "docs/new-guide.md", "# Unindexed, invisible without git\n")
+    nobin = tmp_path / "nobin"
+    nobin.mkdir()
+    result = subprocess.run(
+        [sys.executable, str(repo / "configs" / "scripts" / SCRIPT.name)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={"PATH": str(nobin)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "NOT checked (git unavailable)" in result.stdout
+    assert "links every docs/ entry" not in result.stdout
+
+
 def test_this_repository_passes() -> None:
     result = subprocess.run(
         [sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=60
