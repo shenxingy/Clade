@@ -359,7 +359,12 @@ refits now. Nothing leaves the machine.
 those go quiet while the main thread waits on background work. `install.sh`
 therefore sets `statusLine.refreshInterval` to 10 seconds, and keeps a value you
 set yourself. Each refresh is one `python3` call that reads the end of the
-transcript, not all of it.
+transcript, not all of it, and from the second refresh on only what was appended
+since the last: a small per-transcript cache in the per-user runtime dir
+(`task-eta-tail/` under `$XDG_RUNTIME_DIR/clade`, else under `${TMPDIR:-/tmp}/clade-<uid>`)
+records where the last read stopped and which lines of the window mattered. Its
+answer is the uncached read's; the self-test compares the two after every line
+of a growing transcript.
 
 **It fails soft.** No python3, no transcript, a malformed line or a call over
 one second prints nothing for this segment and leaves the rest of
@@ -417,7 +422,7 @@ clade/
 │   ├── hooks/               # 37 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 84 Python utilities
+│   └── scripts/             # 45 shell + 86 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER
