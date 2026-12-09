@@ -200,12 +200,12 @@ _cd_redact_prompt() {
       return 0
     fi
   fi
-  # Degraded path: DETECT and withhold, never substitute. A sed replacement
-  # with these patterns would mask only the matched prefix and leave the rest
-  # of the token on disk — `sk_` + 48 hex loses 32 chars and keeps 16 — and a
-  # partial credential is still a credential. It also cannot reach a PEM body,
-  # which sed sees one line at a time. Dropping the text of one correction is
-  # cheaper than persisting any part of a key.
+  # Degraded path: DETECT and withhold, never substitute. The PEM pattern
+  # matches only the `-----BEGIN … PRIVATE KEY-----` line, and sed sees one line
+  # at a time, so a sed replacement would leave the key body on disk — and a
+  # partial credential is still a credential. (Until the quantifiers became
+  # open-ended {N,}, a substitution also kept a long token's tail.) Dropping the
+  # text of one correction is cheaper than persisting any part of a key.
   printf '%s' "$text" | grep -qE -e "$CD_SECRET_ERE" 2>/dev/null
   rc=$?
   if [[ $rc -eq 0 ]]; then
@@ -373,16 +373,25 @@ fi
 # been a no-op for an unknown length of time and nobody could tell, because a
 # counter that stops counting looks exactly like a quiet week. Keep the backup
 # out of corrections/, which may be a sync store: its conflict markers otherwise
-# refuse every later push. No private runtime root means no backup, never a
-# fallback into the synced directory. Resolve it only on this rare corrupt path.
+# refuse every later push. It may be the only copy, so it goes to the per-user
+# state dir, which survives a reboot; the runtime root (tmpfs or /tmp, cleared at
+# boot) is the fallback. Neither means no backup, and a dir that resolves inside
+# corrections/ (an XDG_STATE_HOME pointed there) is refused, never a fallback
+# into the synced directory. Resolve it only on this rare corrupt path.
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null \
    && ! jq -e . "$STATS_FILE" >/dev/null 2>&1; then
   if source "$LIBDIR/runtime-dir.sh" 2>/dev/null \
-     && _CD_CORRUPT_DIR=$(clade_state_dir corrupt-backups 2>/dev/null); then
-    cp -f "$STATS_FILE" \
-      "$_CD_CORRUPT_DIR/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+     && { _CD_CORRUPT_DIR=$(clade_persistent_state_dir corrupt-backups 2>/dev/null) \
+          || _CD_CORRUPT_DIR=$(clade_state_dir corrupt-backups 2>/dev/null); }; then
+    _CD_SYNC_P=$(cd "${STATS_FILE%/*}" 2>/dev/null && pwd -P)
+    _CD_BACKUP_P=$(cd "$_CD_CORRUPT_DIR" 2>/dev/null && pwd -P)
+    case "$_CD_BACKUP_P/" in
+      "/"|"$_CD_SYNC_P"/*) ;;
+      *) cp -f "$STATS_FILE" \
+           "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true ;;
+    esac
   fi
-  unset _CD_CORRUPT_DIR
+  unset _CD_CORRUPT_DIR _CD_SYNC_P _CD_BACKUP_P
   printf '%s\n' "$_STATS_SEED" > "$STATS_FILE"
 fi
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
