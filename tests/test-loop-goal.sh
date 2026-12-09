@@ -352,7 +352,15 @@ if [[ "${STUB_KILL_PARENT:-false}" == "true" ]]; then kill -TERM "$PPID"; exit 0
 exit 2
 EOF
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_ROOT/bin/gh"
-chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh"
+# start.sh refuses to start at 95% disk use, and that is the HOST's disk: on a
+# 3.6 TB volume 95% full (186 GB free) these four checks failed on every run
+# while passing everywhere else. A stub df keeps them about the goal handling.
+cat > "$TEST_ROOT/bin/df" <<'DF'
+#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "stub 1000 500 500 50% /"
+DF
+chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh" "$TEST_ROOT/bin/df"
 run_start() {
   rm -f "$TEST_ROOT/stub-argv" "$TEST_ROOT/stub-goal"
   (
