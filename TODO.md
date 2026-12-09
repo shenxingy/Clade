@@ -4974,7 +4974,7 @@ jobs at once (#314), measured 2026-11-28.
   mutation stays green on macOS 26 (arm64), on `main` and on #316's branch, so
   that guard is claimed and not checked there. On Linux the mutation turns the
   suite red. Find why the race case does not need the guard on that host.
-- [ ] 🔵 **Ten more suites call a bare `timeout`, which a stock Mac lacks.**
+- [x] 🔵 **Ten more suites call a bare `timeout`, which a stock Mac lacks.**
   macOS ships neither `timeout` nor Homebrew's `gtimeout`. Stock
   `tests/test-worktree-env.sh` failed 16 of 41 cases on macOS 26 that way, and
   passed 41 of 41 with a stand-in. The same suites without a `timeout`:
@@ -4984,12 +4984,14 @@ jobs at once (#314), measured 2026-11-28.
   Mac except `test-worktree-env`. Fix: source `tests/lib/with-timeout.sh`, as
   `test-ensure-dev-server.sh` does. A suite that reads timeout's exit 124 needs
   care, because the perl fallback's killed command exits 142.
-- [ ] 🟡 **Record each head's `ci-local.py` gate where the PR paths can check
+  Done 2026-12-09 (#424): the suites go through `with_timeout`, and
+  `orchestrator/tests/test_with_timeout.py` fails on any new bare call; the
+  calls it still allows are the open item below.
+- [x] 🟡 **Record each head's `ci-local.py` gate where the PR paths can check
   it.** Without `--record`, `land-pr.py` reads `<git common dir>/clade-gate/<head
   sha>.json`, but `ci-local.py` saves nothing there, so `committer`,
   `/create-pr` or a hook cannot ask whether a head passed before it is pushed.
-  PR #420 ("save each run's gate record where land-pr looks") is open; tick this
-  when it merges.
+  Done 2026-12-09 (#420): every `ci-local.py` run saves its record there.
 - [ ] 🟡 **A direct `gh pr create` on an ungated head is unguarded.** `committer`
   lets the first push of a branch through when the branch has no PR yet, and
   only `/create-pr`'s prose checks the gate record, so a `gh pr create` typed by
@@ -5000,14 +5002,14 @@ jobs at once (#314), measured 2026-11-28.
 - [ ] 🔵 **`gate_record.py check --head <short sha>` reports "no gate record".**
   It looks up a file named by the SHA as given, so a short SHA never finds a
   record saved under the full one. Resolve the head with `git rev-parse` first.
-  In #420's code.
+  In #420's code (merged).
 - [ ] 🔵 **Root `CLAUDE.md` § Commits does not mention `committer`'s open-PR
   hold.** The paragraph lists when `committer` pushes and when it holds; the
-  hold that arrives with the gate record (#420) is not in it. Update it when
-  #420 merges.
+  hold that arrived with the gate record (#420) is not in it.
 - [ ] 🔵 **`tests/test-loop.sh` keeps 16 bare `timeout` calls, and
-  `tests/test-ci-local.sh`'s one runs unbounded on a Mac.** The pending
-  bare-timeout PR pins `test-loop.sh`'s 16 in `KNOWN` of
+  `tests/test-ci-local.sh`'s one runs unbounded on a Mac.** #424 pins
+  `test-loop.sh`'s 16 (and one each in `test-pre-tool-guardian.sh` and
+  `lib/guardian-trap-cases.sh`) in `KNOWN` of
   `orchestrator/tests/test_with_timeout.py`, so they still fail where no
   `timeout` exists. `test-ci-local.sh` guards its one call (the mutant runner)
   on `timeout` being present, so on a stock Mac it runs with no bound. Route
