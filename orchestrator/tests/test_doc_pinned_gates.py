@@ -179,16 +179,14 @@ _WEB_LINT_WORKFLOW = _WORKFLOW + """\
 
 
 def test_ci_checklist_names_the_web_lint_job_the_doc_omits(tmp_path):
-    script = _ci_tree(tmp_path, "# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n",
-                      workflow=_WEB_LINT_WORKFLOW)
+    script = _ci_tree(tmp_path, _FOO_DOC, workflow=_WEB_LINT_WORKFLOW)
     result = _run(script, cwd=tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "npm run lint  (enforced by ci.yml:web-lint)" in result.stderr
 
 
 def test_ci_checklist_passes_when_the_doc_names_the_web_lint_job(tmp_path):
-    doc = ("# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n"
-           "(cd orchestrator/web && npm ci && npm run lint)\n")
+    doc = _FOO_DOC + "(cd orchestrator/web && npm ci && npm run lint)\n"
     script = _ci_tree(tmp_path, doc, workflow=_WEB_LINT_WORKFLOW)
     result = _run(script, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
