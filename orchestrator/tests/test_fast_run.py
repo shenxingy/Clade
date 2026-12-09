@@ -17,6 +17,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -84,7 +85,15 @@ def test_ci_local_accepts_the_dispatchers_command_line(monkeypatch):
 
 
 def help_run(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    # stdout goes to a file, not a pipe. Captured through a pipe on a loaded gate
+    # host (2026-12-09), claude's help exited 0 after 8,190 of its 22,432 bytes,
+    # cutting --model and --verbose; a rerun read it whole, and 60 piped runs at
+    # once here never cut it. Node writes a file synchronously, so whatever ended
+    # that output early, a file holds all of it.
+    with tempfile.TemporaryFile("w+") as out:
+        done = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+        out.seek(0)
+        return subprocess.CompletedProcess(argv, done.returncode, out.read(), done.stderr)
 
 
 def help_text(argv: list[str]) -> str:
@@ -125,9 +134,8 @@ def test_each_agent_cli_takes_the_flags_its_adapter_passes(runtime, tmp_path):
     out = help_run(HELP[runtime])
     text = out.stdout + out.stderr
     missing = [f for f in flags if f not in text]
-    # Twice on loaded gate hosts (2026-12-08) claude's help lacked flags a rerun
-    # found, and 40 parallel runs here never did: say what was read, not only what
-    # was missing, so the next occurrence names its cause.
+    # Say what was read, not only what was missing: this message is how the
+    # truncation in help_run was found.
     assert not missing, (f"the installed {runtime} no longer documents {missing}; "
                          f"{shutil.which(runtime)} exited {out.returncode} with "
                          f"{len(out.stdout)}+{len(out.stderr)} bytes, starting: {text[:400]!r}")
