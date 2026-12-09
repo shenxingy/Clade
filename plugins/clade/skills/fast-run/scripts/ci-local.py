@@ -181,7 +181,7 @@ import ci_local_runner as runner  # noqa: E402
 try:  # the record store; an install that predates it still gates
     import gate_record  # noqa: E402
 except ImportError:
-    gate_record = None
+    gate_record = None  # type: ignore[assignment]
 
 # ─── Workflow parsing ────────────────────────────────────────────────────────
 # Line-based, not a YAML parser: configs/scripts/ is stdlib-only and workflow
