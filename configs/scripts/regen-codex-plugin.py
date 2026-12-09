@@ -227,8 +227,9 @@ SKILL_TEXT_REPLACEMENTS = {
 DECLARED_RESOURCES = {
     "artifact": (
         (REPO_ROOT / "configs/scripts/artifact-lint.py", Path("scripts/artifact-lint.py")),
-        # artifact-lint.py imports its eval-claim check from beside it.
+        # artifact-lint.py imports its eval-claim and --contrast checks from beside it.
         (REPO_ROOT / "configs/scripts/artifact_lint_eval.py", Path("scripts/artifact_lint_eval.py")),
+        (REPO_ROOT / "configs/scripts/artifact_lint_contrast.py", Path("scripts/artifact_lint_contrast.py")),
         (REPO_ROOT / "configs/scripts/design-lint.py", Path("scripts/design-lint.py")),
         # design-lint.py imports both from beside it.
         (REPO_ROOT / "configs/scripts/design_lint_common.py", Path("scripts/design_lint_common.py")),
@@ -291,6 +292,7 @@ DECLARED_RESOURCES = {
             "fast_run_procs.py",
             "fast_run_selftest.py",
             "fast_run_selftest_base.py",
+            "fast_run_selftest_runs.py",
             "ci-local.py",
             "ci_local_runner.py",
             "gate_record.py",

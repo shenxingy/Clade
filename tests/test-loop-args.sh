@@ -126,8 +126,8 @@ check "--max-cost is accepted" "$([[ "$OUT" != *"Unknown option"* ]] && echo yes
   "$(grep -o 'Unknown option.*' <<< "$OUT" | head -1)"
 
 OUT="$(bash "$RUNNER" --help 2>&1 || true)"
-check "--max-runtime is documented in usage" "$(has -- '--max-runtime')" "missing from --help"
-check "--max-cost is documented in usage" "$(has -- '--max-cost')" "missing from --help"
+check "--max-runtime is documented in usage" "$(has '--max-runtime')" "missing from --help"
+check "--max-cost is documented in usage" "$(has '--max-cost')" "missing from --help"
 
 section "--model and --worker-model reach every node"
 
@@ -184,6 +184,38 @@ done <<'PAIRS'
 PAIRS
 check "no documented override targets a readonly variable" \
   "$([[ -z "$READONLY_OVERRIDES" ]] && echo yes || echo no)" "readonly:$READONLY_OVERRIDES"
+
+section "--freeform waives the checklist refusal"
+
+# A goal with no '- [ ]' line is refused at start (it could never converge);
+# --freeform is the waiver start.sh passes for its ===TASK=== goals. The flag
+# must parse on either side of the goal, appear in --help, and show in the
+# dry-run plan — which is the only place a user sees the refusal coming.
+PROSE="$WORK/prose.md"
+printf '# Goal: prose only\n\nMake the README friendlier.\n' > "$PROSE"
+
+run_dry "$PROSE" --dry-run
+check "dry run warns a checkbox-free goal will be refused" "$(has 'refused at start')" \
+  "$(grep -o 'Planned tasks:.*' <<< "$OUT" | head -1)"
+
+run_dry "$PROSE" --freeform --dry-run
+check "--freeform is accepted (no unknown-flag warning)" \
+  "$([[ $RC -eq 0 && "$OUT" != *"Unknown flag"* ]] && echo yes || echo no)" "rc=$RC"
+check "--freeform after the goal plans the goal as freeform" \
+  "$(has 'freeform (no checklist items')" "$(grep -o 'Planned tasks:.*' <<< "$OUT" | head -1)"
+
+run_dry --freeform --dry-run "$PROSE"
+check "--freeform before the goal still parses the goal file" "$(has '0 open / 0 total')" \
+  "$(grep -o 'Goal items:.*' <<< "$OUT" | head -1)"
+check "--freeform before the goal plans the goal as freeform" \
+  "$(has 'freeform (no checklist items')" "$(grep -o 'Planned tasks:.*' <<< "$OUT" | head -1)"
+
+run_dry "$GOAL" --freeform --dry-run
+check "--freeform leaves a checklist goal's plan unchanged" "$(has '2 open item(s)')" \
+  "$(grep -o 'Planned tasks:.*' <<< "$OUT" | head -1)"
+
+OUT="$(bash "$RUNNER" --help 2>&1 || true)"
+check "--freeform is documented in usage" "$(has '--freeform')" "missing from --help"
 
 printf "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 if [[ "$TESTS_FAILED" -eq 0 ]]; then

@@ -83,7 +83,7 @@
     },
     {
       "name": "python_scripts",
-      "value": 83,
+      "value": 87,
       "derive": {
         "type": "count_glob",
         "pattern": "configs/scripts/*.py"

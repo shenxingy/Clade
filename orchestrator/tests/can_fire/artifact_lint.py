@@ -405,4 +405,12 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {"configs/scripts/artifact-li
     ("eval-claim: a paragraph inside a table row is part of the row, not a sentence of its own",
      "if not self._trows:\n                    self.prose.append(piece)",
      "if True:\n                    self.prose.append(piece)"),
+    # --contrast: the mapping is artifact_lint_contrast.py's (can_fire/artifact_lint_contrast.py);
+    # these are the flag and the call main() makes
+    ("--contrast: the page's contrast findings reach the report",
+     "            findings += artifact_lint_contrast.findings(path)",
+     "            pass"),
+    ("--contrast: the check is opt-in",
+     "        if args.contrast:\n            findings +=",
+     "        if True:\n            findings +="),
 ]}

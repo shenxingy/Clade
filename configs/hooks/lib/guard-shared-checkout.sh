@@ -55,6 +55,11 @@
 # dropped, heredoc bodies are skipped (data, not commands), and `2>&1`, `&>f`
 # stay one word. `$(`, `(`, `)`, backticks, `;`, `&`, `|` end a statement.
 # A single-quoted literal, so the program carries no single quote ("\047").
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 GSC_AWK='
 function fw() { if (inw) { gsub(/\n/, " ", w); out = out (nw ? "\037" : "") w; nw++; w = ""; inw = 0 } }
 function fs() { fw(); if (nw) print out; out = ""; nw = 0 }
@@ -327,7 +332,7 @@ gsc_scan() {
 gsc_shared() {
   local top
   [[ -n "$1" && -d "$1" ]] || return 1
-  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  top=$(clade_git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
   [[ -n "$top" && -d "$top/.git" ]] || return 1
   GSC_TOP=$top
   if [[ "$GSC_SCANNED" != "$top" ]]; then
@@ -363,11 +368,11 @@ gsc_check() {
         if [[ "$GSC_KIND" == ref ]]; then
           # A revision is a switch. So is a name only a remote has: git's
           # default --guess creates the branch from it and switches.
-          if ! git -C "$GSC_DIR" rev-parse -q --verify "$GSC_REF^{commit}" >/dev/null 2>&1; then
-            [[ -n "$(git -C "$GSC_DIR" for-each-ref --count=1 --format=x "refs/remotes/*/$GSC_REF" 2>/dev/null)" ]] || continue
+          if ! clade_git -C "$GSC_DIR" rev-parse -q --verify "$GSC_REF^{commit}" >/dev/null 2>&1; then
+            [[ -n "$(clade_git -C "$GSC_DIR" for-each-ref --count=1 --format=x "refs/remotes/*/$GSC_REF" 2>/dev/null)" ]] || continue
           fi
           # The branch it is already on: a no-op, nothing moves.
-          [[ "$GSC_REF" == "$(git -C "$GSC_DIR" symbolic-ref -q --short HEAD 2>/dev/null)" ]] && continue
+          [[ "$GSC_REF" == "$(clade_git -C "$GSC_DIR" symbolic-ref -q --short HEAD 2>/dev/null)" ]] && continue
           GSC_LABEL="git checkout $GSC_REF"
         fi
         gd_deny "Shared checkout: other live agent sessions are working in this primary checkout, so this command would move the branch or files under them. \`$GSC_LABEL\` in $GSC_TOP, where $GSC_N other session(s) work: $GSC_WHO. Do it in your own worktree instead: git -C $GSC_TOP fetch origin && git -C $GSC_TOP worktree add <new-path> -b <branch> origin/main, then cd <new-path> (the /worktree skill does the same). Do not work around this refusal; if the owner confirms those sessions are idle, they can start Claude Code with CLADE_ALLOW_SHARED_CHECKOUT=1. Command: $GD_CMD" ;;

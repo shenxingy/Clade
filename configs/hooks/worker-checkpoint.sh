@@ -29,6 +29,11 @@
 # Fail-open: any error is silently ignored. A checkpoint is evidence, never a
 # gate — it must not be able to stop a worker.
 
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 INPUT=$(cat)
 
 SHADOW="${CLADE_WORKER_SHADOW_DIR:-}"
@@ -41,7 +46,7 @@ case "$SHADOW" in /*) ;; *) SHADOW="$PWD/$SHADOW" ;; esac
 # lands in the shadow, and GIT_INDEX_FILE would make the shadow's add -A write
 # the worker's own index. So drop all of them, the list git itself clears when
 # it moves into another repository (`git rev-parse --local-env-vars`).
-unset $(git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null
+unset $(clade_git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null
 
 # FILE_PATH is a LABEL, not a gate. The snapshot below is `add -A` over the whole
 # worktree, so it never needed a path — and requiring one made this hook blind to
@@ -57,13 +62,13 @@ WORKTREE="${CLADE_WORKER_WORKTREE:-$PWD}"
 
 if [[ ! -d "$SHADOW" ]]; then
   mkdir -p "$(dirname "$SHADOW")" 2>/dev/null || exit 0
-  git init -q --bare "$SHADOW" 2>/dev/null || exit 0
+  clade_git init -q --bare "$SHADOW" 2>/dev/null || exit 0
   # A rescue history, not a reviewed one: identity is fixed here so it never
   # depends on the ambient git config, and hooks are off so a repo-supplied
   # pre-commit cannot block a checkpoint.
-  git --git-dir="$SHADOW" config user.email "checkpoint@clade.local" 2>/dev/null
-  git --git-dir="$SHADOW" config user.name "clade-checkpoint" 2>/dev/null
-  git --git-dir="$SHADOW" config core.hooksPath /dev/null 2>/dev/null
+  clade_git --git-dir="$SHADOW" config user.email "checkpoint@clade.local" 2>/dev/null
+  clade_git --git-dir="$SHADOW" config user.name "clade-checkpoint" 2>/dev/null
+  clade_git --git-dir="$SHADOW" config core.hooksPath /dev/null 2>/dev/null
 fi
 
 REL="${FILE_PATH:+${FILE_PATH#"$WORKTREE"/}}"
@@ -87,7 +92,7 @@ WORKTREE=$PWD
 # info/exclude lives in the COMMON git dir of a linked worktree; --git-path
 # resolves that. On a main worktree it prints a path relative to the cwd, which
 # the cd above made the work-tree root.
-EXCLUDE=$(git rev-parse --git-path info/exclude 2>/dev/null)
+EXCLUDE=$(clade_git rev-parse --git-path info/exclude 2>/dev/null)
 mkdir -p "$SHADOW/info" 2>/dev/null
 if [[ -f "$EXCLUDE" ]]; then
   # Copied every run, so an edit to it reaches the next snapshot; through a
@@ -101,7 +106,7 @@ SHADOW_GIT=(--git-dir="$SHADOW" --work-tree="$WORKTREE")
 # A repo-local core.excludesFile is in the worktree's config, which the shadow
 # never reads. `config --get` also returns a global one; passing that again
 # changes nothing.
-EXCLUDES_FILE=$(git config --get core.excludesFile 2>/dev/null)
+EXCLUDES_FILE=$(clade_git config --get core.excludesFile 2>/dev/null)
 [[ -n "$EXCLUDES_FILE" ]] && SHADOW_GIT+=(-c "core.excludesFile=$EXCLUDES_FILE")
 
 # Ignore rules apply only to untracked files, and add -A asks the SHADOW's
@@ -112,20 +117,20 @@ EXCLUDES_FILE=$(git config --get core.excludesFile 2>/dev/null)
 # the paths the worktree does not track, so a tracked one is never dropped:
 # the step after add -A would put it back, but a run in parallel with this one
 # could commit a snapshot without it in between.
-DROP=$(git "${SHADOW_GIT[@]}" ls-files -ci --exclude-standard 2>/dev/null)
-[[ -n "$DROP" ]] && printf '%s\n' "$DROP" | git check-ignore --stdin 2>/dev/null \
-  | git "${SHADOW_GIT[@]}" update-index --force-remove --stdin >/dev/null 2>&1
-git "${SHADOW_GIT[@]}" add -A >/dev/null 2>&1 || exit 0
+DROP=$(clade_git "${SHADOW_GIT[@]}" ls-files -ci --exclude-standard 2>/dev/null)
+[[ -n "$DROP" ]] && printf '%s\n' "$DROP" | clade_git check-ignore --stdin 2>/dev/null \
+  | clade_git "${SHADOW_GIT[@]}" update-index --force-remove --stdin >/dev/null 2>&1
+clade_git "${SHADOW_GIT[@]}" add -A >/dev/null 2>&1 || exit 0
 # Then record each path the worktree tracks although a rule matches it, which
 # `git status` reports and add -A into the shadow never would. update-index
 # takes paths literally, skips an unchanged one by its stat data, and --remove
 # keeps a path deleted since from aborting the rest.
-KEEP=$(git ls-files -ci --exclude-standard 2>/dev/null)
+KEEP=$(clade_git ls-files -ci --exclude-standard 2>/dev/null)
 [[ -n "$KEEP" ]] && printf '%s\n' "$KEEP" \
-  | git "${SHADOW_GIT[@]}" update-index --add --remove --stdin >/dev/null 2>&1
+  | clade_git "${SHADOW_GIT[@]}" update-index --add --remove --stdin >/dev/null 2>&1
 # --allow-empty: a write that changed nothing is still a step in the timeline,
 # and dropping it would renumber every later checkpoint.
-git "${SHADOW_GIT[@]}" \
+clade_git "${SHADOW_GIT[@]}" \
   -c core.hooksPath=/dev/null \
   commit -q --no-verify --allow-empty -m "checkpoint: ${TOOL} ${REL}" >/dev/null 2>&1
 

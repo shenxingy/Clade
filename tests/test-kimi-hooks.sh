@@ -15,6 +15,7 @@ set -uo pipefail
 
 SRC_ROOT="${KIMI_SRC_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 INSTALL_SH="${KIMI_INSTALL_SH:-$SRC_ROOT/install.sh}"
+UNINSTALL_SH="${KIMI_UNINSTALL_SH:-$SRC_ROOT/uninstall.sh}"
 TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -1117,6 +1118,8 @@ elif action == "legacy":
     legacy(*args)
 elif action == "select":
     select(args[0], args[1:])
+elif action == "keys":  # the records install.sh keeps in .clade-hooks-state
+    print("\n".join(f"{e}^{m}^{h}" for e, m, h, _, _ in SPECS))
 else:
     sys.exit(f"unknown action {action}")
 PY
@@ -1342,6 +1345,143 @@ if python3 -c 'import tomllib' >/dev/null 2>&1; then
 else
   printf '  - tomllib anchoring checks (tomllib unavailable; not run)\n'
 fi
+
+section "a Clade group the user deleted stays deleted"
+# install.sh records each group it wired in ~/.kimi-code/.clade-hooks-state, by
+# its line in the install list (event^matcher^hook). A recorded group missing
+# from config.toml was deleted by the user and is not added back.
+KEEP_HOME="$TMP_ROOT/kept-out-home"
+KEEP_CFG="$KEEP_HOME/.kimi-code/config.toml"
+KEEP_STATE="$KEEP_HOME/.kimi-code/.clade-hooks-state"
+KEEP_SEED="$TMP_ROOT/kept-out-seed"
+KEEP_GONE='Stop//stop-check.sh: exact entry count 0'
+SPEC_KEYS=$(python3 "$KIMI_CFG_PY" keys)
+recorded_keys() { grep -v '^#' "$1" 2>/dev/null; }
+drop_stop() {  # config.toml — remove Clade's Stop table, as a user deleting it by hand
+  python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text, n = re.subn(r'\n\[\[hooks\]\]\nevent = "Stop"\nmatcher = ""\ncommand = "[^"\n]*/stop-check\.sh"\ntimeout = 10\n', "", path.read_text(encoding="utf-8"))
+assert n == 1, n
+path.write_text(text, encoding="utf-8")
+PY
+}
+mkdir -p "$KEEP_HOME/.kimi-code" "$KEEP_SEED"
+printf 'default_model = "kimi-code/k3"\n' > "$KEEP_CFG"
+install_home "$KEEP_HOME" "$TMP_ROOT/kept-out-1.log"
+assert_eq "$?|$(check_config "$KEEP_HOME" 12 legacy 2>&1)" "0|" "fresh install: all twelve groups present"
+assert_eq "$(recorded_keys "$KEEP_STATE")" "$SPEC_KEYS" "fresh install: each of the twelve is recorded beside config.toml"
+drop_stop "$KEEP_CFG"
+cp "$KEEP_CFG" "$KEEP_STATE" "$KEEP_SEED/"
+# kimi_probe INSTALL_SH CASE — also the oracle for the mutants below.
+#   fresh:    a first install records all twelve groups
+#   kept-out: a reinstall over the user's deletion leaves Stop out and says so
+kimi_probe() {
+  local script="$1" d errors=""
+  case "$2" in
+    fresh)
+      d=$(mktemp -d "$TMP_ROOT/kimi-probe.XXXXXX") || return 1
+      mkdir -p "$d/.kimi-code"
+      printf 'default_model = "kimi-code/k3"\n' > "$d/.kimi-code/config.toml"
+      HOME="$d" KIMI_CODE_HOME="$d/.kimi-code" bash "$script" </dev/null > "$d.log" 2>&1
+      [[ "$(recorded_keys "$d/.kimi-code/.clade-hooks-state")" == "$SPEC_KEYS" ]] || errors="the twelve groups were not recorded"
+      rm -rf "$d" "$d.log"
+      ;;
+    kept-out)
+      cp "$KEEP_SEED/config.toml" "$KEEP_SEED/.clade-hooks-state" "$KEEP_HOME/.kimi-code/"
+      HOME="$KEEP_HOME" KIMI_CODE_HOME="$KEEP_HOME/.kimi-code" bash "$script" </dev/null > "$TMP_ROOT/kept-out-probe.log" 2>&1
+      [[ "$(check_config "$KEEP_HOME" 11 legacy 2>&1)" == "$KEEP_GONE" ]] || errors="Stop came back: $(check_config "$KEEP_HOME" 11 legacy 2>&1)"
+      grep -qF 'Left out, as you removed it: Stop/* -> stop-check.sh' "$TMP_ROOT/kept-out-probe.log" \
+        || errors="$errors; the reinstall did not name the group it left out"
+      ;;
+    *) errors="unknown kimi probe $2" ;;
+  esac
+  printf '%s' "$errors"
+  [[ -z "$errors" ]]
+}
+assert_probe kimi_probe "$INSTALL_SH" kept-out "install, delete one Clade group, reinstall: the deleted group stays absent"
+# uninstall.sh forgets each group it removes, not the one the user deleted.
+HOME="$KEEP_HOME" KIMI_CODE_HOME="$KEEP_HOME/.kimi-code" PATH="$FAKE_BIN:$PATH" \
+  bash "$UNINSTALL_SH" </dev/null > "$TMP_ROOT/kept-out-uninstall.log" 2>&1
+assert_eq "$?|$(grep -c 'decision-to-kimi.sh' "$KEEP_CFG")|$(recorded_keys "$KEEP_STATE")" "0|0|Stop^^stop-check.sh" \
+  "uninstall forgets the eleven groups it removed and keeps the record of the one the user deleted"
+install_home "$KEEP_HOME" "$TMP_ROOT/kept-out-3.log"
+assert_eq "$?|$(check_config "$KEEP_HOME" 11 legacy 2>&1)" "0|$KEEP_GONE" \
+  "install after uninstall: the eleven come back, the deleted Stop group stays out"
+
+# An entry ends at any table header, indented or not, in the presence check as
+# in the anchoring rewrite: keys under an indented [x] belong to [x], so neither
+# table below is a Clade entry, nothing is "anchored", and real ones are added.
+IND_HOME="$TMP_ROOT/indented-header-home"
+IND_CFG="$IND_HOME/.kimi-code/config.toml"
+mkdir -p "$IND_HOME/.kimi-code"
+{
+  printf 'default_model = "kimi-code/k3"\ndefault_permission_mode = "manual"\n'
+  printf '\n[[hooks]]\nevent = "Stop"\nmatcher = ""\n  [x]\ncommand = "%s"\ntimeout = 10\n' "$(kimi_cmd "$IND_HOME" stop-check.sh)"
+  printf '\n[[hooks]]\nevent = "PostToolUse"\nmatcher = "Edit|Write"\n  [y]\ncommand = "%s"\ntimeout = 5\n' "$(kimi_cmd "$IND_HOME" edit-shadow-detector.sh)"
+} > "$IND_CFG"
+install_home "$IND_HOME" "$TMP_ROOT/indented-header.log"
+assert_eq "$?|$(grep -c '^  Anchored: ' "$TMP_ROOT/indented-header.log")" "0|0" \
+  "indented [x] header: the presence check sees no entry to anchor, as the anchoring rewrite does"
+if python3 -c 'import tomllib' >/dev/null 2>&1; then
+  IND_OUT=$(python3 - "$IND_CFG" "$(kimi_cmd "$IND_HOME" stop-check.sh)" "$(kimi_cmd "$IND_HOME" edit-shadow-detector.sh)" <<'PY'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+hooks = data.get("hooks", [])
+stop = sum(h.get("event") == "Stop" and h.get("command") == sys.argv[2] for h in hooks)
+edit = sum(h.get("event") == "PostToolUse" and h.get("matcher") == "^(Edit|Write)$" and h.get("command") == sys.argv[3] for h in hooks)
+print(f"stop={stop} edit={edit} x={data['x'].get('command') == sys.argv[2]} y={data['y'].get('command') == sys.argv[3]}")
+PY
+)
+  assert_eq "$IND_OUT" "stop=1 edit=1 x=True y=True" \
+    "indented [x] header: Clade's Stop and Edit|Write entries are wired as real entries; [x] and [y] keep their keys"
+else
+  printf '  - indented-header TOML check (tomllib unavailable; not run)\n'
+fi
+
+# Mutants that lose the deletion record must turn these probes red, each from a
+# tree whose install.sh is the mutant and whose other entries link to the real
+# ones; the same tree around the real install.sh is the control.
+kimi_tree() {  # DIR MUTANT_INSTALL_SH
+  local item
+  mkdir -p "$1"
+  for item in "$SRC_ROOT"/* "$SRC_ROOT"/.[!.]*; do
+    [[ -e "$item" && "$(basename "$item")" != install.sh ]] && ln -s "$item" "$1/"
+  done
+  cp "$2" "$1/install.sh"
+}
+kimi_tree "$TMP_ROOT/install-control" "$INSTALL_SH"
+assert_probe kimi_probe "$TMP_ROOT/install-control/install.sh" fresh "no-op install tree control remains green"
+KIMI_INSTALL_MUTATIONS=(
+  $'deleted-kept-out\tif [[ -f "$_kimi_state" ]] && grep -qxF "$_event^$_matcher^$_hook" "$_kimi_state"; then\tif false; then\tkept-out'
+  $'record-written\tprintf \'%s\\n\' "$_kimi_record" > "$_kimi_state"\ttrue\tfresh'
+)
+for mutation in "${KIMI_INSTALL_MUTATIONS[@]}"; do
+  IFS=$'\t' read -r name old new probe <<< "$mutation"
+  tree="$TMP_ROOT/install-mut-$name"
+  mkdir -p "$tree"
+  if ! python3 - "$INSTALL_SH" "$tree/install.mutant" "$old" "$new" <<'PY'
+import sys
+from pathlib import Path
+source, dest, old, new = sys.argv[1:]
+text = Path(source).read_text(encoding="utf-8")
+assert text.count(old) == 1, text.count(old)
+Path(dest).write_text(text.replace(old, new), encoding="utf-8")
+PY
+  then
+    fail "install mutation $name removes its intended guard" "mutation text not found"
+    continue
+  fi
+  kimi_tree "$tree/src" "$tree/install.mutant"
+  if ! bash -n "$tree/src/install.sh" 2>/dev/null; then
+    fail "install mutation $name still parses" "a mutant that cannot run goes red for the wrong reason"
+  elif kimi_probe "$tree/src/install.sh" "$probe" >/dev/null 2>&1; then
+    fail "install mutation $name goes red" "mutant survived $probe"
+  else
+    pass "install mutation $name goes red"
+  fi
+done
 
 EMPTY_HOME="$TMP_ROOT/no-config-home"
 mkdir -p "$EMPTY_HOME/.kimi-code"

@@ -37,6 +37,11 @@
 # the greps below should not be handed an unbounded file list.
 
 # _detect_domain_classify <files> — the vocabulary. Sets DOMAIN.
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 _detect_domain_classify() {
   local files="$1"
 
@@ -169,9 +174,9 @@ detect_domain() {
 
   local candidate
   for candidate in \
-    "$(git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null | head -n 200)" \
-    "$(git ls-files --others --exclude-standard 2>/dev/null | head -n 200)" \
-    "$(git show --pretty=format: --name-only HEAD 2>/dev/null | head -n 200)"
+    "$(clade_git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null | head -n 200)" \
+    "$(clade_git ls-files --others --exclude-standard 2>/dev/null | head -n 200)" \
+    "$(clade_git show --pretty=format: --name-only HEAD 2>/dev/null | head -n 200)"
   do
     [[ -n "$candidate" ]] || continue
     _detect_domain_classify "$candidate"
