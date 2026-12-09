@@ -510,7 +510,7 @@ def self_test() -> int:
                            for line in calls.read_text().splitlines() if "/rules/branches/" in line)
             check(asked == ["done", "done2", "rel/ruled", "stale"],
                   f"rulesets are asked for the merged candidates only (asked {asked})")
-            ruled = next((b for b in data["branches"] if b["name"] == "rel/ruled"), {})
+            ruled: dict = next((b for b in data["branches"] if b["name"] == "rel/ruled"), {})
             check(ruled.get("rulesets") == ["4242"], "--json names the ruleset that protects a branch")
             code, out = run_main()
             check("rel/ruled" in out and "ruleset 4242" in out, "the report names that ruleset")
