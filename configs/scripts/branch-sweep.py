@@ -11,7 +11,8 @@ head of a merged PR.
 Each branch falls in exactly one class, checked in this order:
 
   default       the default branch                          never touched
-  protected     a branch protection rule covers it           never touched
+  protected     a branch protection rule, or a ruleset that   never touched
+                restricts deletion, covers it
   unknown       more PRs name it than one query returns      kept
   open-pr       head of an open PR                           kept
   open-base     base of an open PR (a stack's parent)        kept
@@ -26,7 +27,17 @@ Each branch falls in exactly one class, checked in this order:
 Only `merged` is ever deleted, because only there nothing is lost: the PR keeps
 the commits and its "Restore branch" button puts the ref back. A branch merged
 within the last day waits, because the session that merged it may still be
-working there; a sweep is for residue, not for another agent's live branch. The default is a
+working there; a sweep is for residue, not for another agent's live branch.
+
+Rulesets are a second source of protection that GraphQL's branchProtectionRule
+does not see: a ruleset with a `deletion` rule makes the push refuse that
+branch. So every branch that would be `merged` is asked once more, through
+GET repos/{owner}/{name}/rules/branches/{branch}, which returns the active
+rules of repository AND organization rulesets for that name; one with a
+`deletion` rule makes it `protected`. Only `merged` candidates are asked (one
+call each): no other class is deleted, so no other answer changes anything. A
+ruleset the caller could bypass still counts, because kept is the safe side. A
+failed call stops the run before anything is deleted. The default is a
 report. --apply writes a log (branch, sha, PR, restore command) first, then
 deletes each branch with a lease on the sha it was classified at, so a branch
 someone pushed to in between is refused, not lost. --enable-auto-delete sets
@@ -53,6 +64,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -90,6 +102,7 @@ class Branch:
     prs_complete: bool = True
     cls: str = ""
     pr: int | None = None
+    rulesets: list[str] = field(default_factory=list)   # ids of rulesets forbidding deletion
 
 
 # ─── Classification ─────────────────────────────────────────────
@@ -165,6 +178,24 @@ def graphql_pages(query: str, owner: str, name: str):
         after = info.get("endCursor")
 
 
+def deletion_rulesets(slug: str, branch: str) -> list[str]:
+    """Ids of the active rulesets (repository or organization) that forbid deleting `branch`."""
+    path = f"repos/{slug}/rules/branches/{urllib.parse.quote(branch, safe='/')}?per_page=100"
+    # `--jq '.[]'` prints one rule per line on every page; a bare --paginate would
+    # print each page's array back to back, which is not one JSON document.
+    ids: list[str] = []
+    for line in gh("api", "--paginate", path, "--jq", ".[]").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rule = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise SweepError(f"unexpected rules answer for {branch}: {line[:200]!r}") from exc
+        if isinstance(rule, dict) and rule.get("type") == "deletion":
+            ids.append(str(rule.get("ruleset_id", "?")))
+    return ids
+
+
 def read_repo(slug: str, cutoff: dt.datetime | None = None) -> tuple[str, bool, list[Branch]]:
     owner, name = slug.split("/", 1)
     default, auto_delete, branches = "", False, []
@@ -184,6 +215,11 @@ def read_repo(slug: str, cutoff: dt.datetime | None = None) -> tuple[str, bool, 
                   for n in repo["pullRequests"]["nodes"]}
     for b in branches:
         b.cls, b.pr = classify(b, default, open_bases, cutoff)
+        if b.cls == DELETABLE:
+            b.rulesets = deletion_rulesets(slug, b.name)
+            if b.rulesets:
+                b.protected = True
+                b.cls, b.pr = classify(b, default, open_bases, cutoff)
     return default, auto_delete, branches
 
 
@@ -251,7 +287,8 @@ def report(slug: str, default: str, auto_delete: bool, branches: list[Branch], n
             continue
         for b in sorted(group, key=lambda x: x.committed)[:LIST_CAP]:
             pr = f"#{b.pr}" if b.pr else ""
-            out.append(f"      {b.name}  {pr}  {age_days(b.committed, now)}".rstrip())
+            rs = f"  ruleset {','.join(b.rulesets)}" if b.rulesets else ""
+            out.append(f"      {b.name}  {pr}  {age_days(b.committed, now)}{rs}".rstrip())
         if len(group) > LIST_CAP:
             out.append(f"      ... {len(group) - LIST_CAP} more (--json lists every one)")
     n = sum(b.cls == DELETABLE for b in branches)
@@ -312,7 +349,8 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
     if args.json:
         print(json.dumps({"repo": slug, "default": default, "delete_branch_on_merge": auto_delete,
                           "branches": [{"name": b.name, "sha": b.sha, "class": b.cls, "pr": b.pr,
-                                        "committed": b.committed} for b in branches],
+                                        "committed": b.committed, "rulesets": b.rulesets}
+                                       for b in branches],
                           "deleted": sorted(n for n, r in results.items() if r == "deleted"),
                           "refused": {n: r for n, r in results.items() if r != "deleted"}}, indent=1))
     else:
@@ -342,6 +380,16 @@ elif a[:2] == ["api", "graphql"]:
     key = "open" if "states:OPEN" in q else "refs"
     page = 1 if any(x.startswith("after=") for x in a) else 0
     print(json.dumps({"data": {"repository": fx[key][page]}}))
+elif a[0] == "api" and any("/rules/branches/" in x for x in a):
+    from urllib.parse import unquote
+    path = next(x for x in a if "/rules/branches/" in x)
+    name = unquote(path.split("/rules/branches/", 1)[1].split("?", 1)[0])
+    if name in fx.get("rules_fail", []):
+        sys.exit("fake gh: HTTP 403")
+    rules = fx.get("rules", {}).get(name, [])
+    # One rule per page: without --paginate only the first page comes back.
+    for rule in rules if "--paginate" in a else rules[:1]:
+        print(json.dumps(rule))
 elif a[:3] == ["api", "-X", "PATCH"]:
     print("{}")
 else:
@@ -380,7 +428,7 @@ def self_test() -> int:
         _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
         sha: dict[str, str] = {}
         for name in ("done", "done2", "moved", "stale", "parent", "openhead", "guarded", "spike", "busy",
-                     "archive/old", "fresh"):
+                     "archive/old", "fresh", "rel/ruled"):
             _git(work, "commit", "-q", "--allow-empty", "-m", name)
             sha[name] = _git(work, "rev-parse", "HEAD")
             _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}")
@@ -408,10 +456,17 @@ def self_test() -> int:
                           _node("archive/old", sha["archive/old"], [merged(11, sha["archive/old"])]),
                           # Merged 2 h before `now`: its session may still be on it.
                           _node("fresh", sha["fresh"], [merged(12, sha["fresh"], "2026-11-26T22:00:00Z")]),
+                          # Merged and old, but an organization ruleset forbids deleting rel/*.
+                          _node("rel/ruled", sha["rel/ruled"], [merged(13, sha["rel/ruled"])]),
                       ]}}
         open_pages = [{"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": [{"baseRefName": "parent"}]}}]
         fixture = tmp / "fixture.json"
-        fixture.write_text(json.dumps({"refs": [refs_page0, refs_page1], "open": open_pages}))
+        # Only a `deletion` rule protects: `done` carries rules of other types and stays merged.
+        fx = {"refs": [refs_page0, refs_page1], "open": open_pages, "rules": {
+            "rel/ruled": [{"type": "non_fast_forward", "ruleset_id": 4242},
+                          {"type": "deletion", "ruleset_id": 4242, "ruleset_source_type": "Organization"}],
+            "done": [{"type": "non_fast_forward", "ruleset_id": 7}, {"type": "pull_request", "ruleset_id": 7}]}}
+        fixture.write_text(json.dumps(fx))
         bindir = tmp / "bin"
         bindir.mkdir()
         (bindir / "gh").write_text(FAKE_GH)
@@ -445,12 +500,20 @@ def self_test() -> int:
             want = {"main": "default", "done": "merged", "done2": "merged", "moved": "merged-moved",
                     "stale": "merged", "parent": "open-base", "openhead": "open-pr",
                     "guarded": "protected", "spike": "closed", "busy": "unknown",
-                    "archive/old": "archived", "fresh": "merged-recent"}
+                    "archive/old": "archived", "fresh": "merged-recent", "rel/ruled": "protected"}
             for name, cls in want.items():
                 check(got.get(name) == cls, f"{name} is {cls} (got {got.get(name)})")
             check(code == 0, "a report exits 0")
             check(all(remote_has(n) for n in ("done", "done2", "stale")), "a report deletes nothing")
             check("PATCH" not in calls.read_text(), "a report changes no setting")
+            asked = sorted(line.split("/rules/branches/", 1)[1].split("?", 1)[0]
+                           for line in calls.read_text().splitlines() if "/rules/branches/" in line)
+            check(asked == ["done", "done2", "rel/ruled", "stale"],
+                  f"rulesets are asked for the merged candidates only (asked {asked})")
+            ruled = next((b for b in data["branches"] if b["name"] == "rel/ruled"), {})
+            check(ruled.get("rulesets") == ["4242"], "--json names the ruleset that protects a branch")
+            code, out = run_main()
+            check("rel/ruled" in out and "ruleset 4242" in out, "the report names that ruleset")
             nb = Branch("x", "a" * 40, prs=[{"number": 1, "state": "MERGED", "headRefOid": "a" * 40,
                                              "mergedAt": "2026-11-01T00:00:00Z"}])
             check(classify(nb, "main", set())[0] == "merged" and classify(nb, "x", set())[0] == "default",
@@ -463,6 +526,13 @@ def self_test() -> int:
             code, out = run_main("--json", "--min-age-hours", "1")
             check({b["name"]: b["class"] for b in json.loads(out)["branches"]}.get("fresh") == "merged",
                   "--min-age-hours reaches the classification")
+
+            print("--apply refuses when a ruleset cannot be read:")
+            fixture.write_text(json.dumps(dict(fx, rules_fail=["done2"])))
+            code, out = run_main("--apply", "--log", str(tmp / "unread.tsv"))
+            check(code == 1 and remote_has("done") and remote_has("done2") and "HTTP 403" in out,
+                  "a failed ruleset read exits 1 and deletes nothing")
+            fixture.write_text(json.dumps(fx))
 
             print("--apply refuses without a log, and from a checkout of another repository:")
             blocker = tmp / "blocker"
@@ -480,7 +550,8 @@ def self_test() -> int:
             check(not remote_has("done") and not remote_has("done2"), "both merged branches are deleted")
             check(remote_has("stale"), "a branch whose tip moved since it was read is kept (lease)")
             check(code == 3 and "REFUSED  stale" in out, "the refused lease exits 3 and is named")
-            kept = ("main", "moved", "parent", "openhead", "guarded", "spike", "busy", "archive/old", "fresh")
+            kept = ("main", "moved", "parent", "openhead", "guarded", "spike", "busy", "archive/old", "fresh",
+                    "rel/ruled")
             check(all(remote_has(n) for n in kept), "every other class is untouched")
             text = log.read_text() if log.is_file() else ""
             check(f"done\t{sha['done']}\t1" in text and "stale\t" in text,
