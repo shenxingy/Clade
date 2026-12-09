@@ -9,6 +9,12 @@ is stale regardless of timestamps. A ``commit: SHA`` anchor baselines a memory's
 path anchors: a path is stale when ``git log SHA..HEAD -- PATH`` is non-empty.
 A commit anchor without paths is a review finding. The review mode also lists
 unanchored memories older than 60 days by default.
+
+``anchors:`` is read at column 0 or directly under ``metadata:``, where Claude
+Code writes its own fields. A commit anchor is spelled ``commit: SHA``,
+``commit:SHA`` or ``commit : SHA``; the SHA may be quoted and carries 7-40 hex
+digits in either case. ``path: P`` is a path anchor. An anchor behind a
+directory this user cannot read is ``UNREADABLE``, never missing.
 Only Python's standard library is used, and no file is modified.
 """
 
@@ -136,6 +142,10 @@ def _inline_anchors(raw: str) -> Tuple[Anchor, ...]:
     return tuple(anchor for anchor in (_anchor(item) for item in items) if anchor is not None)
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
 def _frontmatter(text: str) -> Tuple[Optional[str], Tuple[Anchor, ...]]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
@@ -150,6 +160,11 @@ def _frontmatter(text: str) -> Tuple[Optional[str], Tuple[Anchor, ...]]:
 
     modified: Optional[str] = None
     anchors: Tuple[Anchor, ...] = ()
+    # Claude Code writes its own fields under a top-level "metadata:" block (939 of
+    # 980 store files on 2026-12-08), so "anchors:" is read there as well as at
+    # column 0, but only as a direct child of that block.
+    in_metadata = False
+    metadata_indent: Optional[int] = None
     index = 1
     while index < closing:
         line = lines[index]
@@ -157,8 +172,16 @@ def _frontmatter(text: str) -> Tuple[Optional[str], Tuple[Anchor, ...]]:
         top_modified = re.match(r"^modified\s*:\s*(.*?)\s*$", line)
         if top_modified or (modified_match and not line.lstrip().startswith("-")):
             modified = _unquote((top_modified or modified_match).group(1))  # type: ignore[union-attr]
-        anchor_match = re.match(r"^anchors\s*:\s*(.*?)\s*$", line)
-        if not anchor_match:
+        indent = _indent(line)
+        if line.strip() and not line.lstrip().startswith("#"):
+            if indent == 0:
+                in_metadata = re.match(r"^metadata\s*:\s*$", line) is not None
+                metadata_indent = None
+            elif in_metadata and metadata_indent is None:
+                metadata_indent = indent
+        anchor_match = re.match(r"^[ \t]*anchors\s*:\s*(.*?)\s*$", line)
+        nested = in_metadata and indent > 0 and indent == metadata_indent
+        if not anchor_match or not (indent == 0 or nested):
             index += 1
             continue
         raw = anchor_match.group(1)
@@ -169,11 +192,12 @@ def _frontmatter(text: str) -> Tuple[Optional[str], Tuple[Anchor, ...]]:
             index += 1
             while index < closing:
                 item = re.match(r"^[ \t]*-[ \t]*(.*?)\s*$", lines[index])
-                if item:
+                outdented = _indent(lines[index]) <= indent
+                if item and _indent(lines[index]) >= indent:
                     anchor = _anchor(item.group(1))
                     if anchor is not None:
                         found.append(anchor)
-                elif re.match(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:", lines[index]):
+                elif outdented and re.match(r"^[ \t]*[A-Za-z_][A-Za-z0-9_-]*\s*:", lines[index]):
                     break
                 index += 1
             anchors = tuple(found)
@@ -282,6 +306,17 @@ def _has_glob(anchor: str) -> bool:
     return any(char in anchor for char in "*?[")
 
 
+def _patterns(anchor: str) -> Tuple[str, ...]:
+    # "[slug]" in app/[slug]/*.tsx is a Next.js route directory, not a character
+    # class, and read only as a class the glob matches nothing there. A glob is
+    # read both ways: as written, and with every "[" literal ("[[]" in fnmatch). A
+    # pattern mixing both readings is not covered. git's pathspec already returns
+    # app/[slug]/page.tsx for app/[slug]/*.tsx (git 2.43); only _matches dropped it.
+    if "[" not in anchor:
+        return (anchor,)
+    return (anchor, anchor.replace("[", "[[]"))
+
+
 def _glob_match(pattern: str, path: str) -> bool:
     pattern_parts = tuple(pattern.split("/"))
     path_parts = tuple(path.split("/"))
@@ -309,7 +344,7 @@ def _glob_covers(pattern: str, path: str) -> bool:
 def _matches(anchor: str, path: str) -> bool:
     if path == anchor or path.startswith(anchor.rstrip("/") + "/"):
         return True
-    return _has_glob(anchor) and _glob_covers(anchor, path)
+    return _has_glob(anchor) and any(_glob_covers(pattern, path) for pattern in _patterns(anchor))
 
 
 def _pathspecs(anchors: Iterable[str]) -> List[str]:
@@ -345,21 +380,28 @@ def _can_descend(pattern: Tuple[str, ...], index: int, name: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern[index])
 
 
-def _anchor_exists(root: Path, anchor: Anchor, deadline: Deadline) -> bool:
+def _path_state(path: Path) -> Optional[bool]:
+    """True when PATH exists, False when it does not, None when a permission error
+    hides the answer: a chmod-000 directory on the way is not a deleted file."""
     try:
-        if (root / anchor.value).exists():
-            return True
-    except OSError:
-        pass
-    if not _has_glob(anchor.value):
+        os.stat(path)
+    except PermissionError:
+        return None
+    except (OSError, ValueError):
         return False
-    pattern = tuple(anchor.value.split("/"))
-    prefix = _literal_prefix(anchor.value)
+    return True
+
+
+def _glob_exists(root: Path, glob: str, deadline: Deadline) -> Optional[bool]:
+    pattern = tuple(glob.split("/"))
+    prefix = _literal_prefix(glob)
     base = root.joinpath(*prefix)
     # os.path.isdir, not Path.is_dir: below an unreadable directory Path.is_dir
     # raises PermissionError (Python 3.12), and one such anchor emptied the report.
+    # An unreadable prefix is caught by the caller's literal stat.
     if not os.path.isdir(base):
         return False
+    blocked = False
     pending = [(base, len(prefix))]
     while pending:
         current, pattern_index = pending.pop()
@@ -371,6 +413,9 @@ def _anchor_exists(root: Path, anchor: Anchor, deadline: Deadline) -> bool:
                 # at the first match, so which directories it opens must not differ
                 # between hosts (a hosted runner opened none a local run did).
                 entries = sorted(scanner, key=lambda entry: entry.name)
+        except PermissionError:
+            blocked = True
+            continue
         except OSError:
             continue
         directories = []
@@ -378,12 +423,28 @@ def _anchor_exists(root: Path, anchor: Anchor, deadline: Deadline) -> bool:
             relative = os.path.relpath(entry.path, str(root)).replace(os.sep, "/")
             if ".git" in relative.split("/"):
                 continue
-            if _glob_match(anchor.value, relative) and os.path.exists(entry.path):
+            if _glob_match(glob, relative) and os.path.exists(entry.path):
                 return True
             if entry.is_dir(follow_symlinks=False) and _can_descend(pattern, pattern_index, entry.name):
                 directories.append((Path(entry.path), pattern_index + 1))
         pending.extend(reversed(directories))
-    return False
+    # A directory the walk could not open may hold the match.
+    return None if blocked else False
+
+
+def _anchor_exists(root: Path, anchor: Anchor, deadline: Deadline) -> Optional[bool]:
+    """True, False, or None when unreadable: a permission error decided the answer."""
+    literal = _path_state(root / anchor.value)
+    if literal:
+        return True
+    if not _has_glob(anchor.value):
+        return literal
+    states = [_glob_exists(root, pattern, deadline) for pattern in _patterns(anchor.value)]
+    if True in states:
+        return True
+    # A permission error on the literal path means a directory on it is unreadable,
+    # so a glob through it cannot be proven absent either.
+    return None if literal is None or None in states else False
 
 
 def _commit_lookup(root: Path, refs: Iterable[str], deadline: Deadline) -> Dict[str, Tuple[str, int]]:
@@ -448,11 +509,13 @@ def _stale_line(memory: Memory, root: Path, history: Dict[str, int],
         if anchored is None:
             return f"⚠STALE {memory.path.name}: anchor commit {baseline.value} not in this repository"
         memory_history = baseline_histories.get(anchored[0], {})
+    unreadable: Optional[Anchor] = None
     for anchor in path_anchors:
         if deadline.remaining() <= 0:
             raise BudgetExceeded()
         latest = _latest(memory_history, anchor)
-        if not _anchor_exists(root, anchor, deadline):
+        exists = _anchor_exists(root, anchor, deadline)
+        if exists is False:
             return (f"⚠STALE {memory.path.name}: {anchor.display} changed {_date(latest)} "
                     f"(memory {_date(memory.modified)})")
         if baseline is not None:
@@ -462,6 +525,13 @@ def _stale_line(memory: Memory, root: Path, history: Dict[str, int],
         elif latest is not None and latest > memory.modified:
             return (f"⚠STALE {memory.path.name}: {anchor.display} changed {_date(latest)} "
                     f"(memory {_date(memory.modified)})")
+        if exists is None and unreadable is None:
+            unreadable = anchor
+    if unreadable is not None:
+        # Not "missing": the history found no change, and a permission error hid
+        # whether the path is still there.
+        return (f"⚠UNREADABLE {memory.path.name}: {unreadable.display} could not be checked "
+                f"(permission denied; memory {_date(memory.modified)})")
     return None
 
 
