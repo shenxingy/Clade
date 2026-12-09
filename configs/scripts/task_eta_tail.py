@@ -587,8 +587,9 @@ def _save_cache(cache, path, end, ws, starts, spans, n_starts, cap_bytes, at):
     """Record where this read ended (end: just past its last newline), where its window began, and the
     task starts and sparse spans between; at(pos, n) reads the transcript. A start on the last line,
     still being written, may not be one once it is whole, so then nothing is saved and the old cache
-    stands."""
-    if any(s >= end for s in starts):
+    stands. Nor is anything saved when the window begins at or past end: the cap moved inside an
+    unfinished last line longer than itself, so no whole line of the window has been read yet."""
+    if ws >= end or any(s >= end for s in starts):
         return
     tail = at(max(ws, end - _PROBE), end - max(ws, end - _PROBE))
     c = {'v': CACHE_VERSION, 'path': os.path.abspath(path), 'n': n_starts, 'cap': cap_bytes, 'end': end,

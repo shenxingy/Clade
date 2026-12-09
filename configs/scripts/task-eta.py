@@ -1015,6 +1015,16 @@ def _selftest_tail_cache(tmp, big, check):
     cp, diffs, hits, _ = grow('capped.jsonl', pdata, pends, cap_bytes=20000, chunk=4096)
     check(not diffs and hits > 0, 'past the byte cap a cached read equals the uncached one (%d differ, %d resumed)'
           % (len(diffs), hits))
+    # One whole line, then an unfinished one longer than the cap: the window begins past the last
+    # whole line, so there is nothing to cache, and the cached read still answers.
+    with open(cp, 'ab') as f:
+        f.write(pad.lines[-1].encode() + b'\n' + b'{"type":"user","x":"' + b'y' * 25000)
+    try:
+        got = read_tail_records(cp, cap_bytes=20000, chunk=4096, cache=cdir)
+    except Exception as e:  # noqa: BLE001
+        got = repr(e)
+    check(got == read_tail_records(cp, cap_bytes=20000, chunk=4096),
+          'an unfinished last line longer than the cap: the cached read is the uncached one (%.80r)' % (got,))
     reads = [read_tail_records(cp, cap_bytes=20000, chunk=c) for c in (4096, 777, 1 << 20)]
     check(reads[0] == ([], False) and reads[1] == reads[0] == reads[2],
           'past the byte cap the window holds only the last 20000 bytes, at any chunk size (%r)'

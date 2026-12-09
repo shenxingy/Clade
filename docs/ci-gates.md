@@ -515,7 +515,8 @@ bash tests/test-context-policy-install.sh
 #      the same line with it missing or corrupt) while --json on a missing
 #      model starts one detached refit behind a lock, every fail-soft case
 #      exits 0 with the other segments. Its last suite removes each guard from a copy
-#      of statusline-command.sh, install.sh or task-eta.py and requires red.
+#      of statusline-command.sh, install.sh, task-eta.py or task_eta_tail.py
+#      and requires red.
 bash tests/test-statusline-eta.sh
 
 # 14. Plugin manifest validator + component resolution (separate workflow;
