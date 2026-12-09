@@ -538,9 +538,12 @@ have it installed system-wide, which is exactly how the settings-reference gate
 failed its first CI run after a clean local sweep. Parse what you need
 (`ast.literal_eval`) rather than importing the module.
 
-`tests/test-loop.sh` additionally asserts that the deployed
-`~/.claude/scripts/loop-runner.sh` matches source. A stale local install fails
-it with no repository defect — the fix is `./install.sh`, not a code change.
+`tests/test-loop.sh` can additionally assert that the deployed
+`~/.claude/scripts` loop and run-tasks scripts match source. That is an install
+check, not a tree check, so it runs only under `CLADE_TEST_DEPLOYED_PARITY=1` or
+when `~/.claude/.kit-source-dir` names the checkout under test; otherwise it
+prints SKIP and a separate skip count. When it runs, a stale install fails it
+with no repository defect — the fix is `./install.sh`, not a code change.
 
 This checklist drifted twice before anything watched it: 4 of 7 gates until
 2026-08-22 (`df802c3`), then 7 of 11 `syntax-check` gates and 0 of 17 shell
