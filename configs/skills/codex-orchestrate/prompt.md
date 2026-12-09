@@ -45,13 +45,13 @@ Rule of thumb: reach for the fleet when your context is the scarce resource, the
 
 ## Dispatch gotchas (each is a real failure, not hypothetical)
 
-- **`< /dev/null`** — `codex exec "<prompt>"` in a non-interactive shell (your Bash tool, or a subagent) BLOCKS reading stdin until EOF even though the prompt is an argument. Always redirect stdin (or use a heredoc, which closes it). Symptom: the worker "hangs", the foreground call times out at 120s. This also affects any agent that shells out to codex (`second-opinion-codex` needs it too).
+- **`< /dev/null`** — `codex exec "<prompt>"` in a non-interactive shell (your Bash tool, or a subagent) BLOCKS reading stdin until EOF even though the prompt is an argument. Always redirect stdin (or use a heredoc, which closes it). Symptom: the worker "hangs", the foreground call times out at 120s; on 0.172.0 its log stops at `Reading additional input from stdin...` (an argument prompt plus piped stdin is now one prompt with a `<stdin>` block, so codex waits for that pipe to close). This also affects any agent that shells out to codex (`second-opinion-codex` needs it too).
 - **Detach long workers; poll a flag — don't run codex as the tracked foreground.** A codex worker that runs many minutes as the foreground process of a `run_in_background` Bash task can be reclaimed by the harness mid-run (observed: killed twice at 1–4 min, still in the study phase). Fully detach it (`setsid nohup … & disown`) so it lives in its own session, write a `rc=$?` flag on exit, and track a *separate* lightweight poll that waits for the flag. A quick (<~60s) worker can run as a tracked foreground fine; the detach matters for the long ones. (A bare `codex exec … &` buried in a combined command also survives — it orphans — but then you have no flag and must poll by hand; the `setsid`+flag form is the clean version.)
 - **Worktree, not the live checkout** — never let a worker edit the repo you're standing in, and never let two writers share one worktree/build dir. Cut a fresh worktree per worker off `origin/main`.
 
 ## Steer, cancel, follow up
 
-Checked 2026-11-06 against `codex-cli 0.167.0` on Linux, from `codex exec --help`, `codex exec resume --help`, and the log headers and process trees of real runs in a scratch repository. None of those runs reached a model; **Not verified** at the end of this section says what that leaves open. Re-read `codex exec resume --help` after a Codex upgrade.
+Checked 2026-11-06 against `codex-cli 0.167.0` and again 2026-12-08 against `codex-cli 0.172.0`, on Linux, from `codex exec --help`, `codex exec resume --help`, and the log headers, process trees and replies of real runs in scratch repositories. The 0.172.0 runs reached a model; the 0.167.0 ones did not. Where the two versions differ, the recipes below work on both. **Not verified** at the end of this section says what is still open. Re-read `codex exec resume --help` after a Codex upgrade.
 
 `codex exec` has no channel into a running turn: no option or subcommand in `codex exec --help` delivers a message mid-run. That leaves three moves:
 
@@ -61,18 +61,28 @@ Checked 2026-11-06 against `codex-cli 0.167.0` on Linux, from `codex exec --help
 | **Steer** it mid-run | **cancel**, then **resume** with the correction |
 | **Stop** it for good | **cancel**, then `git worktree remove --force <worktree>` |
 
-### Cancel: signal the worker's whole session
+### Cancel: signal every session the worker started
 
 ```bash
 P=$(cat <pgid-file>)
 if [ -f <done-flag> ]; then
   cat <done-flag>                                          # finished already: nothing to cancel
 elif ps -ww -o args= -p "$P" | grep -qF -- '<worktree>'; then
-  pkill -TERM -s "$P"                                      # every process in the worker's session
-  for i in 1 2 3 4 5; do pgrep -s "$P" >/dev/null || break; sleep 1; done
-  pkill -KILL -s "$P"                                      # whatever ignored TERM for 5 s
+  # The wrapper's session plus every session a process under it leads, as a
+  # comma list: codex runs each shell-tool command in a session of its own.
+  SIDS=$(ps -e -o pid= -o ppid= -o sid= | awk -v root="$P" '
+    { kids[$2] = kids[$2] " " $1; sid[$1] = $3 }
+    END { q = root
+          while (q != "") { n = split(q, a, " "); q = ""
+            for (i = 1; i <= n; i++) { if (sid[a[i]] != "") s[sid[a[i]]] = 1; q = q kids[a[i]] } }
+          for (x in s) out = out (out == "" ? "" : ",") x
+          print out }')
+  [ -n "$SIDS" ] || SIDS=$P                               # the wrapper exited just now
+  pkill -TERM -s "$SIDS"                                   # every process in those sessions
+  for i in 1 2 3 4 5; do pgrep -s "$SIDS" >/dev/null || break; sleep 1; done
+  pkill -KILL -s "$SIDS"                                   # whatever ignored TERM for 5 s
   [ -f <done-flag> ] || echo "rc=cancelled" > <done-flag>  # the killed wrapper writes none
-  pgrep -l -s "$P" || echo "cancelled: nothing left in session $P"
+  pgrep -l -s "$SIDS" || echo "cancelled: nothing left in sessions $SIDS"
 else
   echo "pid $P is not this worker's wrapper; nothing killed"
 fi
@@ -80,7 +90,8 @@ fi
 
 Run it as one block. Each Bash call starts a fresh shell, so a later `pkill -s "$P"` would see an empty `$P`.
 
-- **Signal the session, not the process group.** `kill -- -$P` reaches only the wrapper's process group, and codex moves some children out of it: on 0.167.0 an MCP-server child ran in a process group of its own inside the same session. That child died when codex did in the observed run, not from the signal. `pkill -s` reaches everything still in the session.
+- **Signal sessions, not the process group.** `kill -- -$P` reaches only the wrapper's process group, and codex moves some children out of it: on 0.167.0 and 0.172.0 MCP-server children ran in process groups of their own inside the wrapper's session. `pkill -s` reaches everything in a session.
+- **Signal every session under the wrapper, not only its own.** On 0.172.0 codex ran the model's shell command (`zsh -lc '… && sleep 150 && …'`) in a session of its own, a child of codex but outside `$P`'s session. Signalling `$P`'s session alone stopped codex, and its shell died with it, but the `sleep` survived, reparented to init, and would have kept writing to the worktree had it been a build or a test run. The block reads the process tree **before** it signals anything: once codex dies, its children are reparented and no longer show which worker they belonged to. A command that starts yet another session after that snapshot is still missed.
 - **The `ps … | grep` check** refuses to signal a pid that is no longer this worker's wrapper, such as a pid reused after the worker exited. The wrapper's command line contains `<worktree>`.
 - **Write the flag yourself.** The wrapper is killed before its `echo "rc=$?"` runs, so without this line the tracked poll waits forever.
 - **`$$`, not `$!`.** setsid(1) forks when its caller already leads a process group, which every background job does in a shell with job control. `$!` then names a setsid process that has already exited. The wrapper's own `$$` is right in both cases.
@@ -105,16 +116,16 @@ setsid nohup bash -c '
 disown
 ```
 
-Poll `<done-flag>.2`. To cancel this round, run the cancel block with `<done-flag>.2`. Each observed on 0.167.0:
+Poll `<done-flag>.2`. To cancel this round, run the cancel block with `<done-flag>.2`. What each line of the recipe is for:
 
-- **`resume` works in the directory you run it from, not the session's.** Resumed from a different repository without `-C`, the header's `workdir:` line named that other repository. Run from your live checkout, the worker would edit the live checkout. Put `-C <worktree>` **before** `resume`: `codex exec resume --help` lists no `-C` of its own, and `codex exec -C <dir> resume …` was accepted and worked in `<dir>`. After `resume`, `-C` or `--cd` is rejected before anything runs (`error: unexpected argument '-C' found`, exit 2), so that round writes `rc=2` and does no work.
-- **Flags and `-c` overrides do not carry over.** A session started with `-c model_reasoning_effort="low"` resumed at the config default (`high`). Pass `--dangerously-bypass-approvals-and-sandbox`, `-m` and every `-c` again.
+- **`-C <worktree>` goes before `resume`.** On 0.167.0 `resume` worked in the directory you ran it from, not the session's: resumed from a different repository without `-C`, the header's `workdir:` line named that other repository, so a round run from your live checkout would edit the live checkout. 0.172.0 returns to the session's recorded `workdir:` instead (resumed from another repository without `-C`, the header and the worker's own `pwd` both named the original one), but an explicit `-C` still wins: `codex exec -C <dir> resume …` worked in `<dir>` on both versions. After `resume`, `-C` or `--cd` is rejected before anything runs (`error: unexpected argument '-C' found`, exit 2, on both), so that round writes `rc=2` and does no work.
+- **`-c` overrides do not carry over; pass them again.** A session started with `-c model_reasoning_effort="low"` resumed at the config default on both versions. 0.172.0 restores the sandbox: a session started with `-s read-only` resumed read-only though the config default was `danger-full-access`, and a flag passed on the resume replaced it. 0.167.0 did not, so the recipe passes `--dangerously-bypass-approvals-and-sandbox` again. Whether `-m` carries over was not checked; pass it again too.
 - **`-` reads the prompt from stdin.** The follow-up file is both the prompt and the stdin that reaches EOF, so the `< /dev/null` rule still holds.
 - **After a steer, say so.** Open the follow-up prompt with "your last turn was cancelled; run `git status` before you continue". A cancelled turn can leave edits half-applied.
 
 **Resume or re-dispatch cold?** Resume when the approach was right and the correction is bounded: a test it missed, a checklist finding, a file it should not have touched. The worker keeps what it already read. Re-dispatch cold, with a fresh worktree and a corrected prompt, when the approach itself was wrong, because a resumed worker carries its plan forward. A resume re-sends the conversation so far; whether it costs fewer tokens than a cold re-dispatch is not measured here.
 
-**Not verified.** The Codex profile on the checking host was not logged in, so no run reached a model. That a resumed worker recalls its earlier turns comes from `codex exec resume --help` ("Resume a previous session"), not from a run. How a cancelled turn's partial work appears in the resumed context is unknown. No shell-tool command ran either, so whether codex starts those inside the worker's session is unverified; one started in a session of its own would survive the cancel block. What was observed: after a run was killed, `resume` started against the recorded session, with the same `session id:` in its header.
+**Observed on 0.172.0.** A resumed worker recalled a codeword from its first turn, also when resumed from another directory. After the cancel block stopped a turn mid-command, the resumed worker named the command it had started and said it had not seen it finish; the edit that command made before the cancel was still in the worktree. **Not verified:** whether a resume costs fewer tokens than a cold re-dispatch, whether `-m` carries over, and any of this on macOS.
 
 ## Verification checklist (do NOT skip — this is the whole point)
 
