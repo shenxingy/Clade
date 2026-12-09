@@ -413,8 +413,10 @@ if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null \
       case "$_CD_BACKUP_P/" in
         "/"|"$_CD_SYNC_P"/*) continue ;;
       esac
+      # The pid keeps two repairs in one second from overwriting each other's
+      # backup; the timestamp alone did (cp -f), and a backup may be the only copy.
       cp -f "$STATS_FILE" \
-        "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+        "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ).$$" 2>/dev/null || true
       break
     done
   fi
