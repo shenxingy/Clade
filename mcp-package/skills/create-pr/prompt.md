@@ -127,6 +127,31 @@ independent human approval.
 Draft only when requested, repository policy opens drafts early, or remote CI
 must run before ready.
 
+### Check the text before anyone can see it
+
+PR text leaves the moment it is saved: a reference to another repository's
+issue (`owner/repo#N`, or a github.com issue or pull URL) posts a
+cross-reference on that issue at once, and a closing keyword aimed at one
+(`Fixes owner/repo#N`) closes it on merge. Editing the text afterwards does not
+take the trace back. So write the title (first line) and body to one file and
+run, before the push and before `--dry-run` reports:
+
+```bash
+python3 ~/.claude/scripts/publish-check.py --pr-body <file> --target <public|internal>
+```
+
+`--target public` when the repository is public (`gh repo view --json
+visibility -q .visibility` prints `PUBLIC`), `internal` otherwise. It also
+runs the operator's private denylist (orgs, people, hosts, private repository
+names; `~/.clade/publish-denylist`, never in a repository) over the text.
+
+- Exit 1: rewrite the text. Name another repository's issue in plain words
+  ("the upstream tool's issue 4943") or inside a code span, which GitHub does
+  not link. Pass `--allow-ref owner/repo` only when the owner approved that
+  trace for this PR.
+- Exit 2: the check did not run (no denylist, or one not saved in 30 days).
+  Report that in so many words; never publish as if it had passed.
+
 ## 5. Publish and record
 
 **`--dry-run` stops here.** Report the resolved base, the scope verdict, the

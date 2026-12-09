@@ -30,7 +30,7 @@ FAILED=0
 pass() { PASSED=$((PASSED + 1)); printf '  ✓ %s\n' "$1"; }
 fail() { FAILED=$((FAILED + 1)); printf '  ✗ %s\n' "$1"; }
 contains() {
-  if printf '%s' "$1" | grep -qF -- "$2"; then pass "$3"; else fail "$3"; fi
+  if grep -qF -- "$2" <<<"$1"; then pass "$3"; else fail "$3"; fi
 }
 
 printf '\n━━━ Loop coordinator reconciliation ━━━\n'
@@ -154,7 +154,7 @@ for workers in 1 2; do
   ) || true
   contains "$(cat "$REPO/.claude/noop-goal-$workers.md")" "- [ ] exact item" \
     "a task that changed nothing leaves its goal item unchecked (--max-workers $workers)"
-  if printf '%s' "$output" | grep -qF "CONVERGED:"; then
+  if grep -qF "CONVERGED:" <<<"$output"; then
     fail "a no-op iteration does not converge (--max-workers $workers)"
   else
     pass "a no-op iteration does not converge (--max-workers $workers)"
@@ -201,7 +201,7 @@ record 2 2>/dev/null
 parked_msg=$(record 3 2>&1)
 contains "$parked_msg" "parked goal item after 3 attempts: stuck item" "the third miss parks the item"
 filtered=$(filter)
-if printf '%s' "$filtered" | grep -qF '"again A"'; then fail "a task bound to a parked item is dropped"; else pass "a task bound to a parked item is dropped"; fi
+if grep -qF '"again A"' <<<"$filtered"; then fail "a task bound to a parked item is dropped"; else pass "a task bound to a parked item is dropped"; fi
 contains "$filtered" '"unbound"' "unbound work survives the filter"
 record 4 2>/dev/null
 park_entries=$(grep -c 'Skipped: goal item "stuck item"' "$U/skipped.md" 2>/dev/null || true)

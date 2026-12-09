@@ -1,5 +1,13 @@
 # Goal: Align-with-elites refactor — thin execution, read-only UI, round-2 sweep
 
+> **Role: a finished loop goal — history, not a backlog.** All five
+> convergence criteria at the end of this file were checked on 2026-06-12, the
+> day the plan was approved. Two of its decisions were later revisited: the
+> orchestrator layer it reshaped has been dormant since 2026-09-02
+> ([layers.json](../layers.json)), and the read-only web UI gave way to a
+> workspace that queues tasks ([GUI-first design](../design/gui-first-web.md)).
+> Open work lives in [TODO.md](../../TODO.md).
+
 Approved plan (2026-06-12, elite-workflows round-2 conclusion): durable value =
 gates + context + learning loop; execution layers get commoditized by the
 harness (background tasks, agent teams, Workflow) and platform (CMA). Clade

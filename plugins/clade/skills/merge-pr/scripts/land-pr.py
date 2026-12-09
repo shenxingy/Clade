@@ -58,6 +58,18 @@ of generated files. Each PR's gate tests its own head, so it cannot see them; on
 seconds: it is not a second gate. The script gets LAND_PR_REPO (the checkout
 land-pr was run from), LAND_PR_BASE and LAND_PR_HEAD.
 
+It also names, as a warning and before merging, each path the merge changes on
+the default branch that no commit of the branch's own touches. A branch's own
+commits are its first-parent chain since the default branch, less merge commits
+and commits whose patch the default branch already carries; what a merge brought
+in (a stacked parent's commits) is not its own. The shape it catches: a stacked
+parent squash-merged into main while the child still holds the parent's
+commits. On 2026-11-26 such a child carried an earlier version of its parent's
+docs/kimi.md paragraph, git applied it once through the squash and once through
+the child's history, and the merge kept the paragraph twice; every gate passed.
+It changes no exit code: a branch that merged another unlanded branch on purpose
+is named too, so it is a prompt to diff those paths, not a refusal.
+
 A conflict resolution is new code: it makes a new head, and that head needs its
 own gate. The merge runs `gh pr merge --match-head-commit <sha>`, so a push
 after the checks cannot land ungated. Branch protection is never bypassed: a
@@ -217,6 +229,47 @@ def merges_cleanly(repo: Path, remote: str, default: str, head: str) -> str:
     return out.stdout.split("\n", 1)[0].strip()
 
 
+def foreign_paths(repo: Path, base_ref: str, head: str, tree: str) -> tuple[list[str], str | None]:
+    """Paths the merge changes on base_ref that no commit of the branch's own touches.
+
+    The branch's own commits: its first-parent chain not on base_ref, less merges and
+    commits whose patch base_ref already carries (a squash of the same change). The
+    second value names what could not be measured, else None."""
+    def lines(*args: str) -> list[str] | None:
+        out = git(repo, *args)
+        return [ln for ln in out.stdout.splitlines() if ln.strip()] if out.returncode == 0 else None
+
+    # --not marks everything base_ref reaches, through every parent: only the walk is first-parent.
+    first_parent = lines("rev-list", "--first-parent", "--no-merges", head, "--not", base_ref)
+    marked = lines("rev-list", "--cherry-mark", "--right-only", "--no-merges", f"{base_ref}...{head}")
+    landed = lines("diff", "--name-only", "--no-renames", base_ref, tree)
+    if first_parent is None or marked is None or landed is None:
+        return [], "could not list the branch's own commits or the paths the merge changes"
+    on_base = {ln[1:] for ln in marked if ln.startswith("=")}
+    own = [sha for sha in first_parent if sha not in on_base]
+    touched: set[str] = set()
+    if own:
+        names = lines("log", "--no-walk=unsorted", "--format=", "--name-only", "--no-renames", *own)
+        if names is None:
+            return [], "could not list the paths the branch's own commits touch"
+        touched.update(names)
+    return sorted(set(landed) - touched), None
+
+
+def foreign_warning(repo: Path, base_ref: str, head: str, tree: str) -> str | None:
+    """The warning to print before merging, or None when every landed path is the branch's own."""
+    paths, unmeasured = foreign_paths(repo, base_ref, head, tree)
+    if unmeasured:
+        return f"not measured whether the merge changes paths no commit of the branch touches: {unmeasured}"
+    if not paths:
+        return None
+    named = ", ".join(paths[:10]) + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
+    return (f"the merge of {head[:12]} changes {len(paths)} path(s) on {base_ref} that no commit of the "
+            f"branch's own touches: {named}. A stacked parent squash-merged into {base_ref} can leave its "
+            f"commits on this branch, and the merge then applies its change twice (a duplicated block). "
+            f"Diff these paths against {base_ref} before trusting the merge.")
+
+
 def main_is_fresh(repo: Path) -> tuple[bool, str]:
     """Was main green within mainline-ci.py's window? The condition a narrowed gate needs."""
     script = Path(__file__).resolve().with_name("mainline-ci.py")
@@ -329,10 +382,13 @@ def land(args: argparse.Namespace) -> str:
 
     fetch(repo, args.remote, default, pr)
     tree = merges_cleanly(repo, args.remote, default, head)
+    foreign = foreign_warning(repo, f"{args.remote}/{default}", head, tree)
+    if foreign:
+        print(f"land-pr: warning: {foreign}", file=sys.stderr)
     checked = merge_check(repo, f"{args.remote}/{default}", head, tree, args.merge_check_timeout)
     method = choose_method(args.method, repo_info)
     plan = (f"PR #{pr['number']} head {head[:12]}: gate green ({record.why}); merges cleanly into "
-            f"{args.remote}/{default}; {checked}")
+            f"{args.remote}/{default}; {checked}" + ("; see the warning above" if foreign else ""))
     if args.dry_run:
         return f"would merge ({method}): {plan}"
 
