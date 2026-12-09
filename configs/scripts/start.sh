@@ -724,8 +724,15 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
     if [[ -f "$GOAL" ]]; then
       cp "$GOAL" .claude/filtered-tasks.md
     else
-      # Goal is a string, write it as a goal file
-      echo "$GOAL" > .claude/filtered-tasks.md
+      # Goal is a string: write it as a one-item checklist. loop-runner
+      # converges by ticking '- [ ]' lines and refuses a goal with none, so the
+      # bare string could never finish (every run ended INCOMPLETE). A string
+      # that already carries checklist lines is written as given.
+      if printf '%s\n' "$GOAL" | grep -q '^- \['; then
+        printf '%s\n' "$GOAL" > .claude/filtered-tasks.md
+      else
+        printf -- '- [ ] %s\n' "$GOAL" > .claude/filtered-tasks.md
+      fi
     fi
     CURRENT_FEATURE="targeted"
     # Targeted goals use loop-runner's supervisor for convergence, not ===TASK=== counting
@@ -861,8 +868,14 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
     LOOP_BUDGET_ARGS=(--budget "$BUDGET_REMAINING")
   fi
 
+  # Non-targeted goals are ===TASK=== blocks, checkbox-free by construction, so
+  # they waive loop-runner's no-checklist refusal. A targeted goal keeps it.
+  LOOP_GOAL_ARGS=()
+  [[ "${TARGETED:-false}" == "true" ]] || LOOP_GOAL_ARGS=(--freeform)
+
   LOOP_STATUS=0
   bash "$SCRIPTS_DIR/loop-runner.sh" .claude/loop-goal.md \
+    ${LOOP_GOAL_ARGS[@]+"${LOOP_GOAL_ARGS[@]}"} \
     --model "$SUPERVISOR_MODEL" \
     --worker-model "$WORKER_MODEL" \
     --max-workers "$MAX_WORKERS" \
