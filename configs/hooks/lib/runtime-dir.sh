@@ -38,7 +38,7 @@
 # Order: $CLADE_RUNTIME_DIR (tests/overrides) → $XDG_RUNTIME_DIR/clade →
 # ${TMPDIR:-/tmp}/clade-$EUID.
 clade_runtime_dir() {
-  local uid="${EUID:-}" d owner perm
+  local uid="${EUID:-}" d
   [ -n "$uid" ] || uid=$(id -u 2>/dev/null)
   [ -n "$uid" ] || return 1
 
@@ -50,10 +50,15 @@ clade_runtime_dir() {
     d="${TMPDIR:-/tmp}/clade-$uid"
   fi
 
-  mkdir -p "$d" 2>/dev/null || return 1
+  _clade_private_dir "$d" "$uid"
+}
 
-  # Fail closed on a squatted path: a symlink, someone else's directory, or one
-  # other accounts can write into.
+# _clade_private_dir <dir> <uid> — create <dir> and echo it only if it is ours
+# alone. Fail closed on a squatted path: a symlink, someone else's directory, or
+# one other accounts can write into (chmodded to 0700, or refused).
+_clade_private_dir() {
+  local d="$1" uid="$2" owner perm
+  mkdir -p "$d" 2>/dev/null || return 1
   [ -d "$d" ] && [ ! -L "$d" ] || return 1
   owner=$(stat -c %u "$d" 2>/dev/null || stat -f %u "$d" 2>/dev/null) || return 1
   [ -n "$owner" ] && [ "$owner" = "$uid" ] || return 1
@@ -72,6 +77,28 @@ clade_state_dir() {
   local root
   [ -n "${1:-}" ] || return 1
   root=$(clade_runtime_dir) || return 1
+  [ -n "$root" ] || return 1
+  mkdir -p "$root/$1" 2>/dev/null || return 1
+  printf '%s/%s' "$root" "$1"
+}
+
+# clade_persistent_state_dir <name> — echo (creating) a per-user directory that
+# SURVIVES A REBOOT: ${XDG_STATE_HOME:-$HOME/.local/state}/clade/<name>.
+# The runtime root above is $XDG_RUNTIME_DIR or /tmp, both cleared at boot, so
+# anything that may be the only copy of a user's data (the .corrupt backup of a
+# learning file) belongs here instead. Not under ~/.claude: parts of that tree
+# are a sync store. Same squat checks as the runtime root. A relative
+# XDG_STATE_HOME is ignored, as the XDG spec requires. Returns 1 when unusable.
+clade_persistent_state_dir() {
+  local uid="${EUID:-}" base root
+  [ -n "${1:-}" ] || return 1
+  [ -n "$uid" ] || uid=$(id -u 2>/dev/null)
+  [ -n "$uid" ] || return 1
+  case "${XDG_STATE_HOME:-}" in
+    /*) base="$XDG_STATE_HOME" ;;
+    *) [ -n "${HOME:-}" ] || return 1; base="$HOME/.local/state" ;;
+  esac
+  root=$(_clade_private_dir "$base/clade" "$uid") || return 1
   [ -n "$root" ] || return 1
   mkdir -p "$root/$1" 2>/dev/null || return 1
   printf '%s/%s' "$root" "$1"
