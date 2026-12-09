@@ -7,7 +7,8 @@
 # Fake `claude` binaries on PATH print chosen versions, so nothing here depends
 # on which Claude Code this machine has. Pinned below:
 #
-#   opt-in writes; the default writes nothing and never runs `claude`; a second
+#   opt-in writes and says only new sessions read it (a no-op or retraction
+#   does not); the default writes nothing and never runs `claude`; a second
 #   run rewrites no file (bytes, inode and mtime); a user value wins and a user
 #   edit transfers ownership; a user deletion — of Clade's value or of one the
 #   user took over — is never re-added until --context-policy; opt-out retracts
@@ -272,6 +273,20 @@ rewritten=""
 for f in settings.json "$STATE"; do [[ "$CASE/$f" -nt "$SANDBOX/old-stamp" ]] && rewritten="$rewritten $f"; done
 check "and rewrites neither file: same inodes, mtimes untouched" \
   "$(inode "$CASE/settings.json") $(inode "$CASE/$STATE")|${rewritten:-none}" "$inodes_before|none"
+
+# Only a session started after the write reads the window (docs/configuration.md,
+# "It reaches new sessions only"), so the write says so; a run that writes or
+# changes nothing must not, or the line stops meaning a write happened.
+NEW_ONLY="new sessions only: a running session keeps its window until /autocompact 350k"
+newcase newonly '{}'
+apply v283 base --opt-in
+check "a write tells the user only new sessions pick it up" "$(grep -cF -- "$NEW_ONLY" "$CASE/apply.log")" "1"
+apply v283 base
+check "a no-op re-run does not repeat the new-sessions line" \
+  "$(val)|$(grep -cF -- "$NEW_ONLY" "$CASE/apply.log")" "350000|0"
+apply v283 base --opt-out
+check "a retraction does not print the new-sessions line" \
+  "$(val)|$(grep -cF -- "new sessions only" "$CASE/apply.log")" "ABSENT|0"
 
 newcase default '{"x":1}'
 rm -f "$SANDBOX/bin/v283/ran"

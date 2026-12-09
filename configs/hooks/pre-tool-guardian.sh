@@ -751,6 +751,8 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     # PAT twice, matched in bash: as a grep argument a PAT over 128 KiB never ran.
     _PK_TWICE=false
     [[ "$COMMAND" == *"$_PK_PAT"*"$_PK_PAT"* ]] && _PK_TWICE=true
+    # However often a [n]ame pattern is written, it cannot match its own text.
+    [[ "$_PK_PAT" == *'['* ]] && _PK_TWICE=false
     _PK_WRAPPED=false
     printf '%s\n' "$COMMAND" | grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' \
       && _PK_WRAPPED=true
@@ -767,6 +769,8 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
   fi
 fi
 
+# Shell traps (lib/bash-tool-traps.sh): warn only, so a missing lib is no refusal.
+source "$GD_LIB/bash-tool-traps.sh" 2>/dev/null && declare -F gd_traps_check >/dev/null && gd_traps_check
 # Warn only: a container, compose project or unit bound to /tmp, a scratchpad or an OS cache.
 source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check
 # ─── Shared primary checkout (lib/guard-shared-checkout.sh) ───────────
