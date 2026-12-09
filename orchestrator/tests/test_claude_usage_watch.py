@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import subprocess
+import sys
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -395,3 +396,154 @@ def test_main_without_flags_still_renders(tmp_path, monkeypatch, capsys) -> None
     mod.main([])
     assert sent == [f"Bearer {PROFILE_TOKEN}"]
     assert capsys.readouterr().out, "the status-line path must still render"
+
+
+# ─── One profile, two logins: the cache records whose quota it holds ───
+#
+# The cache is per config dir, not per account, so a re-login to another
+# account inside one profile used to render the previous account's reading:
+# up to CACHE_TTL from the fresh cache, up to CACHE_TTL_STALE from the stale
+# fallback when the API is down. The cache now carries a truncated hash of
+# oauthAccount (from the config dir's .claude.json, where Claude Code keeps
+# it), and a reading from another account is dropped.
+
+ACCOUNT_A = {"accountUuid": "aaaaaaaa-0000-4000-8000-00000000000a",
+             "emailAddress": "a@example.invalid", "organizationUuid": "org-a"}
+ACCOUNT_B = {"accountUuid": "bbbbbbbb-0000-4000-8000-00000000000b",
+             "emailAddress": "b@example.invalid", "organizationUuid": "org-a"}
+
+
+def _login(profile: Path, account) -> None:
+    """Write the profile's global config as Claude Code does after /login."""
+    profile.mkdir(parents=True, exist_ok=True)
+    body = {"numStartups": 3}
+    if account is not None:
+        body["oauthAccount"] = account
+    (profile / ".claude.json").write_text(json.dumps(body))
+
+
+def _write_under(monkeypatch, home, profile, utilization):
+    """Let the script itself write the cache under whoever is logged in now."""
+    mod, _ = _load_under(monkeypatch, home, profile, api=_api_reading(utilization, 50.0))
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.main(["--refresh-only"])
+    return json.loads((profile / "usage-watch-cache.json").read_text())
+
+
+def test_a_cache_written_under_one_account_is_not_shown_under_another(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    _login(profile, ACCOUNT_A)
+    written = _write_under(monkeypatch, home, profile, 97.0)
+    raw = (profile / "usage-watch-cache.json").read_text()
+    assert ACCOUNT_A["accountUuid"] not in raw and ACCOUNT_A["emailAddress"] not in raw
+    assert isinstance(written.get("_account"), str) and len(written["_account"]) == 16
+
+    _login(profile, ACCOUNT_B)          # re-login inside the same profile
+    mod, sent = _load_under(monkeypatch, home, profile, api=None)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+
+    assert sent == [f"Bearer {PROFILE_TOKEN}"], "account B must refetch, not reuse A's fresh cache"
+    assert capsys.readouterr().out == "", "rendered the previous account's reading"
+    # Removed, not merely skipped: the stale fallback and the launch gate read it too.
+    assert not (profile / "usage-watch-cache.json").exists()
+
+
+def test_the_launch_gate_does_not_warn_on_the_previous_accounts_quota(
+    tmp_path, monkeypatch
+) -> None:
+    """The consumer that reads the file directly: check-workflow-script.py."""
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    _login(profile, ACCOUNT_A)
+    _write_under(monkeypatch, home, profile, 97.0)   # hot: past the 90% warn line
+    _login(profile, ACCOUNT_B)
+    (profile / ".credentials.json").unlink()          # no credentials: the refresh cannot fetch
+
+    spec = importlib.util.spec_from_file_location(
+        "clade_check_workflow_script_acct", REPO_ROOT / "configs" / "scripts" / "check-workflow-script.py")
+    assert spec and spec.loader
+    gate = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, gate)   # its dataclasses look it up
+    spec.loader.exec_module(gate)
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(profile), "PATH": "/usr/bin:/bin"}
+    assert gate.check_quota(env) == [], "warned on account A's 97% after a re-login to B"
+
+
+def test_the_same_account_reuses_its_cache(tmp_path, monkeypatch, capsys) -> None:
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    _login(profile, ACCOUNT_A)
+    _write_under(monkeypatch, home, profile, 40.0)
+
+    mod, sent = _load_under(monkeypatch, home, profile, api=_api_reading(91.0, 3.0))
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+    assert sent == [], "a fresh cache of the same account must not be refetched"
+    assert capsys.readouterr().out
+    assert json.loads((profile / "usage-watch-cache.json").read_text())["seven_day"]["utilization"] == 40.0
+
+
+def test_an_old_format_cache_is_dropped_once_when_the_account_is_known(
+    tmp_path, monkeypatch
+) -> None:
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    _login(profile, ACCOUNT_A)
+    (profile / "usage-watch-cache.json").write_text(
+        json.dumps(dict(_api_reading(12.0, 3.0), _at=time.time())))  # no _account
+
+    mod, sent = _load_under(monkeypatch, home, profile, api=_api_reading(55.0, 3.0))
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.main(["--refresh-only"])
+    assert sent == [f"Bearer {PROFILE_TOKEN}"]
+    cached = json.loads((profile / "usage-watch-cache.json").read_text())
+    assert cached["seven_day"]["utilization"] == 55.0 and "_account" in cached
+
+    mod.main(["--refresh-only"])         # once: the rewritten cache now matches
+    assert sent == [f"Bearer {PROFILE_TOKEN}"]
+
+
+@pytest.mark.parametrize("config", ["absent", "no-oauthAccount", "unparseable"])
+def test_an_unknown_account_keeps_the_cache_as_before(
+    tmp_path, monkeypatch, capsys, config
+) -> None:
+    """No readable account: nothing to compare, so the old rule (age only) holds."""
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    profile.mkdir(parents=True, exist_ok=True)
+    if config == "no-oauthAccount":
+        _login(profile, None)
+    elif config == "unparseable":
+        (profile / ".claude.json").write_text("{not json")
+    (profile / "usage-watch-cache.json").write_text(
+        json.dumps(dict(_api_reading(12.0, 3.0), _at=time.time(), _account="0123456789abcdef")))
+
+    mod, sent = _load_under(monkeypatch, home, profile, api=_api_reading(91.0, 3.0))
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+    assert sent == []
+    assert capsys.readouterr().out
+    assert json.loads((profile / "usage-watch-cache.json").read_text())["seven_day"]["utilization"] == 12.0
+
+
+def test_the_primary_account_is_read_from_home_claude_json(tmp_path, monkeypatch, capsys) -> None:
+    """Without a profile Claude Code keeps oauthAccount in ~/.claude.json, not ~/.claude/."""
+    home = tmp_path / "home"
+    _fake_creds(home / ".claude" / ".credentials.json", PRIMARY_TOKEN)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": ACCOUNT_A}))
+    mod, _ = _load_under(monkeypatch, home, None, api=_api_reading(40.0, 3.0))
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.main(["--refresh-only"])
+    under_a = json.loads((home / ".claude" / "usage-watch-cache.json").read_text())["_account"]
+
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": ACCOUNT_B}))
+    mod, sent = _load_under(monkeypatch, home, None, api=None)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+    assert under_a and sent == [f"Bearer {PRIMARY_TOKEN}"]
+    assert capsys.readouterr().out == ""
