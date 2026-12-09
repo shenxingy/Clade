@@ -782,6 +782,21 @@ if command -v python3 &>/dev/null; then
     pass "installed design-lint.py writes no bytecode"
   fi
 
+  # artifact-lint.py --contrast imports artifact_lint_contrast.py from beside
+  # itself, which loads design-lint.py from there too; its self-test drives
+  # --contrast through main(), so a sibling the sweep missed turns it red.
+  if env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/artifact-lint.py" --self-test \
+      2>&1 | grep -q 'PASSED'; then
+    pass "installed artifact-lint.py --contrast reaches design-lint.py"
+  else
+    fail "installed artifact-lint.py --contrast reaches design-lint.py"
+  fi
+  if find "$CLAUDE_DIR/scripts" -name 'artifact_lint_*.pyc' -print -quit | grep -q .; then
+    fail "installed artifact-lint.py writes no bytecode"
+  else
+    pass "installed artifact-lint.py writes no bytecode"
+  fi
+
   # Claude Code >=2.1.80 supplies authoritative rate-limit data in the
   # status-line JSON. The installed command must prefer it over its own
   # OAuth/cache fallback so the display tracks the current API response.
