@@ -22,6 +22,15 @@
 # Output (stdout, one line, machine-parseable):
 #   PORT=<port> STATUS=reused|started|unreachable [PID=<pid>]
 # Exit code: 0 = reachable (reused or freshly started), 1 = unreachable.
+#
+# A server that holds the port but does not answer within one 2 s probe (curl
+# timed out: a server starved of CPU on a loaded host) is waited for, up to
+# CLADE_DEV_SERVER_WAIT seconds (default 30), and never restarted: a second
+# server on a port a live one holds can only fail to bind. Until 2026-12-08 two
+# slow probes sent a reuse down the start path: on a gate host at load ~113 the
+# call ran into its caller's 10 s timeout, and under a stalled server it
+# reported STATUS=started with the pid of a duplicate that had already died of
+# EADDRINUSE, and wrote that dead pid into the state file.
 
 set -u
 
@@ -41,8 +50,31 @@ if [ -z "$PORT" ] && [ -f "$PROJECT_DIR/CLAUDE.md" ]; then
 fi
 PORT="${PORT:-3000}"
 
-is_reachable() {
+READY_WAIT="${CLADE_DEV_SERVER_WAIT:-30}"
+case "$READY_WAIT" in ''|*[!0-9]*) READY_WAIT=30 ;; esac
+
+# probe_port: one request. 0 = it answered, 2 = something holds the port and
+# did not answer within 2 s (curl exit 28, a timeout), 1 = anything else,
+# such as nothing listening (exit 7).
+probe_port() {
   curl -sf -o /dev/null --max-time 2 "http://localhost:$PORT" 2>/dev/null
+  case $? in
+    0) return 0 ;;
+    28) return 2 ;;
+    *) return 1 ;;
+  esac
+}
+
+# wait_for_answer SECS: probe until the port answers (0), stops being held (1),
+# or SECS seconds pass with it held and silent (2).
+wait_for_answer() {
+  local _start=$SECONDS _rc
+  while :; do
+    probe_port; _rc=$?
+    [ "$_rc" -ne 2 ] && return "$_rc"
+    [ $((SECONDS - _start)) -ge "$1" ] && return 2
+    sleep 1
+  done
 }
 
 pid_alive() {
@@ -59,22 +91,23 @@ emit() {
 }
 
 _ensure_locked() {
-  # Reuse: state file claims a pid, that pid is alive, AND the port answers.
+  # Reuse: the port answers. The state file's pid is reported with it when
+  # that pid is alive and was recorded for this port; a server that answers
+  # without one was started outside this script (e.g. the user's own
+  # terminal) and is reused all the same, never started a second time.
+  _rec_pid=""
   if [ -f "$STATE_FILE" ] && command -v jq &>/dev/null; then
     _rec_pid=$(jq -r '.pid // empty' "$STATE_FILE" 2>/dev/null)
     _rec_port=$(jq -r '.port // empty' "$STATE_FILE" 2>/dev/null)
-    if [ -n "$_rec_pid" ] && [ "$_rec_port" = "$PORT" ] && pid_alive "$_rec_pid" && is_reachable; then
-      emit reused "$_rec_pid"
-      return 0
+    if [ "$_rec_port" != "$PORT" ] || ! pid_alive "$_rec_pid"; then
+      _rec_pid=""
     fi
   fi
-
-  # Already reachable but untracked (started outside this script, e.g. the
-  # user's own terminal) — record it as reused, never start a second one.
-  if is_reachable; then
-    emit reused
-    return 0
-  fi
+  wait_for_answer "$READY_WAIT"
+  case $? in
+    0) emit reused "$_rec_pid"; return 0 ;;
+    2) emit unreachable; return 1 ;;   # held and silent: a start cannot bind
+  esac
 
   # Not reachable — detect a start command.
   START_CMD=""
@@ -127,15 +160,18 @@ _ensure_locked() {
   NEW_PID=$(cat "$PID_TMP" 2>/dev/null || true)
   rm -f "$PID_TMP"
 
-  # Wait up to 30s for it to become reachable.
+  # Wait up to 30 polls for it to answer. The loop's own result decides: a
+  # second probe after it could time out on a busy host and report a server
+  # that had just answered as unreachable.
   _waited=0
+  _up=0
   while [ "$_waited" -lt 30 ]; do
-    is_reachable && break
+    probe_port && { _up=1; break; }
     sleep 1
     _waited=$((_waited + 1))
   done
 
-  if is_reachable; then
+  if [ "$_up" -eq 1 ]; then
     if command -v jq &>/dev/null; then
       jq -n --arg port "$PORT" --arg pid "$NEW_PID" --arg cmd "$START_CMD" \
          --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \

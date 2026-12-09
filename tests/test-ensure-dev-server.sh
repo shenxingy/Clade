@@ -139,16 +139,16 @@ need_free() {
     echo "FATAL: port $1 already answers before the case started — another process owns it"; exit 1
   fi
 }
-read -r PORT1 PORT2 PORT3 PORT4 PORT5 PORT6 PORT7 PORT8 < <(free_ports 8)
-for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8"; do
+read -r PORT1 PORT2 PORT3 PORT4 PORT5 PORT6 PORT7 PORT8 PORT9 PORT10 < <(free_ports 10)
+for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8" "$PORT9" "$PORT10"; do
   [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_ports returned '$_p'"; exit 1; }
   need_free "$_p"
 done
 # Two cases on one port test each other's server, not the script.
-_distinct=$(printf '%s\n' "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8" \
+_distinct=$(printf '%s\n' "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8" "$PORT9" "$PORT10" \
   | sort -u | wc -l | tr -d ' ')
-[[ "$_distinct" == "8" ]] || {
-  echo "FATAL: two cases got the same port: $PORT1 $PORT2 $PORT3 $PORT4 $PORT5 $PORT6 $PORT7 $PORT8"; exit 1; }
+[[ "$_distinct" == "10" ]] || {
+  echo "FATAL: two cases got the same port: $PORT1 $PORT2 $PORT3 $PORT4 $PORT5 $PORT6 $PORT7 $PORT8 $PORT9 $PORT10"; exit 1; }
 
 track_state_pid() {
   # Records the pid from a project's dev-server.json for cleanup.
@@ -157,6 +157,21 @@ track_state_pid() {
   pid=$(jq -r '.pid // empty' "$dir/.claude/dev-server.json" 2>/dev/null)
   [[ -n "$pid" ]] && _SPAWNED_PIDS+=("$pid")
 }
+
+# toy_pids PORT: this user's processes running the toy server for PORT (the
+# node listener and the shell npm starts it through). Fixed-string match, as in
+# cleanup.
+toy_pids() {
+  ps -u "$(id -u)" -o pid=,args= | grep -F "listen(process.env.PORT||$1)" \
+    | grep -vF 'grep' | awk '{print $1}'
+}
+
+# A start attempt opens dev-server.log with `>`, which truncates it. A marker
+# appended before a call and still there after it means the call started
+# nothing. (The toy server writes nothing once it listens, so the marker is
+# not overwritten.) Unlike a time bound, this does not depend on host load.
+mark_log() { echo "# marker $1" >> "$2/.claude/dev-server.log"; }
+log_marked() { grep -qxF "# marker $1" "$2/.claude/dev-server.log" 2>/dev/null; }
 
 # ─── 1. Cold start ─────────────────────────────────────────────────────
 section "Cold start"
@@ -175,16 +190,28 @@ TESTS_RUN=$((TESTS_RUN + 1))
 # ─── 2. Reuse (fast, same pid, no double-start) ────────────────────────
 section "Reuse"
 
-T0=$(date +%s%N)
-OUT2=$(with_timeout 10 bash "$SCRIPT" "$PORT1" "$P1")
+# Until 2026-12-08 this call had 10 s and had to finish in 5. On a gate host
+# at load ~113 it timed out at 10 s and passed on rerun: one probe of the
+# server timed out and the script went down the start path. The script now
+# waits for a server that holds its port, so the call gets the cold start's
+# 40 s, and "no restart" is read from the log and state file, not the clock.
+STATE1_BEFORE=$(cat "$P1/.claude/dev-server.json" 2>/dev/null)
+PID1=$(jq -r '.pid // empty' "$P1/.claude/dev-server.json" 2>/dev/null)
+mark_log reuse "$P1"
+T0=$(date +%s)
+OUT2=$(with_timeout 40 bash "$SCRIPT" "$PORT1" "$P1")
 RC2=$?
-T1=$(date +%s%N)
-ELAPSED_MS=$(( (T1 - T0) / 1000000 ))
+ELAPSED_S=$(( $(date +%s) - T0 ))
 assert_eq "$RC2" "0" "reuse exits 0"
-assert_contains "$OUT2" "STATUS=reused" "reports STATUS=reused on second call"
+assert_contains "$OUT2" "STATUS=reused PID=${PID1:-none}" "reports STATUS=reused with the recorded pid"
 TESTS_RUN=$((TESTS_RUN + 1))
-[[ "$ELAPSED_MS" -lt 5000 ]] && pass "reuse is fast (<5s, no restart attempted): ${ELAPSED_MS}ms" \
-  || fail "reuse is fast (<5s, no restart attempted)" "took ${ELAPSED_MS}ms"
+log_marked reuse "$P1" && pass "reuse attempted no restart (dev-server.log not reopened)" \
+  || fail "reuse attempted no restart (dev-server.log not reopened)" "the marker is gone: a start opened the log"
+assert_eq "$(cat "$P1/.claude/dev-server.json" 2>/dev/null)" "$STATE1_BEFORE" "reuse leaves the state file as it was"
+TESTS_RUN=$((TESTS_RUN + 1))
+# Only a call that spends the whole 30 s ready budget fails this, not load.
+[[ "$ELAPSED_S" -lt 25 ]] && pass "reuse returns inside the ready budget: ${ELAPSED_S}s" \
+  || fail "reuse returns inside the ready budget" "took ${ELAPSED_S}s"
 
 # ─── 3. Concurrent callers serialize — exactly one real process ───────
 section "Concurrency"
@@ -200,7 +227,7 @@ TESTS_RUN=$((TESTS_RUN + 1))
   || fail "exactly one of 4 concurrent callers actually started the server" "STATUS=started appeared $STARTED_COUNT times"
 
 # Re-run once more now that the race has settled, to read a definitive status
-FINAL=$(with_timeout 10 bash "$SCRIPT" "$PORT2" "$P2")
+FINAL=$(with_timeout 40 bash "$SCRIPT" "$PORT2" "$P2")
 track_state_pid "$P2"
 assert_contains "$FINAL" "STATUS=reused" "post-race call finds a single reused server"
 NODE_COUNT=$(pgrep -f "PORT.*$PORT2|$PORT2.*listen" 2>/dev/null | wc -l | tr -d ' ')
@@ -272,7 +299,7 @@ while [ "$_ext_wait" -lt 30 ]; do
   sleep 0.2
   _ext_wait=$((_ext_wait + 1))
 done
-OUT6=$(with_timeout 10 bash "$SCRIPT" "$PORT5" "$P5")
+OUT6=$(with_timeout 40 bash "$SCRIPT" "$PORT5" "$P5")
 _ext_pid=$(pgrep -f "listen\($PORT5\)" 2>/dev/null | head -1)
 [[ -n "$_ext_pid" ]] && _SPAWNED_PIDS+=("$_ext_pid")
 assert_contains "$OUT6" "STATUS=reused" "untracked-but-reachable server is reused, not restarted"
@@ -304,6 +331,76 @@ RC8=$?
 track_state_pid "$P8"
 assert_eq "$RC8" "0" "without setsid or perl: the cold start exits 0"
 assert_contains "$OUT8" "STATUS=started" "without setsid or perl: the server is still started"
+
+# ─── 8. A server that holds its port but does not answer ───────────────
+# SIGSTOP stands in for a server that gets no CPU on a loaded host: the kernel
+# still accepts the connection, and the request times out. Until 2026-12-08
+# two such probes sent a reuse down the start path: a duplicate died on the
+# port in use, and the call reported STATUS=started with its pid and wrote
+# that dead pid into the state file.
+section "Stalled server"
+
+P9=$(toy_project proj9 "$PORT9")
+OUT9=$(with_timeout 40 bash "$SCRIPT" "$PORT9" "$P9")
+track_state_pid "$P9"
+assert_contains "$OUT9" "STATUS=started" "stalled: the cold start starts the server"
+PID9=$(jq -r '.pid // empty' "$P9/.claude/dev-server.json" 2>/dev/null)
+STATE9_BEFORE=$(cat "$P9/.claude/dev-server.json" 2>/dev/null)
+STALLED9=$(toy_pids "$PORT9" | tr '\n' ' ')
+TESTS_RUN=$((TESTS_RUN + 1))
+[[ -n "${STALLED9// /}" ]] && pass "stalled: found the toy server to stop" \
+  || fail "stalled: found the toy server to stop" "no process serves $PORT9"
+
+# Stopped for 6 s, longer than two 2 s probes, then resumed.
+mark_log stall "$P9"
+# shellcheck disable=SC2086  # a list of pids
+kill -STOP $STALLED9 2>/dev/null
+# shellcheck disable=SC2086
+( sleep 6; kill -CONT $STALLED9 2>/dev/null ) &
+_cont_pid=$!
+OUT9B=$(with_timeout 40 bash "$SCRIPT" "$PORT9" "$P9")
+RC9B=$?
+wait "$_cont_pid" 2>/dev/null
+assert_eq "$RC9B" "0" "stalled: the reuse call exits 0 once the server answers"
+assert_contains "$OUT9B" "STATUS=reused PID=${PID9:-none}" "stalled: reports the recorded server as reused"
+TESTS_RUN=$((TESTS_RUN + 1))
+log_marked stall "$P9" && pass "stalled: no restart attempted (dev-server.log not reopened)" \
+  || fail "stalled: no restart attempted (dev-server.log not reopened)" "the marker is gone: a start opened the log"
+assert_eq "$(cat "$P9/.claude/dev-server.json" 2>/dev/null)" "$STATE9_BEFORE" "stalled: the state file still names the live server"
+
+# Stopped for the whole wait: the port is held, so a start could not bind.
+# The call gives up after CLADE_DEV_SERVER_WAIT seconds and starts nothing.
+mark_log silent "$P9"
+# shellcheck disable=SC2086
+kill -STOP $STALLED9 2>/dev/null
+OUT9C=$(with_timeout 40 env CLADE_DEV_SERVER_WAIT=3 bash "$SCRIPT" "$PORT9" "$P9")
+RC9C=$?
+# shellcheck disable=SC2086
+kill -CONT $STALLED9 2>/dev/null
+assert_eq "$RC9C" "1" "silent: a held port that never answers exits 1"
+assert_contains "$OUT9C" "STATUS=unreachable" "silent: reports STATUS=unreachable"
+TESTS_RUN=$((TESTS_RUN + 1))
+log_marked silent "$P9" && pass "silent: no second server started on the held port" \
+  || fail "silent: no second server started on the held port" "the marker is gone: a start opened the log"
+
+# ─── 9. The start's wait reads its own result ─────────────────────────
+# The wait loop broke on the first answer and then probed once more to decide;
+# on a busy host that second probe timed out and a server that had just
+# answered was reported STATUS=unreachable. This server answers its first
+# request only, so a second probe always times out.
+section "Answered once"
+
+P10="$SANDBOX/proj10"
+echo "$PORT10" >> "$SANDBOX/toy-ports"
+mkdir -p "$P10/.claude"
+cat > "$P10/package.json" <<EOF
+{"name":"toy","scripts":{"dev":"node -e \\"let n=0;require('http').createServer((req,res)=>{if(n++===0)res.end('ok')}).listen(process.env.PORT||$PORT10)\\""}}
+EOF
+OUT10=$(with_timeout 40 bash "$SCRIPT" "$PORT10" "$P10")
+RC10=$?
+track_state_pid "$P10"
+assert_eq "$RC10" "0" "answered once: the cold start exits 0"
+assert_contains "$OUT10" "STATUS=started" "answered once: the start is reported as started"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""
