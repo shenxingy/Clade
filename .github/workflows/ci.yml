@@ -578,6 +578,13 @@ jobs:
       - name: Run pre-tool-guardian tests
         run: bash tests/test-pre-tool-guardian.sh
 
+      # The guardian's shared-checkout rule: a branch switch, stash, hard reset
+      # or rebase is refused in a primary checkout another live agent session
+      # works in, git pull and npm ci are warned, against a fake process tree,
+      # and each guard is mutated out to prove the suite notices.
+      - name: Run shared-checkout guard tests
+        run: bash tests/test-guard-shared-checkout.sh
+
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
   # together, run in parallel with the rest instead of serially inside one job.
@@ -714,6 +721,13 @@ jobs:
       - name: Run post-edit-check tests
         run: bash tests/test-post-edit-check.sh
 
+      # lib/ephemeral-path.sh through both hooks: a memory/handoff/STATUS record citing a /tmp, scratchpad,
+      # /var/tmp, /var/folders or ~/Library/Caches path wakes Claude; a long-lived container, compose
+      # project or unit bound to one gets a guardian warning; marked lines, other files and container-side
+      # paths stay silent, and a deny still wins
+      - name: Run ephemeral-path tests
+        run: bash tests/test-ephemeral-path.sh
+
       # SessionStart context budget: rules tail, whole lines, drop notice,
       # file caps, ceiling warning, conversation-mode projects
       # (split out of test-hooks.sh when it crossed the 1500-line rule)
@@ -815,7 +829,7 @@ jobs:
       - name: Run local-CI parallel-jobs tests
         run: bash tests/test-ci-local-parallel.sh
 
-      # The dispatcher the nine self-mutating suites share: a free slot takes
+      # The dispatcher the ten self-mutating suites share: a free slot takes
       # the next mutant as soon as any one ends (each suite used to wait for
       # the oldest), each mutant's own exit status is kept, at most JOBS run
       # at once, and a killed mutant cannot hang the run. Its last section

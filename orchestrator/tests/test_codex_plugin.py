@@ -232,9 +232,9 @@ def test_artifact_helpers_run_outside_clade_without_claude_install(tmp_path) -> 
     assert (skill / "references/review.md").is_file()
     for name in ("artifact-lint.py", "design-lint.py"):
         assert f"<plugin-root>/skills/artifact/scripts/{name}" in text
-    # design-lint.py imports its two sibling modules from beside it, so they
-    # travel with it, byte for byte.
-    for name in ("artifact-lint.py", "design-lint.py",
+    # artifact-lint.py and design-lint.py import their sibling modules from
+    # beside them, so they travel with them, byte for byte.
+    for name in ("artifact-lint.py", "artifact_lint_eval.py", "design-lint.py",
                  "design_lint_common.py", "design_lint_source.py"):
         helper = skill / "scripts" / name
         assert helper.read_bytes() == (REPO_ROOT / "configs/scripts" / name).read_bytes()
