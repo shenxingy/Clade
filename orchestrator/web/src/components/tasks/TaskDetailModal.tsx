@@ -33,6 +33,10 @@ export function TaskDetailModal({ task, sessionId, onClose }: {
         setLoading(false);
       });
     return () => { cancelled = true; };
+  // Keyed on the task's fields, not the object: TaskBoard passes `task` from
+  // tasks.find(), a new object whenever the task list refreshes, so keying on
+  // the object would refetch the log and evidence on every refresh.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id, task?.status, task?.last_commit, sessionId, refresh]);
 
   if (!task) return null;
