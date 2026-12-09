@@ -13,14 +13,15 @@
 5. [Standing multi-agent orchestration](#standing-multi-agent-orchestration)
 6. [Context window policy](#context-window-policy)
 7. [Memory staleness anchors](#memory-staleness-anchors)
-8. [Add a correction rule manually](#add-a-correction-rule-manually)
-9. [Keep corrected sessions](#keep-corrected-sessions)
-10. [Conversation-mode projects](#conversation-mode-projects)
-11. [Dotfiles sync store](#dotfiles-sync-store)
-12. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
-13. [Add a new hook](#add-a-new-hook)
-14. [Add a new agent](#add-a-new-agent)
-15. [Add a new skill](#add-a-new-skill)
+8. [Memory store lint](#memory-store-lint)
+9. [Add a correction rule manually](#add-a-correction-rule-manually)
+10. [Keep corrected sessions](#keep-corrected-sessions)
+11. [Conversation-mode projects](#conversation-mode-projects)
+12. [Dotfiles sync store](#dotfiles-sync-store)
+13. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
+14. [Add a new hook](#add-a-new-hook)
+15. [Add a new agent](#add-a-new-agent)
+16. [Add a new skill](#add-a-new-skill)
 
 ---
 
@@ -458,6 +459,28 @@ drops) it prints the default point, not one computed from the dropped value. A m
 `retire_from_cc_version`: the next install at or above that version removes the
 Clade-owned value and only that.
 
+**Measuring the trial.** `context-census.py` reads the transcripts of every
+profile and reports, over `--since` days (default 30): subagent transcripts by
+`agentType` (Workflow and plain agents apart), main and subagent compactions with
+their `preTokens`, input volume per main session, and the trial's exploratory
+proxy 8 (thinking tokens and edit size per API call, binned by that call's context
+tokens). `--split-at` reports sessions started before and after an instant apart,
+since a session reads the window once, when it starts; a subagent goes with its
+lead session. It is report-only and never a rollback signal.
+
+```bash
+python3 ~/.claude/scripts/context-census.py                            # 30 days, every profile
+python3 ~/.claude/scripts/context-census.py --split-at <enable time, ISO>
+python3 ~/.claude/scripts/context-census.py --snapshot --json > /dev/null  # keep a baseline
+python3 ~/.claude/scripts/context-census.py --root <unpacked archive>/projects --now <ISO>
+```
+
+`--snapshot` writes `<config dir>/context-census/census-<date>-<N>d.json` and
+refuses to overwrite one. Claude Code deletes transcripts after 30 days, so a
+baseline older than that is read from an archive with `--root` and `--now`.
+Definitions (what an API call is, the window by record time, what is tallied
+rather than dropped) are in the script's docstring.
+
 **Codex and Kimi: report-only.** `status` reads a few non-secret keys of
 `~/.codex/config.toml` and `~/.kimi-code/config.toml`, prints where each
 compacts, and writes nothing to either.
@@ -555,6 +578,43 @@ This prints one `⚠REVIEW` line per old unanchored memory. `--days` changes the
 threshold. Review mode is deliberately not part of every SessionStart; invoke
 it from a monthly review routine. Both modes are read-only. The scanner's
 2-second default budget covers git calls and recursive directory walks.
+
+## Memory store lint
+
+`memory-lint.py` reads every project-memory store on the host once, by its
+physical path: the sync store's `projects-memory/*` (`SYNC_DIR` from
+`~/.claude/.sync-config`), `~/.claude/projects/*/memory` and
+`~/.claude-profiles/*/projects/*/memory`. A profile's link into the store is
+reported at the store path. It changes nothing.
+
+```bash
+python3 ~/.claude/scripts/memory-lint.py            # per-store findings
+python3 ~/.claude/scripts/memory-lint.py --json     # machine-readable; "complete" says whether it finished
+python3 ~/.claude/scripts/memory-lint.py --summary  # at most three count lines, nothing when clean
+python3 ~/.claude/scripts/memory-lint.py --skip large_file,duplicate_title --strict
+```
+
+| Check | Fires on |
+|---|---|
+| `credential` | a plaintext secret: redact.py's token and private-key patterns, plus unquoted `password=`/`secret=`/`token=` assignments and a password in inline code. The output names file, line and kind; the value is never printed. |
+| `large_file` | a topic file over 8,192 bytes |
+| `index_size` | `MEMORY.md` at 160 lines or 20,000 bytes, 80% of the 200 lines and 25,000 characters Claude Code loads |
+| `index_missing` | a `MEMORY.md` link to a file that does not exist |
+| `unindexed` | a topic file `MEMORY.md` does not link, so no session loads it |
+| `dangling_link` | a `[[name]]` matching no file name or frontmatter `name` in the store (`-` and `_` alike; code spans and bash `[[ … ]]` are not links) |
+| `empty_name` | a topic file with an empty frontmatter `name`, or no frontmatter |
+| `log_density` | 5 or more timestamped lines (`State at 01:25`, `- 2026-12-01 08:59Z:`): a work log kept in memory, which every session loads |
+| `missing_project` | the project is gone from this host: a `.project-paths` line for this hostname whose directory is missing, or a local slug that decodes to no directory |
+| `duplicate_title` | near-identical titles (token overlap of 75% or more) in two or more stores: one lesson learned per repository, a candidate for the global file |
+
+A store marked `.migrated-to` (retired by `sync-link-projects.sh`) or
+`.archived` gets the credential check only: its text still sits in the synced
+store, but its hygiene is nobody's work.
+
+At SessionStart, `sync-health.sh` runs `--summary --skip index_size` (its own
+Case 10 already reports index size) with what is left of the hook's 3-second
+budget. When the budget cuts the scan short, the summary says `partial` and how
+many stores it read, so an unfinished scan never reads as a clean one.
 
 ## Add a correction rule manually
 
