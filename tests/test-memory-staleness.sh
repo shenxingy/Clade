@@ -36,6 +36,8 @@ fail() {
   return 0
 }
 section() { printf "\n${YELLOW}━━━ %s ━━━${NC}\n" "$1"; }
+TESTS_SKIPPED=0
+skip() { TESTS_SKIPPED=$((TESTS_SKIPPED + 1)); printf "  ${YELLOW}SKIP${NC} %s\n" "$1"; }  # never a pass
 
 assert_eq() {
   if [[ "$1" == "$2" ]]; then pass "$3"
@@ -697,7 +699,7 @@ final_edge_guard_cases() {
     "a glob matching a directory covers changed files below it"
 
   if [[ "$(id -u)" -eq 0 ]]; then
-    printf '  SKIP: unreadable-directory guard (root ignores chmod 000)\n'
+    skip "unreadable-directory guard (root ignores chmod 000)"
   else
     chmod 000 "$WALK_REPO/unreadable"
     run_script "$UNREADABLE_MEM" "$WALK_REPO" --budget 30
@@ -705,8 +707,8 @@ final_edge_guard_cases() {
     assert_eq 0 "$RC" "an unreadable directory does not fail the scan"
     assert_contains "$OUT" '⚠STALE sdk-stale.md: sdk changed 2026-02-02 (memory 2026-01-15)' \
       "an unreadable directory does not hide another memory's finding"
-    assert_contains "$OUT" '⚠STALE unreadable-prefix.md: unreadable/sub/*.py' \
-      "a glob prefix below an unreadable directory reports as missing"
+    assert_contains "$OUT" '⚠UNREADABLE unreadable-prefix.md: unreadable/sub/*.py could not be checked' \
+      "a glob prefix below an unreadable directory reports as unreadable, not missing"
   fi
 }
 
@@ -778,6 +780,148 @@ verifier_edge_cases() {
 }
 
 verifier_edge_cases
+
+# ─── Anchor forms: nested metadata, commit spellings, unreadable, brackets ─
+FORM_REPO="$TMP/form-repo"
+FORM_MEM="$TMP/form-memory"
+mkdir -p "$FORM_REPO/src" "$FORM_REPO/app/[id]" "$FORM_REPO/app/[slug]" "$FORM_REPO/docs" \
+  "$FORM_REPO/locked/sub" "$FORM_MEM"
+git init -q "$FORM_REPO"
+git -C "$FORM_REPO" config user.name Fixture
+git -C "$FORM_REPO" config user.email fixture@example.invalid
+for f in src/a.py src/old.py 'app/[id]/page.tsx' 'app/[slug]/page.tsx' 'docs/faq?.md' \
+         'docs/keep?.md' locked/held.py locked/sub/deep.py; do
+  printf 'initial %s\n' "$f" > "$FORM_REPO/$f"
+done
+commit_all "$FORM_REPO" initial 2026-01-02T00:00:00Z || exit 1
+FORM_FIRST=$(git -C "$FORM_REPO" rev-parse HEAD)
+for f in src/a.py 'app/[slug]/page.tsx' 'docs/faq?.md'; do
+  printf 'later %s\n' "$f" > "$FORM_REPO/$f"
+done
+commit_all "$FORM_REPO" later 2026-02-02T00:00:00Z || exit 1
+
+form_memory() {  # form_memory <file> <frontmatter body lines...>
+  local file="$1"
+  shift
+  printf '%s\n' '---' "name: ${file%.md}" "$@" '---' 'Anchor-form fixture.' > "$FORM_MEM/$file"
+}
+# Claude Code's own layout: anchors as a direct child of metadata, siblings after it.
+form_memory nested-block.md 'metadata:' '  type: project' '  anchors:' '    - src/a.py' \
+  '  modified: 2026-01-15T00:00:00Z' '  originSessionId: fixture'
+form_memory nested-inline.md 'metadata:' '  anchors: [src/a.py]' '  modified: 2026-01-15T00:00:00Z'
+form_memory nested-commit.md 'metadata:' '  modified: 2026-02-03T00:00:00Z' '  anchors:' \
+  '  - src/a.py' "  - commit: $FORM_FIRST"
+form_memory nested-sibling.md 'metadata:' '  modified: 2026-01-15T00:00:00Z' '  anchors:' \
+  '    - src/old.py' '  tags:' '    - src/a.py'
+form_memory nested-other-block.md 'modified: 2026-01-15T00:00:00Z' 'other:' '  anchors:' '    - src/a.py'
+form_memory nested-too-deep.md 'modified: 2026-01-15T00:00:00Z' 'metadata:' '  extra:' \
+  '    anchors: [src/a.py]'
+# commit: spellings postdate the change: accepted is STALE (baseline), rejected is clean.
+form_commit() {  # form_commit <file> <commit item>
+  form_memory "$1" 'modified: 2026-02-03T00:00:00Z' 'anchors:' '  - src/a.py' "  - $2"
+}
+form_commit spell-nospace.md "commit:$FORM_FIRST"
+form_commit spell-space-before.md "commit : $FORM_FIRST"
+form_commit spell-double.md "commit: \"$FORM_FIRST\""
+form_commit spell-single.md "commit: '$FORM_FIRST'"
+form_commit spell-comment.md "commit: $FORM_FIRST # written at this commit"
+form_commit spell-short.md "commit: ${FORM_FIRST:0:7}"
+form_commit spell-upper.md "commit: $(printf '%s' "$FORM_FIRST" | tr 'a-f' 'A-F')"
+form_memory spell-inline.md 'modified: 2026-02-03T00:00:00Z' "anchors: [src/a.py, commit: $FORM_FIRST]"
+form_memory spell-path-key.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - path: src/a.py'
+form_commit reject-six.md "commit: ${FORM_FIRST:0:6}"
+form_commit reject-long.md "commit: ${FORM_FIRST}0"
+form_commit reject-ref.md 'commit: HEAD~1'
+form_commit reject-key-case.md "Commit: $FORM_FIRST"
+# Literal brackets and glob characters in anchor paths.
+form_memory bracket-glob-changed.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - "app/[slug]/*.tsx"'
+form_memory bracket-glob-clean.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - app/[id]/*.tsx'
+form_memory bracket-class.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - "src/[ab].py"'
+form_memory bracket-inline.md 'modified: 2026-01-15T00:00:00Z' 'anchors: [app/[slug]/page.tsx, src/old.py]'
+form_memory question-changed.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - docs/faq?.md'
+form_memory question-clean.md 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - docs/keep?.md'
+
+LOCK_MEM="$TMP/locked-memory"
+mkdir -p "$LOCK_MEM"
+for spec in 'locked-file.md:locked/held.py' 'locked-glob.md:**/held.py' \
+            'locked-prefix.md:locked/sub/*.py' 'gone-file.md:gone/held.py'; do
+  printf '%s\n' '---' 'modified: 2026-01-15T00:00:00Z' 'anchors:' "  - ${spec#*:}" '---' 'Lock fixture.' \
+    > "$LOCK_MEM/${spec%%:*}"
+done
+printf '%s\n' '---' 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - locked/held.py' '  - src/a.py' \
+  '---' 'Lock fixture.' > "$LOCK_MEM/locked-and-stale.md"
+
+anchor_form_cases() {
+  section "anchors: nested under Claude Code's metadata block"
+  run_script "$FORM_MEM" "$FORM_REPO"
+  assert_eq 0 "$RC" "the anchor-form scan exits 0"
+  assert_contains "$OUT" '⚠STALE nested-block.md: src/a.py changed 2026-02-02 (memory 2026-01-15)' \
+    "a block list under metadata: is anchored, and the modified: after it is read"
+  assert_contains "$OUT" '⚠STALE nested-inline.md: src/a.py changed 2026-02-02 (memory 2026-01-15)' \
+    "an inline list under metadata: is anchored"
+  assert_contains "$OUT" '⚠STALE nested-commit.md: src/a.py changed 2026-02-02 (memory 2026-02-03)' \
+    "a nested list whose items sit at the key's indent keeps its commit baseline"
+  assert_not_contains "$OUT" 'nested-sibling.md:' "a sibling list after nested anchors is not swallowed"
+  assert_not_contains "$OUT" 'nested-other-block.md:' "anchors: under another top-level block is not an anchor"
+  assert_not_contains "$OUT" 'nested-too-deep.md:' "anchors: below a metadata child is not an anchor"
+  run_script "$FORM_MEM" "$FORM_REPO" --review --days 0
+  assert_not_contains "$OUT" 'nested-block.md:' "a nested-anchored memory is not reported as unanchored"
+  assert_contains "$OUT" 'nested-other-block.md: unanchored' "a misplaced anchors: block still counts as unanchored"
+
+  section "commit: anchor spellings"
+  run_script "$FORM_MEM" "$FORM_REPO"
+  local name
+  for name in spell-nospace spell-space-before spell-double spell-single spell-comment spell-short \
+              spell-upper spell-inline; do
+    assert_contains "$OUT" "⚠STALE $name.md: src/a.py changed 2026-02-02 (memory 2026-02-03)" \
+      "commit spelling accepted as a baseline: $name"
+  done
+  assert_contains "$OUT" '⚠STALE spell-path-key.md: src/a.py changed 2026-02-02 (memory 2026-01-15)' \
+    "a path: key spells a path anchor"
+  for name in reject-six reject-long reject-ref reject-key-case; do
+    assert_not_contains "$OUT" "$name.md:" "commit spelling rejected, the memory is dated instead: $name"
+  done
+
+  section "Literal brackets and glob characters in anchor paths"
+  assert_contains "$OUT" '⚠STALE bracket-glob-changed.md: app/[slug]/*.tsx changed 2026-02-02 (memory 2026-01-15)' \
+    "a glob below a literal [slug] directory sees its history"
+  assert_not_contains "$OUT" 'bracket-glob-clean.md:' "a glob below an unchanged literal [id] directory is not missing"
+  assert_contains "$OUT" '⚠STALE bracket-class.md: src/[ab].py changed 2026-02-02 (memory 2026-01-15)' \
+    "a bracket class still matches as a glob"
+  assert_contains "$OUT" '⚠STALE bracket-inline.md: app/[slug]/page.tsx changed 2026-02-02' \
+    "a bracketed path inside an inline list is one anchor"
+  assert_contains "$OUT" '⚠STALE question-changed.md: docs/faq?.md changed 2026-02-02 (memory 2026-01-15)' \
+    "a literal ? in a file name is matched literally"
+  assert_not_contains "$OUT" 'question-clean.md:' "an unchanged file with a literal ? is clean"
+  assert_eq 16 "$(grep -c '^⚠STALE ' <<< "$OUT")" "only the sixteen positive anchor-form fixtures emit lines"
+  mkdir -p "$TMP/literal-memory" && cp "$FORM_MEM/bracket-inline.md" "$TMP/literal-memory/"
+  run_scan_harness record "$TMP/literal-memory" "$FORM_REPO" "$TMP/literal-scans" 30
+  assert_empty "$(cat "$TMP/literal-scans")" "an existing literal bracketed path opens no directory"
+
+  section "An anchor behind an unreadable directory is not a missing one"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    skip "unreadable-anchor reporting (root ignores chmod 000)"
+    return 0
+  fi
+  chmod 000 "$FORM_REPO/locked"
+  run_script "$LOCK_MEM" "$FORM_REPO" --budget 30
+  chmod 700 "$FORM_REPO/locked"
+  assert_eq 0 "$RC" "the unreadable-anchor scan exits 0"
+  assert_contains "$OUT" '⚠UNREADABLE locked-file.md: locked/held.py could not be checked (permission denied; memory 2026-01-15)' \
+    "a plain path below a chmod-000 directory is UNREADABLE"
+  assert_contains "$OUT" '⚠UNREADABLE locked-glob.md: **/held.py could not be checked' \
+    "a glob whose walk hits a chmod-000 directory is UNREADABLE"
+  assert_contains "$OUT" '⚠UNREADABLE locked-prefix.md: locked/sub/*.py could not be checked' \
+    "a glob whose literal prefix is below a chmod-000 directory is UNREADABLE"
+  assert_contains "$OUT" '⚠STALE gone-file.md: gone/held.py changed unknown (memory 2026-01-15)' \
+    "a really missing path is still STALE"
+  assert_contains "$OUT" '⚠STALE locked-and-stale.md: src/a.py changed 2026-02-02' \
+    "an unreadable anchor does not hide another anchor's change"
+  for name in locked-file locked-glob locked-prefix; do assert_not_contains "$OUT" "⚠STALE $name.md:" \
+    "an unreadable anchor is not reported as missing: $name"; done
+}
+
+anchor_form_cases
 
 # ─── Hook fixtures and end-to-end cases ──────────────────────────────
 HOOK_SESSION="$TMP/hook session"
@@ -981,6 +1125,70 @@ PY
 
 hook_timeout_case
 
+# ─── The hook reads the memory directory Claude Code loads: the canonical git root's ─
+slug_of() { python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$1"; }
+CANON_BASE="$TMP/canonical"
+CANON_REPO="$CANON_BASE/canon repo"
+CANON_WT="$CANON_BASE/canon-worktree"
+CANON_PROJECTS="$CANON_BASE/projects"
+LONE_REPO="$CANON_BASE/lone-repo"
+canon_memory() { mkdir -p "$1"; printf '%s\n' '---' 'modified: 2026-01-15T00:00:00Z' 'anchors:' '  - canon.py' '---' 'F.' > "$1/$2"; }
+
+setup_canonical_fixture() {
+  rm -rf "$CANON_BASE" "$HOME/.claude"
+  mkdir -p "$CANON_REPO/pkg/inner" "$LONE_REPO"
+  local repo key
+  for repo in "$CANON_REPO" "$LONE_REPO"; do
+    git init -q "$repo"
+    git -C "$repo" config user.name Fixture
+    git -C "$repo" config user.email fixture@example.invalid
+    printf 'initial\n' > "$repo/canon.py"
+    commit_all "$repo" initial 2026-01-02T00:00:00Z || return 1
+    printf 'later\n' > "$repo/canon.py"
+    commit_all "$repo" later 2026-02-02T00:00:00Z || return 1
+  done
+  git -C "$CANON_REPO" worktree add -q "$CANON_WT" 2>/dev/null || return 1
+  # Physical paths, as git reports them (macOS /tmp is a symlink).
+  CANON_ROOT=$(git -C "$CANON_REPO" rev-parse --show-toplevel)
+  CANON_SUB="$CANON_ROOT/pkg/inner"
+  CANON_WT_ROOT=$(git -C "$CANON_WT" rev-parse --show-toplevel)
+  LONE_ROOT=$(git -C "$LONE_REPO" rev-parse --show-toplevel)
+  for key in "$CANON_ROOT" "$CANON_SUB" "$CANON_WT_ROOT" "$LONE_ROOT"; do
+    mkdir -p "$CANON_PROJECTS/$(slug_of "$key")"
+  done
+  CANON_MEM="$CANON_PROJECTS/$(slug_of "$CANON_ROOT")/memory"
+  canon_memory "$CANON_MEM" canon.md
+}
+
+hook_root_cases() {
+  section "SessionStart hook reads the canonical project's memory"
+  setup_canonical_fixture || { fail "canonical-root fixture setup"; return 0; }
+  local sub_transcript wt_transcript lone_dir
+  sub_transcript="$CANON_PROJECTS/$(slug_of "$CANON_SUB")/session.jsonl"
+  run_hook "$sub_transcript" "$CANON_SUB"
+  assert_eq 0 "$RC" "a subdirectory session exits 0"
+  assert_contains "$OUT" '⚠STALE canon.md: canon.py changed 2026-02-02' \
+    "a session started in a subdirectory reads the git root's memory"
+
+  canon_memory "$(dirname "$sub_transcript")/memory" sub-only.md
+  run_hook "$sub_transcript" "$CANON_SUB"
+  assert_contains "$OUT" 'canon.md:' "the canonical memory wins over the session directory's own"
+  assert_not_contains "$OUT" 'sub-only.md:' "the session directory's memory is not the one Claude Code loads"
+
+  wt_transcript="$CANON_PROJECTS/$(slug_of "$CANON_WT_ROOT")/session.jsonl"
+  run_hook "$wt_transcript" "$CANON_WT_ROOT"
+  assert_contains "$OUT" '⚠STALE canon.md: canon.py changed 2026-02-02' \
+    "a linked worktree reads its main checkout's memory"
+
+  lone_dir="$CANON_PROJECTS/$(slug_of "$LONE_ROOT")-session"
+  canon_memory "$lone_dir/memory" lone.md
+  run_hook "$lone_dir/session.jsonl" "$LONE_ROOT"
+  assert_contains "$OUT" '⚠STALE lone.md: canon.py changed 2026-02-02' \
+    "with no canonical memory directory the transcript's own is the fallback"
+}
+
+hook_root_cases
+
 section "Wiring and deployment"
 python3 - "$REPO_ROOT/configs/settings-hooks.json" <<'PY'
 import json, sys
@@ -1046,7 +1254,8 @@ python_mutation red "repo-relative anchor validation" '    if not value or value
         return None'
 python_mutation red "inline-list parsing" '        if raw.startswith("[") and raw.endswith("]"):' \
   '        if False:'
-python_mutation red "block-list parsing" '                if item:' '                if False:'
+python_mutation red "block-list parsing" '                if item and _indent(lines[index]) >= indent:' \
+  '                if False:'
 python_mutation red "the no-anchor fast path" '    if not any(anchor.kind == "path" for memory in memories for anchor in memory.anchors):
         return []' '    if False:
         return []'
@@ -1056,17 +1265,18 @@ python_mutation red "mtime fallback" \
 python_mutation red "MEMORY.md exclusion" '    if path.name == "MEMORY.md" or not path.is_file():' \
   '    if not path.is_file():'
 python_mutation red "batched path history" '    if default_path_anchors:' '    if False:'
-python_mutation red "the missing-anchor rule" '        if not _anchor_exists(root, anchor, deadline):' \
-  '        if False:'
+python_mutation red "the missing-anchor rule" '        if exists is False:' '        if False:'
 python_mutation red "the newer-than-memory comparison" \
   '        elif latest is not None and latest > memory.modified:' '        elif False:'
 python_mutation red "glob history matching" \
-  '    return _has_glob(anchor) and _glob_covers(anchor, path)' '    return False'
-python_mutation red "plain-path existence" '    if (root / anchor.value).exists():' \
-  '    if True:'
+  '    return _has_glob(anchor) and any(_glob_covers(pattern, path) for pattern in _patterns(anchor))' \
+  '    return False'
+python_mutation red "plain-path existence" '    if literal:
+        return True' '    if True:
+        return True'
 python_mutation red "glob existence" \
-  '            if _glob_match(anchor.value, relative) and os.path.exists(entry.path):' \
-  '            if _glob_match(anchor.value, relative) and False:'
+  '            if _glob_match(glob, relative) and os.path.exists(entry.path):' \
+  '            if _glob_match(glob, relative) and False:'
 python_mutation red "directory-anchor matching" \
   '    if path == anchor or path.startswith(anchor.rstrip("/") + "/"):' \
   '    if path == anchor:'
@@ -1102,8 +1312,9 @@ python_mutation red "the git exit-status check" \
 python_mutation red "literal-before-glob history matching" '    if path == anchor or path.startswith(anchor.rstrip("/") + "/"):
         return True' '    if False:
         return True' edge_guard_cases
-python_mutation red "literal-before-glob existence" '    if (root / anchor.value).exists():' \
-  '    if False:' edge_guard_cases
+python_mutation red "literal-before-glob existence" '    if literal:
+        return True' '    if False:
+        return True' anchor_form_cases
 python_mutation red "a name-ordered walk" '                entries = sorted(scanner, key=lambda entry: entry.name)' \
   '                entries = list(scanner)' final_edge_guard_cases
 python_mutation red "the repository-root glob walk" '    pending = [(base, len(prefix))]' \
@@ -1121,16 +1332,40 @@ python_mutation red "recursive double-star depth" '    if "**" in pattern[:index
     if "**" in pattern[:index + 1]:
         return True' edge_guard_cases
 if [[ "$(id -u)" -eq 0 ]]; then
-  printf '  SKIP: unreadable-directory mutation (root ignores chmod 000)\n'
+  skip "unreadable-directory mutations (root ignores chmod 000)"
 else
   python_mutation red "an error-proof literal-prefix check" '    if not os.path.isdir(base):' \
     '    if not (os.stat(base).st_mode & 0o040000):' final_edge_guard_cases
-  python_mutation red "per-directory scandir errors" '                entries = sorted(scanner, key=lambda entry: entry.name)
+  python_mutation red "per-directory scandir errors" '        except PermissionError:
+            blocked = True
+            continue
         except OSError:
-            continue' '                entries = sorted(scanner, key=lambda entry: entry.name)
-        except FileNotFoundError:
+            continue' '        except FileNotFoundError:
             continue' final_edge_guard_cases
+  python_mutation red "unreadable, not missing (the anchor verdict)" '        if exists is False:' \
+    '        if not exists:' anchor_form_cases
+  python_mutation red "unreadable, not missing (a permission error on stat)" '    except PermissionError:
+        return None
+    except (OSError, ValueError):
+        return False' '    except (OSError, ValueError):
+        return False' anchor_form_cases
+  python_mutation red "unreadable, not missing (a blocked glob walk)" '            blocked = True' \
+    '            pass' anchor_form_cases
+  python_mutation red "unreadable, not missing (an unreadable literal path)" \
+    '    return None if literal is None or None in states else False' \
+    '    return None if None in states else False' anchor_form_cases
 fi
+python_mutation red "anchors: nested under metadata:" \
+  '        nested = in_metadata and indent > 0 and indent == metadata_indent' \
+  '        nested = False' anchor_form_cases
+python_mutation red "only metadata: holds nested anchors" \
+  '                in_metadata = re.match(r"^metadata\s*:\s*$", line) is not None' \
+  '                in_metadata = True' anchor_form_cases
+python_mutation red "only a direct metadata child is an anchors key" \
+  '        nested = in_metadata and indent > 0 and indent == metadata_indent' \
+  '        nested = in_metadata and indent > 0' anchor_form_cases
+python_mutation red "a literal-bracket reading of a glob" \
+  '    return (anchor, anchor.replace("[", "[[]"))' '    return (anchor,)' anchor_form_cases
 python_mutation red "NUL-delimited git history" \
   '_git_bytes(root, ["log", "--name-only", "-z", "--format=%ct"' \
   '_git_bytes(root, ["log", "--name-only", "--format=%ct"' edge_guard_cases
@@ -1138,7 +1373,7 @@ python_mutation red "column-zero YAML block items" \
   '                item = re.match(r"^[ \t]*-[ \t]*(.*?)\s*$", lines[index])' \
   '                item = re.match(r"^\s+-\s*(.*?)\s*$", lines[index])' edge_guard_cases
 python_mutation red "the top-level block-list terminator" \
-  '                elif re.match(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:", lines[index]):' \
+  '                elif outdented and re.match(r"^[ \t]*[A-Za-z_][A-Za-z0-9_-]*\s*:", lines[index]):' \
   '                elif False:' edge_guard_cases
 python_mutation red "unterminated inline-quote rejection" '    if quote:
         return ()' '    if False:
@@ -1188,8 +1423,8 @@ python_mutation red "the pathless commit-anchor guard" '    if not path_anchors:
 section "Each hook guard turns the end-to-end cases red when removed"
 mkdir -p "$MUT_ROOT/hooks"
 ln -sfn "$REPO_ROOT/configs/scripts" "$MUT_ROOT/scripts"
-hook_mutation() {  # hook_mutation <red|green> <name> <exact anchor> <replacement>
-  local want="$1" name="$2" failed
+hook_mutation() {  # hook_mutation <red|green> <name> <exact anchor> <replacement> [cases]
+  local want="$1" name="$2" failed cases="${5:-hook_guard_cases}"
   if ! python3 - "$REAL_HOOK" "$MUT_ROOT/hooks/memory-staleness.sh" "$3" "$4" <<'PY'
 import sys
 src = open(sys.argv[1], encoding="utf-8").read()
@@ -1202,7 +1437,7 @@ PY
     return 0
   fi
   failed=$(HOOK="$MUT_ROOT/hooks/memory-staleness.sh"; TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
-           hook_guard_cases >/dev/null 2>&1; echo "$TESTS_FAILED")
+           "$cases" >/dev/null 2>&1; echo "$TESTS_FAILED")
   if [[ "$want" == red && "$failed" -gt 0 ]]; then
     pass "removing $name turns the hook cases red ($failed failed)"
   elif [[ "$want" == green && "$failed" -eq 0 ]]; then
@@ -1231,12 +1466,20 @@ hook_mutation red "silent-empty output" '[ -n "$OUTPUT" ] || exit 0' ':'
 hook_mutation red "the ten-line cap" 'printf '"'"'%s\n'"'"' "$OUTPUT" | head -n 10' \
   'printf '"'"'%s\n'"'"' "$OUTPUT" | cat'
 hook_mutation red "the omitted-line count" 'if [ "$TOTAL" -gt 10 ]; then' 'if false; then'
+hook_mutation red "the canonical memory directory" '    MEMORY_DIR="$CANONICAL_DIR"' '    :' hook_root_cases
+hook_mutation red "the worktree-to-main-checkout mapping" \
+  "    */.git) printf '%s' \"\${common%/.git}\" ;;" "    */.git) printf '%s' \"\$top\" ;;" hook_root_cases
+hook_mutation red "the fallback only when the canonical directory is missing" \
+  '  if [ "${#SLUG}" -le 200 ] && [ -d "$CANONICAL_DIR" ]; then' \
+  '  if [ "${#SLUG}" -le 200 ]; then' hook_root_cases
+hook_mutation red "the git-root lookup" \
+  'top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0' 'return 0' hook_root_cases
 
 printf "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
-  printf "  ${GREEN}ALL PASSED${NC} (%d/%d)\n" "$TESTS_PASSED" "$TESTS_RUN"
+  printf "  ${GREEN}ALL PASSED${NC} (%d/%d, %d skipped)\n" "$TESTS_PASSED" "$TESTS_RUN" "$TESTS_SKIPPED"
 else
-  printf "  ${RED}FAILED${NC} (%d/%d passed, %d failed)\n" "$TESTS_PASSED" "$TESTS_RUN" "$TESTS_FAILED"
+  printf "  ${RED}FAILED${NC} (%d/%d passed, %d failed, %d skipped)\n" "$TESTS_PASSED" "$TESTS_RUN" "$TESTS_FAILED" "$TESTS_SKIPPED"
 fi
 printf "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 [[ "$TESTS_FAILED" -eq 0 ]]

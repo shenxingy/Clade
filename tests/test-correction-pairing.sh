@@ -81,6 +81,9 @@ HISTORY="$HOME/.claude/corrections/history.jsonl"
 # worker running this suite would inherit that marker and turn every
 # correction case red for a reason unrelated to the code under test.
 unset CLADE_WORKER_TASK_ID
+# The corrupt-stats backup goes to ${XDG_STATE_HOME:-$HOME/.local/state}; an
+# inherited value would point it at the real user's state dir.
+unset XDG_STATE_HOME
 
 PROJ="$TMP_ROOT/proj"
 mkdir -p "$PROJ/.git"           # makes it a "real" project (project-local rules path)
@@ -275,10 +278,16 @@ assert_eq "$CD_MISSING" "" "no domain detect_domain can return is missing from t
 section "correction-detector — a corrupt stats.json is repaired, not ignored"
 CD_STATS="$HOME/.claude/corrections/stats.json"
 CD_RUNTIME="$TMP_ROOT/corrupt-runtime"
-mkdir -p "$(dirname "$CD_STATS")"
-printf '%s\n' '<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes' > "$CD_STATS"
-printf '{"prompt":"no, that is wrong, you broke the component again"}' \
-  | CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$CD_RUNTIME" bash "$CD_HOOK" >/dev/null 2>&1
+CD_STATE="$TMP_ROOT/corrupt-state"
+CD_CONFLICT_LINES=('<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes')
+cd_corrupt_run() {   # cd_corrupt_run <XDG_STATE_HOME or ""> <CLADE_RUNTIME_DIR>
+  printf '%s\n' "${CD_CONFLICT_LINES[@]}" > "$CD_STATS"
+  printf '{"prompt":"no, that is wrong, you broke the component again"}' \
+    | env ${1:+XDG_STATE_HOME="$1"} CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$2" \
+      bash "$CD_HOOK" >/dev/null 2>&1
+}
+cd_count() { find "$1" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' '; }
+cd_corrupt_run "$CD_STATE" "$CD_RUNTIME"
 assert_eq "$(jq -e . "$CD_STATS" >/dev/null 2>&1 && echo valid || echo invalid)" "valid" \
   "a stats.json full of conflict markers is rebuilt into valid JSON"
 CD_BUMPED=$(jq -r '.frontend // 0' "$CD_STATS" 2>/dev/null)
@@ -287,25 +296,56 @@ if [[ "${CD_BUMPED:-0}" -ge 1 ]]; then
 else
   fail "the correction that found it is still counted" "frontend=$CD_BUMPED"
 fi
-CD_SYNC_SAVED=$(find "$HOME/.claude/corrections" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_SYNC_SAVED" "0" "no corrupt backup is left in the synced corrections directory"
-CD_RUNTIME_SAVED=$(find "$CD_RUNTIME/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_RUNTIME_SAVED" "1" "the unreadable file is kept under the per-user runtime directory"
-CD_BACKUP=$(find "$CD_RUNTIME/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" "no corrupt backup is left in the synced corrections directory"
+# T3644: the runtime root is $XDG_RUNTIME_DIR or /tmp, both cleared at boot, and
+# the backup may be the only copy of the learning file. It must survive a reboot.
+assert_eq "$(cd_count "$CD_STATE/clade/corrupt-backups")" "1" \
+  "the unreadable file is kept under the persistent state dir (\$XDG_STATE_HOME/clade)"
+assert_eq "$(cd_count "$CD_RUNTIME")" "0" "the backup does not land under the runtime dir, which a reboot clears"
+CD_BACKUP=$(find "$CD_STATE/clade/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
 assert_contains "$(cat "$CD_BACKUP" 2>/dev/null)" '<<<<<<< Updated upstream' \
-  "the runtime backup preserves the unreadable original"
+  "the persistent backup preserves the unreadable original"
+assert_eq "$(stat -c %a "$CD_STATE/clade" 2>/dev/null || stat -f %Lp "$CD_STATE/clade" 2>/dev/null)" "700" \
+  "the persistent state root is private (0700)"
 
-# A runtime root that fails closed must disable only the backup, never move it
-# back into the sync store. Rebuilding and counting the stats still happens.
+# Unset XDG_STATE_HOME means $HOME/.local/state, per the XDG spec; so does a
+# relative one, which the spec says to ignore.
+cd_corrupt_run "" "$CD_RUNTIME"
+assert_eq "$(cd_count "$HOME/.local/state/clade/corrupt-backups")" "1" \
+  "with XDG_STATE_HOME unset the backup goes to \$HOME/.local/state/clade"
+(cd "$TMP_ROOT" && cd_corrupt_run "rel-state" "$CD_RUNTIME")
+assert_eq "$(cd_count "$TMP_ROOT/rel-state")" "0" "a relative XDG_STATE_HOME is ignored"
+assert_eq "$(cd_count "$HOME/.local/state/clade/corrupt-backups")" "2" \
+  "a relative XDG_STATE_HOME falls back to \$HOME/.local/state/clade"
+
+# A squatted state root (a symlink to a directory someone else can read) is
+# refused like a squatted runtime root; the runtime root takes the backup.
+CD_SQUAT_TARGET="$TMP_ROOT/squat-target"; mkdir -p "$CD_SQUAT_TARGET" "$TMP_ROOT/squat-state"
+ln -s "$CD_SQUAT_TARGET" "$TMP_ROOT/squat-state/clade"
+CD_RT2="$TMP_ROOT/corrupt-runtime-2"
+cd_corrupt_run "$TMP_ROOT/squat-state" "$CD_RT2"
+assert_eq "$(cd_count "$CD_SQUAT_TARGET")" "0" "a symlinked state root is refused"
+assert_eq "$(cd_count "$CD_RT2/corrupt-backups")" "1" \
+  "with no usable state dir the backup falls back to the runtime dir"
+
+# An XDG_STATE_HOME inside the synced corrections directory must not route the
+# backup into the sync store; the runtime root takes it instead.
+CD_RT3="$TMP_ROOT/corrupt-runtime-3"
+cd_corrupt_run "$HOME/.claude/corrections" "$CD_RT3"
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" \
+  "a state dir that resolves inside corrections/ is refused"
+assert_eq "$(cd_count "$CD_RT3/corrupt-backups")" "1" \
+  "a state dir refused for being inside corrections/ falls back to the runtime dir"
+
+# Neither dir usable must disable only the backup, never move it back into the
+# sync store. Rebuilding and counting the stats still happens.
 CD_BLOCKED="$TMP_ROOT/runtime-unavailable"
 printf 'not a directory\n' > "$CD_BLOCKED"
-printf '%s\n' '<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes' > "$CD_STATS"
-printf '{"prompt":"no, that is wrong, you broke the component again"}' \
-  | CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$CD_BLOCKED" bash "$CD_HOOK" >/dev/null 2>&1
+cd_corrupt_run "$CD_BLOCKED" "$CD_BLOCKED"
 assert_eq "$(jq -e . "$CD_STATS" >/dev/null 2>&1 && echo valid || echo invalid)" "valid" \
-  "stats still self-heal when the runtime directory is unavailable"
-CD_BLOCKED_SAVED=$(find "$HOME/.claude/corrections" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_BLOCKED_SAVED" "0" "an unavailable runtime directory skips the backup without using the synced directory"
+  "stats still self-heal when no backup directory is available"
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" \
+  "an unavailable state and runtime directory skips the backup without using the synced directory"
 
 # ─── 3b. the field-data record that motivated the fix ────────────────
 # Verbatim shape from history.jsonl: a revert in ANOTHER repo, filed under this
