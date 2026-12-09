@@ -80,11 +80,15 @@ report_host() {
   # "Temporary failure in name resolution" for EAI_AGAIN — seen live on a
   # GitHub-hosted runner where the developer machine that wrote this pattern
   # only ever produced the first). Match the prefix, not the suffix.
-  if [ -z "$out" ] || printf '%s' "$out" | grep -qiE 'timed out|refused|not known|No route|Permission denied|Could not resolve hostname'; then
-    printf '  %-12s UNREACHABLE  (%s)\n' "$host" "$(printf '%s' "$out" | head -1 | cut -c1-60)"
+  # Every `grep -q` here and in self_test() reads a here-string, never
+  # `printf "$out" | grep -q`: bash writes a pipe line by line, grep -q exits
+  # at its first match, the next write takes SIGPIPE, and pipefail turns the
+  # match into a miss (4 of 640 self-tests on a loaded host, 2026-12-08).
+  if [ -z "$out" ] || grep -qiE 'timed out|refused|not known|No route|Permission denied|Could not resolve hostname' <<<"$out"; then
+    printf '  %-12s UNREACHABLE  (%s)\n' "$host" "$(head -1 <<<"$out" | cut -c1-60)"
     return 3
   fi
-  if printf '%s' "$out" | grep -q NOPATH; then
+  if grep -q NOPATH <<<"$out"; then
     printf '  %-12s NO CHECKOUT at %s\n' "$host" "$path"
     return 4
   fi
@@ -95,7 +99,7 @@ report_host() {
     printf '  %-12s DIRTY (%s file(s)) at %s — skipped, needs its owner\n' "$host" "$dirty" "$head"
     return 5
   fi
-  if printf '%s' "$out" | grep -q 'fetchfail=1'; then
+  if grep -q 'fetchfail=1' <<<"$out"; then
     printf '  %-12s %s, %s behind — WARNING: fetch failed, that count is against a stale ref\n' \
       "$host" "$head" "${state:-?}"
   else
@@ -128,7 +132,7 @@ self_test() {
   tmp=$(mktemp -d) || return 1
   # A missing fleet file must be a clean no-op, not a crash and not a silent zero.
   out=$(CLADE_FLEET_CONF="$tmp/absent.conf" bash "$0" 2>&1); rc=$?
-  if [ $rc -ne 0 ] || ! printf '%s' "$out" | grep -q 'no fleet configured'; then
+  if [ $rc -ne 0 ] || ! grep -q 'no fleet configured' <<<"$out"; then
     echo "SELF-TEST FAILED: a missing fleet.conf must exit 0 and say so (rc=$rc)"; rm -rf "$tmp"; return 1
   fi
   # Comments and blanks must not become hosts.
@@ -139,7 +143,7 @@ self_test() {
     printf '%s\n' "$out"; rm -rf "$tmp"; return 1
   fi
   # And an unreachable host must be reported as unreachable, never as up to date.
-  if ! printf '%s' "$out" | grep -q 'UNREACHABLE'; then
+  if ! grep -q 'UNREACHABLE' <<<"$out"; then
     echo "SELF-TEST FAILED: an unreachable host was not reported as unreachable"
     rm -rf "$tmp"; return 1
   fi
@@ -159,7 +163,7 @@ STUB
   chmod +x "$tmp/ssh-stub-dns"
   printf 'stub-host /tmp/nope\n' > "$tmp/dns.conf"
   out=$(CLADE_FLEET_CONF="$tmp/dns.conf" CLADE_FLEET_SSH="$tmp/ssh-stub-dns" bash "$0" 2>&1)
-  if ! printf '%s' "$out" | grep -q 'UNREACHABLE'; then
+  if ! grep -q 'UNREACHABLE' <<<"$out"; then
     echo "SELF-TEST FAILED: 'Temporary failure in name resolution' was not classified UNREACHABLE"
     printf '%s\n' "$out"; rm -rf "$tmp"; return 1
   fi
@@ -209,7 +213,7 @@ STUB
     printf 'stub-host %s\n' "$tmp/co" > "$tmp/apply.conf"
     out=$(FLEET_TEST_TMP="$tmp" CLADE_FLEET_CONF="$tmp/apply.conf" CLADE_FLEET_SSH="$tmp/ssh-run" \
       bash "$0" --apply 2>&1)
-    if ! printf '%s' "$out" | grep -q 'INSTALLED (no checksum verification'; then
+    if ! grep -q 'INSTALLED (no checksum verification' <<<"$out"; then
       echo "SELF-TEST FAILED: --apply on a host without kit-checksum.sh stopped before reporting the install"
       printf '%s\n' "$out"; rm -rf "$tmp"; return 1
     fi

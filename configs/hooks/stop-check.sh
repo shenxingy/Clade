@@ -15,6 +15,10 @@
 # Companion: configs/hooks/session-baseline.sh captures the baseline.
 
 set -u
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
 # A dispatched worker has no human in it, and its runner owns delivery.
 # run-tasks*.sh, loop-runner.sh, fast-run.py and orchestrator/worker.py export
@@ -29,7 +33,7 @@ fi
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 cd "$PROJECT_DIR" 2>/dev/null || exit 0
-git rev-parse --is-inside-work-tree &>/dev/null || exit 0
+clade_git rev-parse --is-inside-work-tree &>/dev/null || exit 0
 
 # ─── Parse hook input ────────────────────────────────────────────────
 HOOK_INPUT=""
@@ -64,7 +68,7 @@ if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
 fi
 
 # ─── Session-scoped dirty delta ──────────────────────────────────────
-CURRENT=$(git status --porcelain 2>/dev/null \
+CURRENT=$(clade_git status --porcelain 2>/dev/null \
   | awk 'substr($0,4) !~ /^\.claude\// { print }' \
   | LC_ALL=C sort)
 
