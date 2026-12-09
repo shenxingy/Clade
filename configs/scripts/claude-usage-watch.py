@@ -28,6 +28,8 @@ the primary account's quota. The cache keeps the whole API response, five_hour
 window included — but it is written only when this script calls the API. With
 --statusline-input and a usable rate_limits payload from Claude Code it is
 neither read nor written, so its "_at" can be arbitrarily old: check it.
+The cache also records which account wrote it ("_account", a truncated hash);
+a re-login to another account inside one profile discards it (_account_id).
 
 --refresh-only refreshes that cache when it is older than CACHE_TTL and prints
 nothing, whatever the status-line mode. It is for readers of the cache rather
@@ -178,6 +180,37 @@ def _creds_file():
 def _cache_file():
     return _config_dir() / "usage-watch-cache.json"
 
+def _global_config_files():
+    """The files Claude Code keeps oauthAccount in, most specific first.
+
+    Claude Code (2.1.331 binary): <config dir>/.config.json when that legacy
+    file exists, else (CLAUDE_CONFIG_DIR or $HOME)/.claude.json. So a profile's
+    account is in the profile dir, and the primary's is ~/.claude.json, NOT
+    ~/.claude/.claude.json. Empty and ~ follow this script's own departures.
+    """
+    override = _config_dir_env()
+    base = Path(override).expanduser() if override else Path.home()
+    return [_config_dir() / ".config.json", base / ".claude.json"]
+
+def _account_id():
+    """A truncated sha256 of the logged-in account, or None when unknown.
+
+    Hashes oauthAccount.accountUuid (+ organizationUuid) — stable across token
+    refreshes, unlike the access token, which rotates and would drop the cache
+    on every refresh. Only the hash is ever written; never the id or e-mail.
+    """
+    for path in _global_config_files():
+        try:
+            acct = json.loads(path.read_text()).get("oauthAccount") or {}
+            uuid = acct.get("accountUuid")
+        except Exception:
+            continue
+        if isinstance(uuid, str) and uuid:
+            org = acct.get("organizationUuid")
+            key = uuid + "\0" + (org if isinstance(org, str) else "")
+            return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return None
+
 def _keychain_service():
     override = _config_dir_env()
     if not override:
@@ -218,15 +251,37 @@ def _fetch(token):
 def _load_cache(max_age=CACHE_TTL):
     try:
         d = json.loads(_cache_file().read_text())
-        if time.time() - d.get("_at", 0) < max_age:
-            return d
     except Exception:
-        pass
+        return None
+    if not isinstance(d, dict):
+        return None
+    account = _account_id()
+    # Known account: the cache must carry the same hash. A different one is
+    # another login's quota; a missing one is the old format and is dropped
+    # once (the next fetch writes the field). The file is removed, not just
+    # skipped, because check-workflow-script.py's quota gate reads it directly
+    # after --refresh-only, and a failed fetch would leave it standing.
+    # Unknown account (no readable oauthAccount): unchanged behaviour, the
+    # field is not checked — nothing to compare it with.
+    if account is not None and d.get("_account") != account:
+        try:
+            _cache_file().unlink()
+        except Exception:
+            pass
+        return None
+    at = d.get("_at", 0)
+    if isinstance(at, (int, float)) and time.time() - at < max_age:
+        return d
     return None
 
 def _save_cache(d):
     try:
         d["_at"] = time.time()
+        account = _account_id()
+        if account is None:
+            d.pop("_account", None)
+        else:
+            d["_account"] = account
         _cache_file().write_text(json.dumps(d))
     except Exception:
         pass
