@@ -3,7 +3,7 @@
 # soon as any mutant ends, keeps each one's exit status, and never runs more
 # than JOBS at once.
 #
-# Nine suites rerun themselves once per mutant through mutants_run. Each used
+# Thirteen suites rerun themselves once per mutant through mutants_run. Each used
 # to carry its own loop that waited for the OLDEST running mutant, because
 # bash 3.2 has no `wait -n`, and one slow mutant then idled every other slot.
 # These cases pin the shared dispatcher:

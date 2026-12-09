@@ -25,6 +25,14 @@ it — do not guess hostnames or paths.
    (see "Report shape" below), and
    `python3 ~/.claude/scripts/artifact-lint.py <page>` shows no `lead`
    FAIL; a `lead-ask` WARN is fixed, not explained away.
+   Then read what leaves:
+   `python3 ~/.claude/scripts/publish-check.py --file <page or its directory> --target internal`
+   runs gitleaks over the files and the `[internal]` section of the
+   operator's private denylist (`~/.clade/publish-denylist`: names that do
+   not belong even in company material, such as personal accounts and
+   private repositories). Exit 1: fix the page. Exit 2 (no gitleaks, no
+   denylist, or one not saved in 30 days): report the page as not
+   checked, never as clean.
 2. **Slug**: kebab-case from the title unless the house style says dated
    slugs (`name-YYYY-MM-DD`) — follow existing siblings in the hub root.
 3. **Write**: `mkdir <hub-root>/<slug>/` (if permission denied, stop and
@@ -99,6 +107,8 @@ MISMATCH or UNVERIFIED line · smoke evidence (command + status for each check)
   succeeded" line or code default says so. The process may run another
   directory, an older checkout, a stale environment or an old container;
   `verify-live.sh` reads the process itself.
+- Republishing to take out something that leaked while the hub's earlier
+  versions of the slug still serve it: remove those versions too, and say so.
 - Shipping from a dirty tree or a stale branch "because it built".
 - Bundling 收钱/login/auth-flow changes with unrelated work in one deploy.
 - Editing the proxy vhost or manifest schema without checking sibling
