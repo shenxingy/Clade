@@ -356,6 +356,45 @@ run_audit "$H" >/dev/null
 rm -rf "$H"
 
 echo ""
+echo "A rule archived in promoted-archive.md is redundant:"
+
+# /audit rewrites a promoted rule into a path rule and archives the original
+# verbatim in the scope's corrections/promoted-archive.md, leaving CLAUDE.md
+# without its text. The REDUNDANT check read CLAUDE.md only, so the 14-day
+# promotion appended the same rule word for word again.
+check_archived_redundant() {  # $1 = scope label, $2 = rules dir, $3 = CLAUDE.md, $4 = scope arg, $5 = fake HOME
+  local dir="$2" cm="$3" scope="$4" home="$5"
+  grep -F 'sanitize the token' "$dir/rules.md" > "$dir/promoted-archive.md"
+  (
+    export HOME="$home"
+    # shellcheck source=/dev/null
+    source "$AUTO_AUDIT"
+    run_auto_audit "$scope" 2>/dev/null
+  )
+  grep -q 'sanitize the token' "$cm" \
+    && fail "$1: archived rule re-appended to CLAUDE.md" \
+    || pass "$1: archived rule is not appended to CLAUDE.md again"
+  grep -q 'sanitize the token' "$dir/rules.md" \
+    && fail "$1: archived rule left in rules.md" \
+    || pass "$1: archived rule is removed from rules.md as redundant"
+  grep -q 'config defined is not config loaded' "$cm" \
+    && pass "$1: a rule absent from both files is still promoted" \
+    || fail "$1: a rule absent from both files was not promoted"
+}
+
+H="$(make_aged_home)"
+check_archived_redundant "global" "$H/.claude/corrections" "$H/.claude/CLAUDE.md" global "$H"
+rm -rf "$H"
+
+H="$(make_aged_home)"
+P="$H/proj"
+mkdir -p "$P/.claude"
+mv "$H/.claude/corrections" "$P/.claude/corrections"
+: > "$P/CLAUDE.md"
+check_archived_redundant "project" "$P/.claude/corrections" "$P/CLAUDE.md" "$P" "$H"
+rm -rf "$H"
+
+echo ""
 echo "No promotion target:"
 
 # The old branch wrote nowhere when the target was missing and still removed
