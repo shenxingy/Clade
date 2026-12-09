@@ -63,6 +63,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skill_frontmatter as sf  # noqa: E402
@@ -363,7 +364,8 @@ def find_listing(projects_dirs: list[Path]) -> tuple[dict | None, int]:
 
 def analyse_listing(listing: dict, clade_names: set[str], overrides: dict[str, str],
                     fraction: float, reserved: int = RESERVED_CHARS) -> dict:
-    groups = {g: {"entries": 0, "chars": 0, "name_only": []} for g in ("clade", "plugin", "other")}
+    groups: dict[str, dict[str, Any]] = {g: {"entries": 0, "chars": 0, "name_only": []}
+                                         for g in ("clade", "plugin", "other")}
     truncated, dropped_clade, listed = [], [], set()
     for name, text in listing["entries"]:
         group = "clade" if name in clade_names else ("plugin" if ":" in name else "other")
