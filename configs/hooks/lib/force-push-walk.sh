@@ -158,6 +158,29 @@ function close_sub(width,   k) {
   q = sq[sn]; cd_seen = scd[sn]; pd = spd[sn]; nocd = snocd[sn]; i += width; sn--
   if (q == "H") { in_tok = 0; nt = 0 }
 }
+# ─── linear scans. index(substr(cmd, p), ch) copies the rest of the command,
+# and tok_val = tok_val c copies the word, each time: a heredoc of many lines,
+# many quoted words or one long word made the walk quadratic in the length of the
+# command (2026-12-08). These read a window, or append a run at once.
+# idx(p, ch) — where the first ch at or after p is, or 0.
+function idx(p, ch,   w, e) {
+  w = 256
+  while (p <= n) {
+    e = index(substr(cmd, p, w), ch)
+    if (e) return p + e - 1
+    p += w; if (w < 65536) w *= 2
+  }
+  return 0
+}
+# upto(p, stop) — the first position at or after p whose character is in stop.
+function upto(p, stop) { while (p <= n && !index(stop, substr(cmd, p, 1))) p++; return p }
+# plain_end(p) — past a run of characters no branch of the walk acts on.
+function plain_end(p) {
+  while (p <= n && index("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=+@%^~!?*{}-", substr(cmd, p, 1))) p++
+  return p
+}
+# take(stop) — append the run from i up to stop to the word; i moves past it.
+function take(stop,   j) { j = upto(i + 1, stop); tok_val = tok_val substr(cmd, i, j - i); i = j }
 # bt_end(p) — where the backtick substitution whose text starts at p ends.
 function bt_end(p,   ch) {
   while (p <= n) { ch = substr(cmd, p, 1); if (ch == "\\") { p += 2; continue }; if (ch == "`") return p; p++ }
@@ -179,7 +202,7 @@ function arith_end(p,   d, ch, e) {
   while (p <= n) {
     ch = substr(cmd, p, 1)
     if (ch == "\\") { p += 2; continue }
-    if (ch == "\047" || ch == "\"") { e = index(substr(cmd, p + 1), ch); if (!e) return 0; p += e + 1; continue }
+    if (ch == "\047" || ch == "\"") { e = idx(p + 1, ch); if (!e) return 0; p = e + 1; continue }
     if (ch == "(") d++
     else if (ch == ")") { if (d == 0) return substr(cmd, p + 1, 1) == ")"; d-- }
     p++
@@ -218,9 +241,9 @@ function hd_word(j,   ch, e) {
     if (index(" \t\n;&|<>()", ch)) break
     if (ch == "\\") { hdq = 1; hdw = hdw substr(cmd, j + 1, 1); j += 2; continue }
     if (ch == "\047" || ch == "\"") {
-      hdq = 1; e = index(substr(cmd, j + 1), ch)
+      hdq = 1; e = idx(j + 1, ch)
       if (!e) { hdw = hdw substr(cmd, j + 1); return n + 1 }
-      hdw = hdw substr(cmd, j + 1, e - 1); j += e + 1; continue
+      hdw = hdw substr(cmd, j + 1, e - j - 1); j = e + 1; continue
     }
     hdw = hdw ch; j++
   }
@@ -492,17 +515,17 @@ function analyze_git(k,   hasC, j, v, skipnext, dd, npos, nf, np, lease, allrefs
 # walk(text, mode, depth, cd0, edit) — one string: the command (depth 0), or
 # one queued string another shell runs. mode "H" is the body of a heredoc with
 # an unquoted delimiter: text, except for what the shell expands in it.
-function walk(text, mode, depth, cd0, edit,   c, h, b0, found, closes, e, line, ls, lt) {
+function walk(text, mode, depth, cd0, edit,   c, h, b0, found, closes, e, line, ls, lt, j) {
   cmd = text; n = length(cmd); i = 1; q = mode; in_tok = 0; nt = 0; hd_n = 0; sn = 0; pd = 0; cc[0] = 0; ip[0] = 0; nocd = 0
   cd_seen = cd0; wd = depth; ed = edit
   while (i <= n) {
     c = substr(cmd, i, 1)
     if (sn > 0 && sbt[sn] > 0 && i >= sbt[sn]) { while (sk[sn] != "`") close_sub(0); close_sub(1); continue }
-    if (q == "\047") { if (c == "\047") q = ""; else tok_val = tok_val c; i++; continue }
+    if (q == "\047") { if (c == "\047") { q = ""; i++ } else take("\047`"); continue }
     if (q == "$") {
       if (c == "\\" && i < n) { i++; tok_val = tok_val ansi(); continue }
-      if (c == "\047") q = ""; else tok_val = tok_val c
-      i++; continue
+      if (c == "\047") { q = ""; i++ } else take("\\\047`")
+      continue
     }
     if (q == "\"") {
       if (c == "\\" && i < n) {
@@ -511,8 +534,8 @@ function walk(text, mode, depth, cd0, edit,   c, h, b0, found, closes, e, line, 
       }
       if (substr(cmd, i, 2) == "$$") { tok_val = tok_val "$$"; i += 2; continue }
       if (open_exp(c)) continue
-      if (c == "\"") q = ""; else tok_val = tok_val c
-      i++; continue
+      if (c == "\"") { q = ""; i++ } else take("\\\"$`")
+      continue
     }
     if (q == "H") {
       if (c == "\\" && i < n && index("$`\\\n", substr(cmd, i + 1, 1))) { i += 2; continue }
@@ -535,9 +558,9 @@ function walk(text, mode, depth, cd0, edit,   c, h, b0, found, closes, e, line, 
       for (h = 1; h <= hd_n; h++) {
         b0 = i; found = 0; closes = 0; ls = i
         while (i <= n) {
-          e = index(substr(cmd, i), "\n")
-          line = (e > 0) ? substr(cmd, i, e - 1) : substr(cmd, i)
-          ls = i; i = (e > 0) ? i + e : n + 1
+          e = idx(i, "\n")
+          line = (e > 0) ? substr(cmd, i, e - i) : substr(cmd, i)
+          ls = i; i = (e > 0) ? e + 1 : n + 1
           lt = 0
           if (hd_strip[h]) while (substr(line, lt + 1, 1) == "\t") lt++
           line = substr(line, lt + 1)
@@ -593,7 +616,7 @@ function walk(text, mode, depth, cd0, edit,   c, h, b0, found, closes, e, line, 
       nocd = 1; end_seg(); i++; continue
     }
     if ((c == "<" || c == ">") && redirect()) continue
-    start_tok(); tok_val = tok_val c; i++
+    start_tok(); j = plain_end(i + 1); tok_val = tok_val substr(cmd, i, j - i); i = j
   }
   while (sn > 0) close_sub(0)
   end_seg()

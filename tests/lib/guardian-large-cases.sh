@@ -5,7 +5,9 @@
 # (test_conventions.py). It uses the suite's payload, run_sh, run_py,
 # classify, case_failed and counters. GUARDIAN_LARGE_ONLY=1 runs only these,
 # which is how orchestrator/tests/test_hook_guards_can_fire.py mutates the
-# guards they pin; GUARDIAN_SIDE=sh skips the Codex mirror.
+# guards they pin; GUARDIAN_SIDE=sh skips the Codex mirror. scale_cases,
+# the commands that once outlasted the 15 s timeout, run as
+# GUARDIAN_SCALE_ONLY=1: apart, since a wall-clock limit wants few neighbours.
 #
 # Linux will not start a program when any one argument is over 128 KiB
 # (MAX_ARG_STRLEN, 131,072 bytes). Every deny reason quotes the command, and
@@ -51,6 +53,74 @@ lg_run() {
   LG_NEW=$(jq -r '.hookSpecificOutput.updatedInput.command // empty' <<< "$RUN_OUT" 2>/dev/null)
 }
 lg_py() { [[ "${GUARDIAN_SIDE:-both}" != sh ]]; }
+lg_sh() { [[ "${GUARDIAN_SIDE:-both}" != py ]]; }
+# shellcheck source=with-timeout.sh
+source "$REPO_ROOT/tests/lib/with-timeout.sh"
+# lg_timed <sh|py> <command> — the verdict under the guardian's own timeout,
+# 15 s in settings-hooks.json: past it Claude Code 2.1.295+ refuses the call
+# and an older CLI runs it unchecked. A kill reads CRASH. Sets LG_V and
+# LG_SECS, the hook's own seconds: the payload is built before the clock.
+LG_LIMIT=15
+lg_timed() {
+  local f t0
+  f=$(mktemp "$NOREPO_CWD/timed.XXXXXX")
+  payload "$2" > "$f"
+  t0=$SECONDS
+  if [[ "$1" == py ]]; then
+    RUN_OUT=$(with_timeout "$LG_LIMIT" python3 "$PY_HOOK" < "$f" 2>/dev/null); RUN_RC=$?
+    LG_V=$(classify "$RUN_OUT" "$RUN_RC" codex)
+  else
+    RUN_OUT=$(with_timeout "$LG_LIMIT" bash "$HOOK" < "$f" 2>/dev/null); RUN_RC=$?
+    LG_V=$(classify "$RUN_OUT" "$RUN_RC" claude)
+  fi
+  LG_SECS=$((SECONDS - t0))
+  rm -f "$f"
+}
+# lg_repeat <n> <text> — text written n times
+lg_repeat() { awk -v n="$1" -v t="$2" 'BEGIN { for (i = 0; i < n; i++) printf "%s", t }'; }
+# lg_in_time <label> <command> <verdict> — each guardian the side allows
+# decides it, inside the limit
+lg_in_time() {
+  local side
+  for side in sh py; do
+    if [[ $side == sh ]]; then lg_sh || continue; else lg_py || continue; fi
+    lg_timed "$side" "$2"
+    [[ "$LG_V" == "$3" ]]
+    lg_ok "$side: $1: $3 in ${LG_SECS} s" $? "got $LG_V after ${LG_SECS} s (limit $LG_LIMIT s)"
+  done
+}
+
+# scale_cases — commands large in the ways the guardians once took quadratic
+# time on, each decided inside the timeout. Measured before the fix on one
+# host (2026-12-08), at these sizes or smaller: quoted words 39 s at 524 KB
+# (bash's ${x//\"/} before the push walk), a heredoc 33 s at 524 KB (that,
+# and the ephemeral-path awk joining its lines one copy at a time), one long
+# word 3.2 s at 524 KB in the awk walk and 3.9 s in the Codex mirror (a word
+# grown a character at a time: quadratic, and these cases are 3x as long),
+# 800 short deletes 14 s (forks per statement), 800 deletes under one assigned
+# variable 3.8 s (a grep per word), and one operand of 143,000 characters
+# 17 s (${t##*/} in rm-targets.sh). That operand is refused now, in both
+# guardians: past PATH_MAX no path rm can open is that long, so it is
+# unproven (the Codex mirror had called it two levels below home, and let it).
+scale_cases() {
+  local x
+  section "Large commands — decided inside the guardian's 15 s timeout"
+  x=$(lg_repeat 32768 "a b 'c d' \"e\" ")
+  lg_in_time "512 KiB of quoted words, then a force push to main" "echo $x; git push --force origin main" BLOCK
+  x=$(lg_repeat 18724 "line of text 'q' \"d\" here"$'\n')
+  lg_in_time "a heredoc of 512 KiB under /tmp, then a force push to main" \
+    "cat > /tmp/f <<'EOF'"$'\n'"${x}EOF"$'\n'"git push --force origin main" BLOCK
+  x=$(lg_word 1572864)
+  lg_in_time "one word of 1.5 MiB, then a force push to main" "echo $x; git push --force origin main" BLOCK
+  lg_in_time "one quoted word of 1.5 MiB, then a force push to main" "echo \"$x\"; git push --force origin main" BLOCK
+  x=$(awk 'BEGIN { for (i = 0; i < 6000; i++) printf "rm -f /tmp/x%d; ", i }')
+  lg_in_time "6,000 short deletes" "${x}echo done" ALLOW
+  # shellcheck disable=SC2016  # the command under test, unexpanded
+  x=$(awk 'BEGIN { for (i = 0; i < 8000; i++) printf "rm -rf $X/c%d; ", i }')
+  lg_in_time "8,000 deletes under one variable the command assigns" "X=/tmp/q; ${x}echo done" ALLOW
+  x=$(lg_word 300000)
+  lg_in_time "one delete operand of 300,000 characters under a home directory" "rm -rf ~/a/$x" BLOCK
+}
 # lg_jq_failing <text> — a directory holding a jq that exits 5 when one of its
 # arguments contains <text> and is the real jq otherwise
 lg_jq_failing() {

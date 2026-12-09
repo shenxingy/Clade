@@ -474,8 +474,8 @@ HOOK_SUITES: dict[str, dict] = {
              [('    if ((rd = redir(v)) > 0) { skipnext = (rd == 2); continue }',
               '    if (0) { skipnext = (rd == 2); continue }')]),
             ('a substitution inside double quotes is walked',
-             [('      if (open_exp(c)) continue\n      if (c == "\\"") q = ""',
-              '      if (0) continue\n      if (c == "\\"") q = ""')]),
+             [('      if (open_exp(c)) continue\n      if (c == "\\"") { q = ""; i++ }',
+              '      if (0) continue\n      if (c == "\\"") { q = ""; i++ }')]),
             ('an unquoted $( is walked, not a cut in its statement',
              [('    if (open_exp(c)) continue\n    if (c == "(" && substr',
               '    if (c == "$" && substr(cmd, i + 1, 1) == "(") { end_seg(); i += 2; continue }\n    if (open_exp(c)) continue\n    if (c == "(" && substr')]),
@@ -759,6 +759,91 @@ HOOK_SUITES: dict[str, dict] = {
             ("the text after the last pkill is cut in linear time",
              [("    _PK_PRE=${COMMAND%pkill*}\n    _PK_AFTER=$(printf '%s' \"${COMMAND:${#_PK_PRE}+5}\"",
                "    _PK_AFTER=$(printf '%s' \"${COMMAND##*pkill}\"")]),
+        ],
+    },
+    # Commands that once outlasted the 15 s timeout, run as
+    # GUARDIAN_SCALE_ONLY=1 (scale_cases in tests/lib/guardian-large-cases.sh).
+    # Each mutation puts one quadratic form back. Three at a time: the cases
+    # read a wall clock, and eight suites at once on a small runner would
+    # slow the unmutated copy too. Absent on purpose: the walk's windowed
+    # index (idx in force-push-walk.sh) and ephemeral-path.sh reading a
+    # heredoc as one record, each quadratic but 2-3 s at 512 KiB put back
+    # alone; and the one grep over every recursive force delete in rm-guard.sh,
+    # a fork pair per statement put back, ~2 ms each, past 15 s only near
+    # 8,000 of them. A case large enough to cross the limit for any of these
+    # would cost the suite more than the guard is worth.
+    "configs/hooks/pre-tool-guardian.sh (large commands in time)": {
+        "hook": "configs/hooks/pre-tool-guardian.sh",
+        "libs": ["configs/hooks/lib/force-push-walk.sh", "configs/hooks/lib/rm-guard.sh",
+                 "configs/hooks/lib/rm-targets.sh"],
+        "suite": "tests/test-pre-tool-guardian.sh",
+        "hook_var": "GUARDIAN_HOOK",
+        "env": {"GUARDIAN_SCALE_ONLY": "1", "GUARDIAN_SIDE": "sh"},
+        "fail_fast_env": {"GUARDIAN_FAIL_FAST": "1"},
+        "workers": 3,
+        "mutations": [
+            ("past 4 KiB one tr strips the quotes, not bash's ${x//\\\"/}",
+             [("if (( ${#COMMAND} > 4096 )); then", "if false; then")]),
+            ("the walk appends a plain run whole, not a character at a time",
+             [('  while (p <= n && index("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=+@%^~!?*{}-", substr(cmd, p, 1))) p++',
+               "  while (0) p++")]),
+            ("the walk appends a quoted run whole",
+             [("function take(stop,   j) { j = upto(i + 1, stop);", "function take(stop,   j) { j = i + 1;")]),
+            ("an rm statement is read without a subshell per statement",
+             [('rm_after_first() { RM_AFTER=""; [[ "$1" =~ $RM_AFTER_RE ]] && RM_AFTER=${BASH_REMATCH[3]}; return 0; }',
+               'rm_after_first() { RM_AFTER=$([[ "$1" =~ $RM_AFTER_RE ]] && printf %s "${BASH_REMATCH[3]}"); return 0; }'),
+              ("read -r -d '' -a RM_TOKS <<< \"$1\"; return 0; }",
+               "read -r -d '' -a RM_TOKS <<< \"$(printf '%s' \"$1\" | tr ' \\t' '  ')\"; return 0; }")]),
+            ("a variable the command assigns is looked up once, not once per word",
+             [('        _SHELL_OWNED="$_SHELL_OWNED$_var "', "        :")]),
+            ("an operand longer than PATH_MAX is unproven, not cut by ${t##*/}",
+             [("  (( ${#t} <= RM_OPERAND_MAX )) || return 1", "  :")]),
+        ],
+    },
+    # The Codex mirror's half of scale_cases. Its other speedups did not need
+    # one: Python's slicing and splitting were linear already.
+    "plugins/clade/hooks/pre_tool_guardian.py (large commands in time)": {
+        "hook": "plugins/clade/hooks/pre_tool_guardian.py",
+        "suite": "tests/test-pre-tool-guardian.sh",
+        "hook_var": "GUARDIAN_PY_HOOK",
+        "env": {"GUARDIAN_SCALE_ONLY": "1", "GUARDIAN_SIDE": "py"},
+        "fail_fast_env": {"GUARDIAN_FAIL_FAST": "1"},
+        "workers": 3,
+        "mutations": [
+            ("the walk appends a run whole, not a character at a time",
+             [("        j = run.match(cmd, self.i + 1).end()", "        j = self.i + 1")]),
+            ("an operand longer than PATH_MAX is unproven",
+             [("    if len(token) > _OPERAND_MAX:", "    if False:")]),
+        ],
+    },
+    # The word rm, run as GUARDIAN_RM_WORD_ONLY=1 (tests/lib/guardian-rm-word-cases.sh).
+    "configs/hooks/pre-tool-guardian.sh (the word rm)": {
+        "hook": "configs/hooks/pre-tool-guardian.sh",
+        "libs": ["configs/hooks/lib/rm-guard.sh"],
+        "suite": "tests/test-pre-tool-guardian.sh",
+        "hook_var": "GUARDIAN_HOOK",
+        "env": {"GUARDIAN_RM_WORD_ONLY": "1", "GUARDIAN_SIDE": "sh"},
+        "fail_fast_env": {"GUARDIAN_FAIL_FAST": "1"},
+        "mutations": [
+            ("a hyphen glued to rm makes another word",
+             [("RM_WORD='(^|[^A-Za-z0-9_-])rm([^A-Za-z0-9_-]|$)'", "RM_WORD='(^|[^A-Za-z0-9_])rm([^A-Za-z0-9_]|$)'")]),
+            ("the quotes counted before the first rm stop at the word, not at x-rm",
+             [("sed -E 's/(^|[^A-Za-z0-9_-])rm([^A-Za-z0-9_-].*)?$/\\1rm/'", "sed -E 's/(\\brm\\b).*/\\1/'")]),
+        ],
+    },
+    "plugins/clade/hooks/pre_tool_guardian.py (the word rm)": {
+        "hook": "plugins/clade/hooks/pre_tool_guardian.py",
+        "suite": "tests/test-pre-tool-guardian.sh",
+        "hook_var": "GUARDIAN_PY_HOOK",
+        "env": {"GUARDIAN_RM_WORD_ONLY": "1", "GUARDIAN_SIDE": "py"},
+        "fail_fast_env": {"GUARDIAN_FAIL_FAST": "1"},
+        "mutations": [
+            ("a hyphen glued to rm makes another word",
+             [('_RM_WORD = re.compile(r"(?<![A-Za-z0-9_-])rm(?![A-Za-z0-9_-])")',
+               '_RM_WORD = re.compile(r"(?<![A-Za-z0-9_])rm(?![A-Za-z0-9_])")')]),
+            ("a statement without the word rm is no delete",
+             [("    after = _after_rm(statement)  # the FIRST rm\n    if after is None:\n        return False",
+               "    after = _after_rm(statement) or statement  # the FIRST rm\n    if after is None:\n        return False")]),
         ],
     },
     "configs/hooks/pre-tool-guardian.sh (shell traps)": {
@@ -1259,7 +1344,7 @@ def test_removing_a_hook_guard_turns_its_suite_red(hook):
             assert mutated != sources, name
             return name, _run_suite(spec, copy(f"m{i}", mutated), fail_fast=True)
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=spec.get("workers", 8)) as pool:
             control = pool.submit(lambda: _run_suite(spec, copy("control", sources), fail_fast=True))
             results = list(pool.map(one, enumerate(spec["mutations"])))
 

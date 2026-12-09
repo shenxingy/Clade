@@ -717,7 +717,15 @@ declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
 # pu""sh is a push) or a $'…' string could spell it. Only then is its lib read.
-_gd_plain=${COMMAND//\\$'\n'/}; _gd_plain=${_gd_plain//\"/}; _gd_plain=${_gd_plain//\'/}; _gd_plain=${_gd_plain//\\/}
+# Past 4 KiB one tr removes them: bash's ${x//\"/} is quadratic in its matches
+# (39 s on a 524 KB command of quoted words, 2026-12-08). It drops every
+# newline too, so a line break inside "push" reads as push: a walk more, never
+# one fewer.
+if (( ${#COMMAND} > 4096 )); then
+  _gd_plain=$(printf '%s' "$COMMAND" | tr -d '\n"\\'"'")
+else
+  _gd_plain=${COMMAND//\\$'\n'/}; _gd_plain=${_gd_plain//\"/}; _gd_plain=${_gd_plain//\'/}; _gd_plain=${_gd_plain//\\/}
+fi
 if [[ "$_gd_plain" == *push* || "$COMMAND" == *"\$'"* ]]; then
   # shellcheck source=SCRIPTDIR/lib/force-push-walk.sh
   source "$GD_LIB/force-push-walk.sh" 2>/dev/null
