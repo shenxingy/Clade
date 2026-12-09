@@ -91,7 +91,10 @@ config guard, secret and correction detection, correction-pairing state, stop
 cleanliness, session cleanup, and memory sync without running either plugin hook
 a second time. Existing groups stay at their original indices, a no-op reinstall
 does not rewrite the file, and new or configuration-changed entries still
-require the owner's review in `/hooks`.
+require the owner's review in `/hooks`. Each group Clade wires is recorded in
+`.clade-hooks-state.json` beside that `hooks.json`; a recorded group you delete
+stays deleted on the next install, which names it. Delete the record to have
+every group added again.
 
 A Codex profile (`CODEX_HOME=~/.codex-profiles/<name>`) reads its own
 `hooks.json`, `agents/` and `AGENTS.md`, not those in `~/.codex`. For each
@@ -111,7 +114,9 @@ trust state is not touched.
 with the quoted `"$HOME/.codex/clade-hooks/decision-to-codex.sh"`, in
 `~/.codex/hooks.json` and in each `~/.codex-profiles/*/hooks.json` that is a
 file of its own, then any group or event list the removal emptied, then
-`~/.codex/clade-hooks/` once no hooks.json names the adapter. User groups keep
+`~/.codex/clade-hooks/` once no hooks.json names the adapter. It drops the
+record of each group it took out, so a later install adds them again, and keeps
+the record of a group you had already deleted. User groups keep
 their order and fields, a file holding nothing of Clade's is not rewritten, and
 a file it cannot parse (or a machine with no working Python) is left as it was,
 together with the adapter it still runs. `config.toml` is not edited. Codex

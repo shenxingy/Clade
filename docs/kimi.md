@@ -153,7 +153,7 @@ with a once-only mode for session context. The list names each matcher's
 alternation (`Edit|Write`), and every non-empty one is written anchored
 (`^(Edit|Write)$`), because Kimi applies a matcher unanchored
 ([Protocol evidence](#protocol-evidence)). It appends an entry only when the
-exact event + anchored matcher + command tuple is absent. This has five
+exact event + anchored matcher + command tuple is absent. This has six
 important consequences:
 
 - reinstalling does not duplicate entries;
@@ -172,7 +172,12 @@ important consequences:
   never rewritten or removed, and neither is anything outside a Clade entry;
 - a machine holding only the original guardian command keeps that exact
   command, now with `^(Bash)$`, and gains the other 11 entries, with no
-  replacement or orphaned adapter command.
+  replacement or orphaned adapter command;
+- an entry the user deletes stays deleted: each entry is recorded by its list
+  line (`event^matcher^hook`) in `~/.kimi-code/.clade-hooks-state`, and a
+  recorded entry absent from `config.toml` is left out, with a `Left out` line.
+  Delete that file to have every entry added again. The presence check and the
+  anchoring rewrite both end an entry at the next table header, indented or not.
 
 `uninstall.sh` §9c takes the entries out again: every `[[hooks]]` table whose
 `command` starts with `"$HOME/.kimi-code/hooks/decision-to-kimi.sh `, from its
@@ -186,7 +191,9 @@ the edited copy cannot be written back (a read-only `config.toml`); the
 uninstall then carries on, and the adapter stays while the file names it. The
 file keeps its mode, and a symlink stays a symlink. An entry the user wrote
 that runs Clade's adapter is removed with the rest, since the two cannot be
-told apart.
+told apart. The record of each entry removed is dropped, so a later install
+adds it again; the record of an entry the user had already deleted stays, and
+the file goes once it records nothing.
 `decision-to-kimi.sh` is deleted once `config.toml` no longer names it;
 `statusline.sh` stays, because `tui.toml` may still run it. The agents, the
 `AGENTS.md` block, the skill view and the other `config.toml` settings
