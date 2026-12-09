@@ -390,7 +390,7 @@ section "Convergence Detection"
 
 # Test STATUS: CONVERGED detection (grep pattern from loop-runner.sh)
 test_converged() {
-  echo "$1" | grep -q "STATUS: CONVERGED"
+  grep -q "STATUS: CONVERGED" <<<"$1"
 }
 
 output1="After review, all goals achieved.
@@ -417,7 +417,7 @@ assert_exit_code "1" "$?" "empty output → not converged"
 
 # Test ERROR detection
 test_error() {
-  echo "$1" | grep -qi "^ERROR:"
+  grep -qi "^ERROR:" <<<"$1"
 }
 
 output_err="ERROR: supervisor failed — see log"
@@ -430,7 +430,7 @@ assert_exit_code "1" "$?" "does NOT false-positive on 'errors'"
 
 # Test task extraction (===TASK=== presence)
 test_has_tasks() {
-  echo "$1" | grep -q "^===TASK===$"
+  grep -q "^===TASK===$" <<<"$1"
 }
 
 output_tasks="Here's my plan:
@@ -736,12 +736,14 @@ assert_eq "2" "$giveup_status" "run that gave up with unchecked items exits 2, n
 
 # (3) A goal file with no checkboxes has zero unchecked items, which used to
 # read as convergence — victory declared on iteration 1 with nothing executed.
+# Such a goal is now refused at start (test-loop-goal.sh); --freeform waives
+# the refusal, and the convergence check must still not read it as done.
 printf '# Goal: prose only\n\nSome description with no checkbox items at all.\n' > goal-nocheckbox.md
 mkdir -p logs/loop-nocheckbox
 nocheckbox_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
+  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --freeform --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
 ) || nocheckbox_status=$?
 assert_not_contains "$output" "CONVERGED:" "checkbox-free goal file does not declare convergence"
 assert_contains "$output" "no '- [ ]' / '- [x]' items" "checkbox-free goal file says convergence is unmeasurable"
@@ -945,6 +947,10 @@ else
   fail "parallel: the conflict re-run in the main checkout is a worker (batch-<ts>-2)" "got '$rerun_id'"
 fi
 unset WID_LOG WID_CONFLICT
+
+# Verify after timeout: in tests/lib/loop-timeout-verify.sh (this suite is at its line cap).
+# shellcheck source=lib/loop-timeout-verify.sh
+. "$TEST_LOOP_DIR/lib/loop-timeout-verify.sh"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1079,7 +1085,7 @@ SUPERVISOR_OUTPUT="Please fix the following issues:
 WORKER_MODEL="sonnet"
 
 ITER_TASKS="$REPO_DIR/iter-tasks-1.txt"
-if echo "$SUPERVISOR_OUTPUT" | grep -q "^===TASK===$"; then
+if grep -q "^===TASK===$" <<<"$SUPERVISOR_OUTPUT"; then
   echo "HAS TASKS" > /dev/null  # won't reach here
 else
   {
@@ -1115,7 +1121,7 @@ retries: 1
 Add rate limiting"
 
 ITER_TASKS2="$REPO_DIR/iter-tasks-2.txt"
-if echo "$SUPERVISOR_OUTPUT2" | grep -q "^===TASK===$"; then
+if grep -q "^===TASK===$" <<<"$SUPERVISOR_OUTPUT2"; then
   # This is the actual processing logic from loop-runner.sh
   PROCESSED=$(mktemp /tmp/loop-tasks-XXXXXX.txt)
   in_body=false
@@ -1302,7 +1308,7 @@ fi
 
 wt_list=$(git worktree list)
 TESTS_RUN=$((TESTS_RUN + 1))
-if echo "$wt_list" | grep -qF "$WT_DIR"; then
+if grep -qF "$WT_DIR" <<<"$wt_list"; then
   fail "worktree still in git worktree list"
 else
   pass "worktree removed from git worktree list"

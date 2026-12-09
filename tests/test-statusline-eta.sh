@@ -368,7 +368,7 @@ soft() {  # soft NAME — after sl: rc 0, the dir segment, no traceback, nothing
 sl "$T20" "$FIX/missing.jsonl"; soft "no transcript at that path"
 sl "$T20" "$FIX/empty.jsonl"; soft "an empty transcript"
 sl "$T20" "$FIX"; soft "a directory for a transcript"
-RAW=$(printf 'not json' | bash "$SL" 2>"$SANDBOX/sl.err"); RC=$?; ERR=$(cat "$SANDBOX/sl.err")
+RAW=$(bash "$SL" <<<'not json' 2>"$SANDBOX/sl.err"); RC=$?; ERR=$(cat "$SANDBOX/sl.err")
 OUT=$(plain "$RAW")
 if [[ $RC -eq 0 && "$ERR" != *Traceback* && "$OUT" != *task* ]]; then
   pass "stdin that is not JSON"

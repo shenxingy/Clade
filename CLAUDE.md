@@ -300,9 +300,9 @@ python3 configs/scripts/regen-codex-plugin.py --check
   nothing — and *before* `cp_bound_prompt`, since clipping first can cut a token
   below its detection threshold and persist a partial credential. With python3
   unavailable the hook detects with a fallback pattern and **withholds the whole
-  prompt** rather than substituting: those patterns are fixed-count, so a
-  substitution masks a token's prefix and leaves its tail on disk (measured: 16
-  of 48 characters survived).
+  prompt** rather than substituting: the PEM pattern matches only the `BEGIN`
+  line and sed reads one line at a time, so a substitution would leave the key
+  body on disk.
 - **The gate is the wiring, not code:** the two silent-signal hooks are `async` (output never fed back) → a bare revert stays data-only; only an explicit correction (sync hook) escalates to context. `repeat=true` is stored for auto-audit but never auto-writes a rule (avoids noise).
 - Shared helpers: `hooks/lib/correction-pair.sh` (session key + shadow read) and `hooks/lib/runtime-dir.sh` (per-user scratch root; fails closed on a squatted path — not a symlink, owned by our euid, mode 0700). `history.jsonl`/shadow are compact JSONL (one object per line). Tests: `tests/test-correction-pairing.sh`.
 
@@ -487,15 +487,22 @@ After the commit it pushes, but only to the remote branch with the same name as
 the local one (`<remote> HEAD:refs/heads/<branch>`, `-u` when there is no
 upstream). A branch tracking another name — `git worktree add -b X <path>
 origin/main` makes origin/main the upstream — is committed and not pushed, exit 0;
-a detached HEAD likewise. An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
+a detached HEAD likewise. So is the remote's default branch (its
+`refs/remotes/<remote>/HEAD`, or a branch named main or master when that ref is
+absent): committed, not pushed, and one line prints the push command, unless
+`--push-default` is passed or `git config clade.pushDefault true` is set
+(decided 2026-12-08). An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
 pushes: its runner owns delivery — `run-tasks-parallel.sh` merges each
 `batch/task-*` branch locally, `run-tasks.sh` leaves its commits on the current
 branch for the caller to push, and `worker.py` gates its own `auto_push` — so the
 `-u` path would otherwise publish every unreviewed task branch. Both runners give
 each task its own id (`batch-<ts>-<n>`) unless the caller passed one
 (`loop-runner.sh`: `loop-iter<N>`). `--no-push` skips
-the push; a push git rejects exits 3, never forced. `tests/test-checks.sh` pins
-each case against a bare remote.
+the push; a push git rejects exits 3, never forced. A closed stdout or stderr
+(`committer … | head -1`) changes nothing it does: SIGPIPE is ignored and every
+write tolerates a dead reader, so a closed pipe can no longer kill it between
+`git add` and `git commit`. `tests/test-checks.sh` pins each case against a bare
+remote, and removes each guard in turn to show the suite goes red.
 
 Conventional commit types: `feat` / `fix` / `refactor` / `test` / `chore` / `docs` / `perf`
 

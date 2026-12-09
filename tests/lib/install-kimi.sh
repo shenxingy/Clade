@@ -147,8 +147,8 @@ grep -A3 '\[\[hooks\]\]' "$KIMI_CFG" | grep -q 'event = "PreToolUse"' \
 # isolation.
 _guardian_deny=$(printf '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}' \
   | "$HOME/.kimi-code/hooks/decision-to-kimi.sh" "$HOME/.claude/hooks/pre-tool-guardian.sh")
-if printf '%s' "$_guardian_deny" | grep -q '"permissionDecision": *"deny"' \
-   && printf '%s' "$_guardian_deny" | grep -q 'Force push to main/master blocked'; then
+if grep -q '"permissionDecision": *"deny"' <<<"$_guardian_deny" \
+   && grep -q 'Force push to main/master blocked' <<<"$_guardian_deny"; then
   pass "force-push to main is denied with the guardian's own reason text"
 else
   fail "force-push to main is denied with the guardian's own reason text" "$_guardian_deny"
@@ -164,7 +164,7 @@ _guardian_allow=$(printf '{"tool_name":"Bash","tool_input":{"command":"echo hi"}
 _guardian_rw=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"rm -rf $BUILD_DIR/"}}' \
   | "$HOME/.kimi-code/hooks/decision-to-kimi.sh" "$HOME/.claude/hooks/pre-tool-guardian.sh")
 if [[ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<< "$_guardian_rw" 2>/dev/null)" == "deny" ]] \
-   && printf '%s' "$_guardian_rw" | grep -qF 'BUILD_DIR:?'; then
+   && grep -qF 'BUILD_DIR:?' <<<"$_guardian_rw"; then
   pass "a guardian rewrite reaches Kimi as a deny naming the safer command"
 else
   fail "a guardian rewrite reaches Kimi as a deny naming the safer command" "$_guardian_rw"
@@ -242,7 +242,7 @@ json.dump({
 }, open(path, "w"))
 PY
 _sl_payload='{"model":"K2.8 Preview","cwd":"/tmp/proj","gitBranch":"feat/x","permissionMode":"auto","planMode":false,"contextTokens":10,"sessionId":"s1","version":"2.0.1"}'
-_sl_out=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>/dev/null; echo "rc=$?")
+_sl_out=$("$HOME/.kimi-code/hooks/statusline.sh" <<<"$_sl_payload" 2>/dev/null; echo "rc=$?")
 _sl_rc="${_sl_out##*rc=}"
 _sl_line="${_sl_out%rc=*}"
 [[ "$_sl_rc" == "0" ]] \
@@ -252,10 +252,10 @@ _sl_line="${_sl_out%rc=*}"
   && pass "launcher prints exactly one line (Kimi takes only the first)" \
   || fail "launcher prints exactly one line" "$_sl_line"
 _sl_plain=$(printf '%s' "$_sl_line" | sed 's/\x1b\[[0-9;]*m//g')
-printf '%s' "$_sl_plain" | grep -qE '^proj feat/x  ' \
+grep -qE '^proj feat/x  ' <<<"$_sl_plain" \
   && pass "line opens with directory and branch (the Clade convention), no mode/model by default" \
   || fail "line opens with directory and branch (the Clade convention), no mode/model by default" "$_sl_plain"
-printf '%s' "$_sl_plain" | grep -qE '◉ \+12% \(1[45]d\) · 5h 40% \(3h\)' \
+grep -qE '◉ \+12% \(1[45]d\) · 5h 40% \(3h\)' <<<"$_sl_plain" \
   && pass "line carries the month pace (+12%) and the 5h burst window (40%, 3h)" \
   || fail "line carries the month pace and the 5h burst window" "$_sl_plain"
 # Kimi's own `[status_line] items` list chooses the slots: with mode and
@@ -275,7 +275,7 @@ path = Path(sys.argv[1])
 path.write_text(re.sub(r"(?m)^\[status_line\]\n", '[status_line]\nitems = ["mode","model","cwd","git","tips"]\n', path.read_text(), count=1))
 PY
 _sl_items=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
-printf '%s' "$_sl_items" | grep -qF '[Never Ask]  K2.8 Preview  proj feat/x  ' \
+grep -qF '[Never Ask]  K2.8 Preview  proj feat/x  ' <<<"$_sl_items" \
   && pass "[status_line] items brings the mode badge and model back in Kimi's order" \
   || fail "[status_line] items brings the mode badge and model back in Kimi's order" "$_sl_items"
 cp "$_sl_tui_bak" "$KIMI_TUI"
@@ -291,7 +291,9 @@ _sl_off=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>
 rm -f "$HOME/.kimi-code/.clade-usage-style"
 # Missing helper: the launcher must stay silent and green, never break a footer.
 mv "$HOME/.claude/skills/kimi-usage/scripts/kimi_usage.py" "$SANDBOX/kimi_usage.py.moved"
-_sl_missing=$(printf '%s' "$_sl_payload" | "$HOME/.kimi-code/hooks/statusline.sh" 2>&1; echo "rc=$?")
+# A here-string, not printf | launcher: without its helper the launcher exits
+# before reading stdin, so printf could take SIGPIPE and pipefail read 141.
+_sl_missing=$("$HOME/.kimi-code/hooks/statusline.sh" <<<"$_sl_payload" 2>&1; echo "rc=$?")
 [[ "$_sl_missing" == "rc=0" ]] \
   && pass "launcher without its helper exits 0 with no output" \
   || fail "launcher without its helper exits 0 with no output" "$_sl_missing"
