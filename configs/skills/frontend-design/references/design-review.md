@@ -18,9 +18,26 @@ it. This is that review, written against the checkable rules in
   clean, professional, user-friendly, polished, elegant, premium* are not
   findings and do not appear in the report.
 - Capture the page at **390 / 768 / 1280 / 1440** (or the project's declared
-  breakpoints) and in dark mode where supported. Overlay a ruler or a grid on
-  the desktop capture before judging edges — "looks aligned" at a glance is how
-  64 / 72 / 60 / 76 px ships.
+  breakpoints), light and dark, in Chromium and WebKit, with the render matrix:
+
+  ```bash
+  python3 <render-matrix.py> <url-or-built-html> \
+      [--widths 375,1024] [--storage-state auth.json] [--latency 400]
+  ```
+
+  (`<render-matrix.py>` is the path phase 6 of this skill names.)
+  It emulates reduced motion, forces every `<details>` open, takes full-page
+  shots, and writes one PNG per cell plus `contact-sheet.png` and
+  `manifest.json`. **Open `contact-sheet.png` and look at every tile before
+  calling anything verified**; open the full PNG of any tile you judge. Render
+  the page users meet: the deployed or preview URL, or a production build —
+  the manifest flags a URL that looks like a dev server, and a dev server is
+  not that page. Render it signed in (`--storage-state`) when users are. Exit
+  2 means NOT RUN or PARTIAL (it names the install command): an engine that
+  did not render is unverified, never a pass. Use `--quick` (WebKit phone +
+  Chromium desktop) only between fix iterations, never for the final capture.
+- Overlay a ruler or a grid on the desktop capture before judging edges —
+  "looks aligned" at a glance is how 64 / 72 / 60 / 76 px ships.
 - Run `design-lint source <dir>` on the source tree and `design-lint html
   <artifact>` on rendered pages. Read every WARN as a question the reviewer
   must answer with a fix or a written reason; a WARN is never noise.
@@ -67,13 +84,13 @@ fixed or justified in writing; P3 is optional.
 ## The loop
 
 ```text
-capture at the four widths
+capture at the four widths (render-matrix.py), open contact-sheet.png
     ↓
 list findings by P0 → P3, each with the rule it breaks and the fix
     ↓
 fix in code — a review that ends in advice has not reviewed
     ↓
-re-capture and re-run design-lint
+re-capture (render-matrix.py), re-open the sheet, re-run design-lint
     ↓
 repeat until no P0 or P1 remains; record the P2 / P3 that stay
 ```

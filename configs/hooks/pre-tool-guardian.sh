@@ -762,6 +762,9 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
   fi
 fi
 
+# Warn only: a container, compose project or unit bound to /tmp, a scratchpad or an OS cache.
+source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check
+
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.
 [[ -n "$GD_WAIT_WARN" ]] && gd_warn "$GD_WAIT_WARN"
