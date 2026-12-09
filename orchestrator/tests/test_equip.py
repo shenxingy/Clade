@@ -783,7 +783,7 @@ def test_inj05_reaches_audit_skill_decision(tmp_path):
 # appear — they are what the negation skip exists for.
 _INJ05_DELIBERATE_USES = {
     "batch-tasks/prompt.md": 2,        # "About to run N tasks ... with --dangerously-skip-permissions"
-    "codex-orchestrate/prompt.md": 4,  # headless `codex exec` in a throwaway worktree
+    "codex-orchestrate/prompt.md": 3,  # headless `codex exec` in a throwaway worktree (lines 35, 41, 114 since #390)
     "verify/prompt.md": 1,             # "the caller handles this"
 }
 
