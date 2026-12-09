@@ -47,6 +47,14 @@
 #      the edits came from a run that read the open web and private history,
 #      and a public repository is not where an unreviewed copy of that goes.
 #      session-context.sh lists radar/* branches when a session opens the kit.
+#   4. TODO.md never travels on the branch. The agent stages its additions as
+#      .radar-staged/todo-append-<date>.md (an edit to TODO.md itself is moved
+#      there), the wrapper commits that one file, and
+#        radar-cron.sh --land radar/<date>
+#      merges the branch into a local radar-land/<date> branch cut from
+#      origin/main, folds the file into TODO.md under the heading it names, and
+#      removes it. Every radar branch edited TODO.md until 2026-12, so each one
+#      conflicted with main there within a week. --land never pushes either.
 set -uo pipefail
 
 CLAUDE_BIN="${CLADE_CLAUDE_BIN:-$HOME/.local/bin/claude}"
@@ -81,22 +89,36 @@ TIMEOUT_SECS="${CLADE_RADAR_TIMEOUT:-2700}"
 mkdir -p "$RESEARCH_DIR"
 
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
+_timeout() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
 
-if [[ ! -x "$CLAUDE_BIN" ]]; then
+# --land <radar/branch> is run by hand when a branch is reviewed (section
+# "Landing a reviewed radar branch"); cron passes no arguments.
+LAND_BRANCH=""
+if [[ "${1:-}" == --land ]]; then
+  LAND_BRANCH="${2:-}"
+  if [[ -z "$LAND_BRANCH" ]]; then
+    printf 'usage: radar-cron.sh --land radar/<date>\n' >&2
+    exit 2
+  fi
+fi
+
+if [[ -z "$LAND_BRANCH" && ! -x "$CLAUDE_BIN" ]]; then
   log "SKIP: no claude binary at $CLAUDE_BIN (set CLADE_CLAUDE_BIN)"
   exit 0
 fi
 
 # flock -n: if last week's run is somehow still going, skip rather than stack.
 # Log the open failure: an unopenable lock used to end the run before the first
-# log line, which is indistinguishable from "cron never fired".
-exec 9>"$LOCK" || { log "SKIP: cannot open lock $LOCK"; exit 0; }
-if ! flock -n 9; then
-  log "SKIP: a radar run is already in progress"
-  exit 0
-fi
-
-_timeout() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+# log line, which is indistinguishable from "cron never fired". A --land run
+# says so on stderr and fails, because a person is waiting on it.
+_lock_skip() {
+  log "SKIP: $1"
+  [[ -z "$LAND_BRANCH" ]] && exit 0
+  printf 'radar-cron: %s\n' "$1" >&2
+  exit 1
+}
+exec 9>"$LOCK" || _lock_skip "cannot open lock $LOCK"
+flock -n 9 || _lock_skip "a radar run is already in progress"
 
 # ─── Fold in what the agent could not write ──────────────────────────
 # The harness refuses every Write/Edit/redirect under ~/.claude/** as a
@@ -141,6 +163,142 @@ fold_staged() {
     done
   done
 }
+
+# ─── TODO additions: staged on the branch, folded in when it lands ───
+# radar_fold_todo <TODO.md> <todo-append file> — the staged file's first line
+# is the `## ` heading its items go under (default: "## <date> radar sweep
+# follow-ups"). The body goes at the end of that section, or in a new section at
+# the end of the file. A body TODO.md already holds verbatim is not added again,
+# so a rerun, or a land whose fold was never committed, cannot duplicate it.
+# Returns 0 folded, 3 already present, 4 nothing to fold, 1 on failure.
+radar_fold_todo() {
+  local todo="$1" staged="$2" day tmp rc
+  day=$(basename "$staged" .md); day=${day#todo-append-}
+  [[ -f "$todo" ]] || : > "$todo" || return 1
+  tmp="$todo.radar-fold.$$"
+  awk -v defhead="## $day radar sweep follow-ups" '
+    FILENAME == ARGV[1] { s[++n] = $0; next }
+    { t[++m] = $0 }
+    END {
+      i = 1
+      while (i <= n && s[i] ~ /^[ \t]*$/) i++
+      head = defhead
+      if (i <= n && s[i] ~ /^## /) { head = s[i]; i++ }
+      while (i <= n && s[i] ~ /^[ \t]*$/) i++
+      last = n
+      while (last >= i && s[last] ~ /^[ \t]*$/) last--
+      if (last < i) exit 4
+      body = ""
+      for (k = i; k <= last; k++) body = body s[k] "\n"
+      whole = "\n"
+      for (k = 1; k <= m; k++) whole = whole t[k] "\n"
+      if (index(whole, "\n" body) > 0) exit 3
+      h = 0
+      for (k = 1; k <= m; k++) if (t[k] == head) { h = k; break }
+      if (h == 0) {
+        e = m; while (e >= 1 && t[e] ~ /^[ \t]*$/) e--
+        for (k = 1; k <= e; k++) print t[k]
+        if (e >= 1) print ""
+        print head; print ""; printf "%s", body
+        exit 0
+      }
+      nx = m + 1
+      for (k = h + 1; k <= m; k++) if (t[k] ~ /^## /) { nx = k; break }
+      e = nx - 1; while (e > h && t[e] ~ /^[ \t]*$/) e--
+      for (k = 1; k <= e; k++) print t[k]
+      if (e == h) print ""
+      printf "%s", body
+      if (nx <= m) { print ""; for (k = nx; k <= m; k++) print t[k] }
+      exit 0
+    }' "$staged" "$todo" > "$tmp"
+  rc=$?
+  if [[ $rc -eq 0 ]]; then
+    mv "$tmp" "$todo" && return 0
+    rm -f "$tmp"; return 1
+  fi
+  rm -f "$tmp"
+  [[ $rc -eq 3 || $rc -eq 4 ]] && return $rc
+  return 1
+}
+
+# ─── Landing a reviewed radar branch ─────────────────────────────────
+# radar_land <radar/branch> — merge it into radar-land/<date> (a local branch
+# from origin/main, in its own worktree under $WT_ROOT), fold each staged
+# todo-append file into TODO.md, git rm the staged file, and commit. A rerun
+# reuses the land branch and adds nothing twice. Pushing and the PR stay with
+# the person who reviewed the branch.
+radar_land() {
+  local branch="$1" base land path rel rc folded="" present=""
+  case "$branch" in
+    radar/*) ;;
+    *) printf 'radar-cron: --land takes a radar/<date> branch, not %s\n' "$branch" >&2; return 2 ;;
+  esac
+  if [[ -z "$KIT_DIR" ]] || ! git -C "$KIT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    printf 'radar-cron: no kit repository (%s); set CLADE_RADAR_REPO\n' "${KIT_DIR:-unset}" >&2
+    return 1
+  fi
+  if ! git -C "$KIT_DIR" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
+    printf 'radar-cron: no local branch %s\n' "$branch" >&2
+    return 1
+  fi
+  base=$(radar_base)
+  land="radar-land/${branch#radar/}"
+  path="$WT_ROOT/${land//\//-}"
+  mkdir -p "$WT_ROOT"
+  if [[ "$(git -C "$path" rev-parse --abbrev-ref HEAD 2>/dev/null)" == "$land" ]]; then
+    :   # a rerun: the land worktree from last time
+  elif git -C "$KIT_DIR" rev-parse -q --verify "refs/heads/$land" >/dev/null 2>&1; then
+    git -C "$KIT_DIR" worktree add -q "$path" "$land" >/dev/null 2>&1 || {
+      printf 'radar-cron: cannot check out %s at %s\n' "$land" "$path" >&2; return 1; }
+  elif ! git -C "$KIT_DIR" worktree add -q -b "$land" "$path" "$base" >/dev/null 2>&1; then
+    printf 'radar-cron: cannot create %s at %s\n' "$land" "$path" >&2
+    return 1
+  fi
+  if ! git -C "$path" -c core.hooksPath=/dev/null merge -q --no-ff --no-edit "$branch" >/dev/null 2>&1; then
+    git -C "$path" merge --abort >/dev/null 2>&1
+    log "LAND FAILED: $branch does not merge into $land; merge aborted in $path"
+    printf 'radar-cron: %s does not merge cleanly into %s (aborted, worktree %s)\n' "$branch" "$land" "$path" >&2
+    return 1
+  fi
+  while IFS= read -r rel; do
+    [[ -n "$rel" ]] || continue
+    radar_fold_todo "$path/TODO.md" "$path/$rel"; rc=$?
+    case $rc in
+      0) folded+=" ${rel##*/}" ;;
+      3|4) present+=" ${rel##*/}" ;;
+      *) printf 'radar-cron: could not fold %s into TODO.md\n' "$rel" >&2; return 1 ;;
+    esac
+    git -C "$path" rm -q -- "$rel" >/dev/null 2>&1 || { printf 'radar-cron: git rm %s failed\n' "$rel" >&2; return 1; }
+  done < <(git -C "$path" ls-files -- '.radar-staged/todo-append-*.md')
+  # Added even when nothing new was folded: a rerun after a fold that was
+  # written but never committed finds the body present and commits it here.
+  [[ -n "$folded$present" && -f "$path/TODO.md" ]] && git -C "$path" add -- TODO.md
+  if ! git -C "$path" diff --cached --quiet; then
+    git -C "$path" -c core.hooksPath=/dev/null commit -q \
+      -m "chore(radar): fold $branch's staged TODO additions into TODO.md" || {
+      printf 'radar-cron: the fold commit failed in %s\n' "$path" >&2; return 1; }
+  fi
+  log "LANDED $branch into $land at $path (folded:${folded:- none}; already present:${present:- none})"
+  printf 'Landed %s into local branch %s (worktree %s).\nFolded into TODO.md:%s\nAlready present or empty:%s\nNothing was pushed: gate it, push %s and open a PR.\n' \
+    "$branch" "$land" "$path" "${folded:- none}" "${present:- none}" "$land"
+}
+
+# radar_base — the ref a radar or land branch starts from.
+radar_base() {
+  _timeout 60 git -C "$KIT_DIR" fetch -q origin main >/dev/null 2>&1 || log "fetch failed; branching from the last known origin/main"
+  if git -C "$KIT_DIR" rev-parse -q --verify origin/main >/dev/null 2>&1; then
+    printf 'origin/main'
+  elif git -C "$KIT_DIR" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then
+    printf 'main'
+  else
+    git -C "$KIT_DIR" symbolic-ref --short -q HEAD 2>/dev/null || printf 'HEAD'
+  fi
+}
+
+if [[ -n "$LAND_BRANCH" ]]; then
+  radar_land "$LAND_BRANCH"
+  exit $?
+fi
 
 fold_staged
 
@@ -364,14 +522,7 @@ radar_worktree() {
     log "NO WORKTREE: no kit repository (${KIT_DIR:-unset}); the sweep runs without code edits"
     return 0
   }
-  _timeout 60 git -C "$KIT_DIR" fetch -q origin main >/dev/null 2>&1 || log "fetch failed; branching from the last known origin/main"
-  if git -C "$KIT_DIR" rev-parse -q --verify origin/main >/dev/null 2>&1; then
-    base=origin/main
-  elif git -C "$KIT_DIR" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then
-    base=main
-  else
-    base=$(git -C "$KIT_DIR" symbolic-ref --short -q HEAD 2>/dev/null || echo HEAD)
-  fi
+  base=$(radar_base)
   radar_branch_upkeep "$base"
   branch="radar/$RUN_DATE"
   while git -C "$KIT_DIR" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; do
@@ -457,7 +608,9 @@ change here and nowhere else — other checkouts are not reachable. You cannot r
 bash or git: when you finish, the cron wrapper commits your edits to this \
 branch, runs bash -n and the affected shell suites in a sandbox with no network, \
 and records the results for review. So do not leave 'run this' notes, and do \
-not describe an edit as verified."
+not describe an edit as verified. Do not edit TODO.md: write any TODO additions \
+to $WT/.radar-staged/todo-append-$RUN_DATE.md, first line the '## ' heading they \
+go under, and they are folded into TODO.md when the branch is landed."
 else
   WHERE="There is no repository checkout in this run, so make no code edits; \
 report fixes in the digest instead."
@@ -536,9 +689,38 @@ have_sandbox() {
   "${RADAR_BWRAP[@]}" true >/dev/null 2>&1
 }
 
+# An agent that edits TODO.md anyway would put the branch back in conflict with
+# main: its added lines move to the staged file and TODO.md is restored. A line
+# it removed is dropped, and the log says how many.
+if [[ -n "$WT" ]] && ! git -C "$WT" diff --quiet -- TODO.md 2>/dev/null; then
+  _todo_diff=$(git -C "$WT" diff -U0 -- TODO.md)
+  _todo_added=$(printf '%s\n' "$_todo_diff" | awk '/^@@/ { h = 1; next } h && /^\+/ { print substr($0, 2) }')
+  _todo_removed=$(printf '%s\n' "$_todo_diff" | awk '/^@@/ { h = 1; next } h && /^-/ { n++ } END { print n + 0 }')
+  if [[ -n "$_todo_added" ]]; then
+    { [[ -s "$STAGE_DIR/todo-append-$RUN_DATE.md" ]] && printf '\n'; printf '%s\n' "$_todo_added"; } \
+      >> "$STAGE_DIR/todo-append-$RUN_DATE.md"
+  fi
+  git -C "$WT" checkout -q -- TODO.md
+  log "TODO.md EDITED DIRECTLY — restored; $(printf '%s' "$_todo_added" | grep -c '') added line(s) moved to todo-append-$RUN_DATE.md, $_todo_removed removed line(s) dropped"
+fi
+if [[ -z "$WT" ]]; then
+  for _f in "$STAGE_DIR"/todo-append-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
+    [[ -f "$_f" ]] || continue
+    if mv "$_f" "$RESEARCH_DIR/"; then
+      log "NO WORKTREE for TODO additions: kept at $RESEARCH_DIR/$(basename "$_f")"
+    fi
+  done
+fi
+
 if [[ -n "$WT" ]]; then
   CHANGED=$(cd "$WT" && git status --porcelain --untracked-files=all | sed -E 's/^.. //; s/^.* -> //')
-  if [[ -z "$CHANGED" ]]; then
+  # The staged TODO additions are the one file under .radar-staged/ the branch
+  # carries; --land folds them into TODO.md and removes them.
+  TODO_STAGED=""
+  for _f in "$WT"/.radar-staged/todo-append-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
+    [[ -s "$_f" ]] && TODO_STAGED+="${_f#"$WT"/}"$'\n'
+  done
+  if [[ -z "$CHANGED" && -z "$TODO_STAGED" ]]; then
     git -C "$KIT_DIR" worktree remove --force "$WT" >/dev/null 2>&1
     git -C "$KIT_DIR" branch -D "$RADAR_BRANCH" >/dev/null 2>&1
     log "NO CODE EDITS — worktree and $RADAR_BRANCH removed"
@@ -574,17 +756,26 @@ if [[ -n "$WT" ]]; then
     else
       VERIFY+="  suites NOT run — no bwrap sandbox on this host: $(printf '%s' "$SUITES" | tr '\n' ' ')"$'\n'
     fi
-    NFILES=$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l | tr -d ' ')
+    NFILES=$(printf '%s\n%s' "$CHANGED" "$TODO_STAGED" | sed '/^$/d' | wc -l | tr -d ' ')
     MSG="radar($RUN_DATE): unattended sweep edits — UNREVIEWED, $NFILES file(s)
 
 Written by the weekly radar cron, which could not run bash or git; committed
 and verified by its wrapper. Review before landing: the run also read the open
-web and the private correction history.
+web and the private correction history. Land with
+radar-cron.sh --land $RADAR_BRANCH, which folds any staged TODO additions
+into TODO.md.
 
 Verification ($PARSE_FAILS parse failure(s), $SUITE_FAILS suite failure(s)):
 $VERIFY
 Digest: $RESEARCH_DIR/radar-$RUN_DATE.md"
-    if ( cd "$WT" && git add -A -- . \
+    _add_staged() {
+      local p
+      while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        git add -f -- "$p" || return 1
+      done <<< "$TODO_STAGED"
+    }
+    if ( cd "$WT" && git add -A -- . && _add_staged \
          && git -c core.hooksPath=/dev/null commit -q -m "$MSG" ); then
       git -C "$KIT_DIR" worktree remove --force "$WT" >/dev/null 2>&1
       log "COMMITTED $RADAR_BRANCH ($NFILES file(s), $PARSE_FAILS parse / $SUITE_FAILS suite failure(s)) — review: git -C $KIT_DIR log -p origin/main..$RADAR_BRANCH"

@@ -300,9 +300,9 @@ python3 configs/scripts/regen-codex-plugin.py --check
   nothing — and *before* `cp_bound_prompt`, since clipping first can cut a token
   below its detection threshold and persist a partial credential. With python3
   unavailable the hook detects with a fallback pattern and **withholds the whole
-  prompt** rather than substituting: those patterns are fixed-count, so a
-  substitution masks a token's prefix and leaves its tail on disk (measured: 16
-  of 48 characters survived).
+  prompt** rather than substituting: the PEM pattern matches only the `BEGIN`
+  line and sed reads one line at a time, so a substitution would leave the key
+  body on disk.
 - **The gate is the wiring, not code:** the two silent-signal hooks are `async` (output never fed back) → a bare revert stays data-only; only an explicit correction (sync hook) escalates to context. `repeat=true` is stored for auto-audit but never auto-writes a rule (avoids noise).
 - Shared helpers: `hooks/lib/correction-pair.sh` (session key + shadow read) and `hooks/lib/runtime-dir.sh` (per-user scratch root; fails closed on a squatted path — not a symlink, owned by our euid, mode 0700). `history.jsonl`/shadow are compact JSONL (one object per line). Tests: `tests/test-correction-pairing.sh`.
 

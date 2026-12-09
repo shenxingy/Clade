@@ -143,6 +143,7 @@ ITERATION=0
 ITERATION_START_COMMIT=""
 DRY_RUN=false
 RESUME=false
+FREEFORM=false   # --freeform: run a goal file with no checklist items
 HOLDOUT_DIR=""   # --holdout DIR; validated and resolved by loop_holdout.sh
 ATTEMPTS_FILE=""  # set from STATE_FILE in run_blueprint_loop (loop_attempts.py)
 # ────────────────────────────────────────────────────────────────
@@ -1073,7 +1074,8 @@ run_dry_run_preview() {
   total=$(grep -c '^\- \[' "$GOAL_FILE" 2>/dev/null || true); total=${total:-0}
   verify=$(_read_verify_cmd)
   est=$(( (open + MAX_WORKERS - 1) / MAX_WORKERS )); [ "$est" -gt "$MAX_ITER" ] && est=$MAX_ITER
-  if [ "$total" -eq 0 ]; then plan="freeform (no checklist items in goal file)"
+  if [ "$total" -eq 0 ] && [ "$FREEFORM" = "true" ]; then plan="freeform (no checklist items in goal file)"
+  elif [ "$total" -eq 0 ]; then plan="none -- refused at start: no '- [ ]' items (--freeform waives this)"
   elif [ "$open" -eq 0 ]; then plan="0 -- goal already converged (0 unchecked items)"
   else plan="up to $MAX_WORKERS/iteration, ~$est iteration(s) for $open open item(s) (capped at --max-iter $MAX_ITER)"
   fi
@@ -1356,6 +1358,7 @@ main() {
 
   if [ "$DRY_RUN" = "true" ]; then run_dry_run_preview; exit $?; fi
 
+  refuse_checkbox_free_goal || exit 1
   run_blueprint_loop
 }
 

@@ -881,6 +881,10 @@ fi
 INSTALL_SH="$SRC/install-no8d.sh" run_install v283
 kimi_ref="$(sha "$HOME/.kimi-code/config.toml")"
 cp "$SANDBOX/kimi-pristine.toml" "$HOME/.kimi-code/config.toml"
+# The reference install also recorded its hook groups in .clade-hooks-state; with
+# config.toml back to pristine, that record would read every group as removed by
+# the user, so it goes too: the next install must start where the reference did.
+rm -f "$HOME/.kimi-code/.clade-hooks-state"
 vendors_ok() { [[ "$(sha "$HOME/.codex/config.toml")|$(sha "$HOME/.kimi-code/config.toml")" == "$codex_pristine|$kimi_ref" ]]; }
 
 if run_install v283 && grep -qF "Context policy (autoCompactWindow)..." "$SANDBOX/install.log"; then

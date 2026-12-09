@@ -1102,7 +1102,7 @@ else
   fail "sync-push refuses to commit a tree carrying conflict markers" \
        "commits went 1 -> $SP_N; output: $SP_OUT"
 fi
-if printf '%s' "$SP_OUT" | grep -q "conflict markers"; then
+if grep -q "conflict markers" <<<"$SP_OUT"; then
   pass "sync-push says WHY it refused"
 else
   fail "sync-push says WHY it refused" "output did not name conflict markers: $SP_OUT"
@@ -1244,7 +1244,7 @@ cp "$REPO_ROOT/configs/rules/shell-scripts.md" "$RI_PROJ/.claude/rules/"
 RI_OUT=$(printf '{"tool_input":{"file_path":"%s/tests/test-probe.sh"},"session_id":"ri-%s"}' \
   "$RI_PROJ" "$RANDOM$$" \
   | CLAUDE_PROJECT_DIR="$RI_PROJ" bash "$REPO_ROOT/configs/hooks/rule-injector.sh" 2>&1)
-if printf '%s' "$RI_OUT" | grep -q "additionalContext"; then
+if grep -q "additionalContext" <<<"$RI_OUT"; then
   pass "a shipped rule file injects when its paths: glob matches"
 else
   fail "a shipped rule file injects when its paths: glob matches" \
