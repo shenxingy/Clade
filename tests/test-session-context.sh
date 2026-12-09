@@ -984,6 +984,80 @@ for phrase in 'needs the owner' 'owner decision' 'owner:'; do
     "the owner phrase '$phrase' is written on one line of the hook"
 done
 
+# ─── Next TODO: dormant layers are skipped ───────────────────────────
+# The pick named items in code docs/layers.json marks dormant (built and tested,
+# not run): this repository's first open 🔵 item was one. A dormant heading
+# skips its section; an item is skipped when every path and file it names is
+# dormant. Each case below picks the 🔴 item against the pre-change hook.
+LAYERS_OK='{"layers":[{"name":"cli","status":"load-bearing","paths":["configs/hooks","mcp"]},
+ {"name":"orchestrator","status":"dormant","paths":["orchestrator"]},
+ {"name":"adapters-x","status":"dormant","paths":["adapters"]}]}'
+# dormant_pick <layers.json text, or "" for none> <expected line> <msg>; TODO.md on stdin
+dormant_pick() {
+  cat > "$TODO_PROJ/TODO.md"
+  rm -f "$TODO_PROJ/docs/layers.json"
+  [[ -n "$1" ]] && { mkdir -p "$TODO_PROJ/docs"; printf '%s\n' "$1" > "$TODO_PROJ/docs/layers.json"; }
+  assert_line "$(todo_ctx)" "$NEXT_LABEL $2" "$3"
+}
+dormant_pick "$LAYERS_OK" '- [ ] 🟠 Live item' "an item naming only a dormant path is skipped" <<'EOF'
+- [ ] 🔴 Wire `orchestrator/reactions.py` to a kill path
+- [ ] 🟠 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🟠 Live item' "a ./-prefixed dormant path and a later wrapped line count" <<'EOF'
+- [ ] 🔴 Package the GUI. Startup stays
+  `./orchestrator/start.sh` for now.
+- [ ] 🟠 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🔵 Live item after the section' \
+  "a heading naming a dormant layer skips its section, nested headings included" <<'EOF'
+## Orchestrator follow-ups
+- [ ] 🔴 Item with no path in a dormant section
+### Detail
+- [ ] 🟠 Nested item
+## Agent work
+- [ ] 🔵 Live item after the section
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🟡 Live item' "a heading saying dormant, or naming a dormant path, skips its section" <<'EOF'
+### Dormant layer
+- [ ] 🔴 Skipped by the word
+### `adapters/` monitor
+- [ ] 🟠 Skipped by the path
+### Agent work
+- [ ] 🟡 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🔴 Fix orchestrator/x.py and configs/hooks/y.sh together' \
+  "an item naming a path of a live layer too, outside a code span, stays eligible" <<'EOF'
+- [ ] 🔴 Fix orchestrator/x.py and configs/hooks/y.sh together
+- [ ] 🟠 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🔴 Prior art: `orchestrator/config.py`; the work is in `context-census.py`' \
+  "an item naming another file in a code span stays eligible" <<'EOF'
+- [ ] 🔴 Prior art: `orchestrator/config.py`; the work is in `context-census.py`
+- [ ] 🟠 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🔴 Read ~/.claude/orchestrator/usage.db, unlike the orchestrator layer' \
+  "a dormant name inside a longer path, or as a bare word, is not a dormant path" <<'EOF'
+- [ ] 🔴 Read ~/.claude/orchestrator/usage.db, unlike the orchestrator layer
+- [ ] 🟠 Live item
+EOF
+dormant_pick "$LAYERS_OK" '- [ ] 🔴 Item in an orchestrator-free section' \
+  "a layer name inside a longer word does not make a dormant heading" <<'EOF'
+## Orchestrators-elsewhere notes
+- [ ] 🔴 Item in an orchestrator-free section
+EOF
+for _lj in '' '{"layers": [' '{"layers":[{"name":"o","status":"load-bearing","paths":["orchestrator"]}]}'; do
+  dormant_pick "$_lj" '- [ ] 🔴 Wire `orchestrator/reactions.py`' \
+    "control: no layers.json, an unreadable one, or no dormant layer skips nothing (${_lj:0:12})" <<'EOF'
+### Dormant ideas
+- [ ] 🔴 Wire `orchestrator/reactions.py`
+- [ ] 🟠 Live item
+EOF
+done
+printf '%s\n' "$LAYERS_OK" > "$TODO_PROJ/docs/layers.json"
+printf '%s\n' '- [ ] 🔴 Only `adapters/monitor.py` is open' > "$TODO_PROJ/TODO.md"
+assert_not_contains "$(todo_ctx)" "$NEXT_LABEL" "only dormant open items produce no Next TODO line"
+rm -f "$TODO_PROJ/docs/layers.json"
+
 # ─── What the model reads: line breaks and the auto-pull notice ──────
 # Every assertion above is a substring match, which passes whether sections are
 # separated by a newline or by the two characters backslash and n — the shape

@@ -698,6 +698,10 @@ assert_eq "$(scope_via "$REVERT_HOOK" 'git diff -- src/app.py > /tmp/backup.patc
 assert_contains "$(jq -c '.reverted_files' <<< "$(tail -n 1 "$HISTORY")")" "src/app.py" \
   "control: and it keeps its rejection evidence"
 
+# ─── 3l. one repository is one key, however many checkouts ───────────
+# shellcheck source=lib/correction-pairing-repo-key.sh
+. "$REPO_ROOT/tests/lib/correction-pairing-repo-key.sh"
+
 # ─── 4. explicit correction surfaces the concrete pair (gate: open) ──
 section "correction-detector — concrete signal on explicit correction"
 OUT=$(correct_in "no, that's wrong — revert it, use the config value instead" "$SID" \
@@ -1400,6 +1404,24 @@ if M=$(mutant "$CORRECTION_HOOK" m-dshuo.sh '说过(了|啊|吧|，|,|。|[.]|!|
   assert_contains "$(fires_with "$M" '我说过的那个文件在哪')" "keyword: '我说过'" "mutant without $_m: a back-reference fires"
 else anchor_lost "$_m"; fi
 
+# §3l: the repo key, the read-time map, the repo-relative compare, the
+# file-by-file match, and correction-detector's key.
+rk_mut() {   # rk_mut <guard> <mutant name> <anchor> <replacement> <expected token>
+  if M=$(mutant "$REVERT_HOOK" "$2" "$3" "$4"); then
+    assert_contains "$(rk_scenario "$M" "$2")" "$5" "mutant without $1: $5"
+  else anchor_lost "$1"; fi
+}
+rk_mut "the repo key" m-rkey.sh 'if declare -f cp_repo_info >/dev/null 2>&1; then' 'if false; then' "a-wt=false"
+rk_mut "the read-time map" m-rmap.sh '| sort -u | cp_repo_map 10)' '| sort -u >/dev/null)' "c-legacy=false"
+rk_mut "the repo-relative compare" m-rrel.sh '| (.reverted_files // [])[] | cp_rel($k.worktree) ]' \
+  '| (.reverted_files // [])[] ]' "a-wt=false"
+rk_mut "the file-by-file match" m-rany.sh 'any($mine[]; . as $f | any($past[]; . == $f))' \
+  'any($past[]; ($mine | index(.)) != null)' "b-wt=true"
+_m="correction-detector's repo key"
+if M=$(mutant "$CORRECTION_HOOK" m-crepo.sh '  REPO=$(cp_repo_key "$PROJECT")' '  :'); then
+  correct_in "no, that's wrong, use the RK2 value instead" "$RK_SW" | CLAUDE_PROJECT_DIR="$RK_WT/src" bash "$M" >/dev/null
+  assert_eq "$(tail -n 1 "$RK_CROSS" | jq -r '.repo')" "$RK_WT/src" "mutant without $_m: the marker is filed under the subdirectory"
+else anchor_lost "$_m"; fi
 _m="the Bash branch of the shadow hook"
 if M=$(mutant "$SHADOW_HOOK" m-sbash.sh '[[ "$TOOL" == "Bash" ]] || exit 0' 'exit 0'); then
   rm -f "$BSF"; bash_call "$M" m1 "printf 'm1\n' > a.txt"
