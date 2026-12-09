@@ -532,6 +532,13 @@ bash tests/test-context-policy-install.sh
 #      and requires red.
 bash tests/test-statusline-eta.sh
 
+# 13d. The web-lint job: ESLint over orchestrator/web, from the lockfile. The
+#      lint script was deleted on 2026-09-02 because eslint had never been
+#      installed; it is pinned in package-lock.json now. Warnings fail it too
+#      (--max-warnings 0). Its first run found 10 findings over 29 files; how
+#      each was settled is in orchestrator/web/eslint.config.js.
+(cd orchestrator/web && npm ci && npm run lint)
+
 # 14. Plugin manifest validator + component resolution (separate workflow;
 #     both need the claude CLI). --strict checks the manifest against a schema
 #     and is blind to a schema-valid manifest that resolves nothing, which is
@@ -580,7 +587,8 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests-1`..`-3`
   (tests/test_self_tests_can_fire.py, one third each); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (50 suites total across the four); `install-test`.
+  `shell-tests-sync` (50 suites total across the four); `install-test`;
+  `web-lint` (ESLint over orchestrator/web, 13d above).
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted
