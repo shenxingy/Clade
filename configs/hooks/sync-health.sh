@@ -17,15 +17,16 @@
 #  11. sync-push's per-host backoff: paused pushes, probe expiry or bad state
 #  12. sync-push's logged privacy notice while the store still tracks
 #      corrections/history.jsonl
+#  13. memory-lint.py's counts: plaintext credentials and memory-store hygiene
 #
 # Cases 1-3 emit a single-line warning to stderr (visible in transcript) and
 # write a one-liner to ~/.claude/.sync-health.log so a human can grep history.
 # Case 4 prints to stdout, which SessionStart adds to the session's context: it
 # needs a hand merge, and the linker that found it runs in an async hook whose
-# own output reaches nobody. Cases 5-12 also print one line per finding to
+# own output reaches nobody. Cases 5-13 also print one line per finding to
 # stdout and append that finding to the health log when sync is configured.
-# Case 10 is stdout-only without a config so it cannot arm Case 1's heuristic;
-# Case 11's pre-existing backoff file already establishes prior sync setup.
+# Cases 10 and 13 are stdout-only without a config so they cannot arm Case 1's
+# heuristic; Case 11's pre-existing backoff file already establishes prior sync setup.
 
 set -euo pipefail
 
@@ -411,5 +412,34 @@ for MEMORY_FILE in "${MEMORY_FILES[@]}"; do
     fi
   fi
 done
+
+# Case 13: memory-lint.py's counts (plaintext credentials, index rot, project
+# drift, cross-store duplicates) in at most three lines, nothing when clean.
+# It gets what is left of the hook budget and prints a "partial" line when that
+# cuts it short; index size is Case 10's, so it is skipped here.
+MEMORY_LINT="${HOOK_LIBDIR%/lib}/../scripts/memory-lint.py"
+MEMORY_LINT_LEFT=$((HOOK_DEADLINE - $(date +%s)))
+if [[ -f "$MEMORY_LINT" && "$MEMORY_LINT_LEFT" -gt 0 ]] && command -v python3 >/dev/null 2>&1; then
+  MEMORY_LINT_CMD=(python3 "$MEMORY_LINT" --summary --skip index_size --budget "$MEMORY_LINT_LEFT")
+  if command -v timeout >/dev/null 2>&1; then
+    MEMORY_LINT_CMD=(timeout "$((MEMORY_LINT_LEFT + 1))" "${MEMORY_LINT_CMD[@]}")
+  elif command -v gtimeout >/dev/null 2>&1; then
+    MEMORY_LINT_CMD=(gtimeout "$((MEMORY_LINT_LEFT + 1))" "${MEMORY_LINT_CMD[@]}")
+  fi
+  MEMORY_LINT_RC=0
+  MEMORY_LINT_OUT=$("${MEMORY_LINT_CMD[@]}" 2>/dev/null </dev/null) || MEMORY_LINT_RC=$?
+  if [[ "$MEMORY_LINT_RC" -eq 124 ]]; then
+    MEMORY_LINT_OUT="memory-lint: stopped at the hook deadline; full scan: python3 $MEMORY_LINT"
+  fi
+  while IFS= read -r MEMORY_LINT_LINE; do
+    [[ -n "$MEMORY_LINT_LINE" ]] || continue
+    # As in Case 10: without sync, a log write would arm Case 1's heuristic.
+    if [[ -f "$SYNC_CONFIG" ]]; then
+      notice "$MEMORY_LINT_LINE"
+    else
+      echo "[sync-health] $MEMORY_LINT_LINE"
+    fi
+  done <<< "$MEMORY_LINT_OUT"
+fi
 
 exit 0
