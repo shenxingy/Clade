@@ -10,9 +10,12 @@ Historical plans and research that have been **implemented**, **deferred**, or *
 
 ## What lives in `docs/` (not here)
 
+The [docs index](../README.md) lists every page and folder under `docs/` and
+marks each one current, reference or history. In short:
+
 - `docs/when-to-use-what.md`, `docs/how-it-works.md`, `docs/orchestrator.md`, etc. — living guides
-- `docs/reference/` — current reference material kept current
-- `docs/plans/` — **active** plans only (anything DONE/DEFERRED moves here)
-- `docs/research/` — **active** research where conclusions are still being absorbed
+- `docs/reference/` — reference material, plus the current fast-run and shared-tasks guides
+- `docs/plans/` and `docs/goals/` — plans and loop goals; each opens with a role line saying whether it is active or history (`check-roadmap-authority.py`)
+- `docs/research/` — research deep-dives, each with its own status in its index
 
 If you find yourself reading something here and wishing it were in `docs/`, that's a signal the topic is live again — promote it back, don't dual-maintain.
