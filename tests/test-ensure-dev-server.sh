@@ -395,6 +395,25 @@ RC9D=$?
 assert_eq "$RC9D" "1" "unconnected timeout: no wait, exits 1 at once"
 assert_contains "$OUT9D" "STATUS=unreachable" "unconnected timeout: reports STATUS=unreachable"
 
+# One such probe in front of a live server must not start a duplicate beside
+# it. The old script probed twice before it took the start path; a single
+# probe here reported STATUS=started with the pid of a duplicate that died on
+# the port in use. A curl starved once, then the real one:
+STARVE1="$SANDBOX/starve-once-bin"
+mkdir -p "$STARVE1"
+cat > "$STARVE1/curl" <<EOF
+#!/bin/sh
+if [ ! -e "$STARVE1/used" ]; then : > "$STARVE1/used"; printf 0.000000; exit 28; fi
+exec $(printf '%q' "$(command -v curl)") "\$@"
+EOF
+chmod +x "$STARVE1/curl"
+mark_log starved "$P9"
+OUT9E=$(with_timeout 40 env PATH="$STARVE1:$PATH" bash "$SCRIPT" "$PORT9" "$P9")
+assert_contains "$OUT9E" "STATUS=reused PID=${PID9:-none}" "starved once: the live server is reused"
+TESTS_RUN=$((TESTS_RUN + 1))
+log_marked starved "$P9" && pass "starved once: no duplicate started" \
+  || fail "starved once: no duplicate started" "the marker is gone: a start opened the log"
+
 # ─── 9. The start's wait reads its own result ─────────────────────────
 # The wait loop broke on the first answer and then probed once more to decide;
 # on a busy host that second probe timed out and a server that had just

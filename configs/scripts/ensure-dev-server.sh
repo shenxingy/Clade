@@ -26,8 +26,9 @@
 # A server that holds the port but does not answer within one 2 s probe (curl
 # connected and then timed out: a server starved of CPU on a loaded host) is
 # waited for, up to CLADE_DEV_SERVER_WAIT seconds (default 30), and never
-# restarted: a second server on a port a live one holds can only fail to
-# bind. Until 2026-12-08 two
+# restarted: a second server on a port a live one holds can only fail to bind.
+# A probe that timed out before it connected (curl itself got no CPU) is tried
+# again, up to three tries, before the port counts as free. Until 2026-12-08 two
 # slow probes sent a reuse down the start path: on a gate host at load ~113 the
 # call ran into its caller's 10 s timeout, and under a stalled server it
 # reported STATUS=started with the pid of a duplicate that had already died of
@@ -56,9 +57,9 @@ case "$READY_WAIT" in ''|*[!0-9]*) READY_WAIT=30 ;; esac
 
 # probe_port: one request. 0 = it answered; 2 = the connection was made but no
 # answer came within 2 s (curl exit 28 with a connect time above zero), so
-# something holds the port; 1 = anything else, such as nothing listening
-# (exit 7). A timeout before the connection was made (curl itself got no CPU)
-# says nothing about the port, and counts as 1, as every failure did before.
+# something holds the port; 3 = a timeout before the connection was made
+# (curl itself got no CPU), which says nothing about the port; 1 = anything
+# else, such as nothing listening (exit 7).
 probe_port() {
   local _connect _rc
   _connect=$(curl -sf -o /dev/null -w '%{time_connect}' --max-time 2 \
@@ -67,16 +68,26 @@ probe_port() {
   [ "$_rc" -eq 0 ] && return 0
   if [ "$_rc" -eq 28 ]; then
     case "$_connect" in *[1-9]*) return 2 ;; esac
+    return 3
   fi
   return 1
 }
 
 # wait_for_answer SECS: probe until the port answers (0), stops being held (1),
-# or SECS seconds pass with it held and silent (2).
+# or SECS seconds pass with it held and silent (2). A probe that never
+# connected is tried again, and the third such probe in a row counts as 1: the
+# old script probed twice before it took the start path, and one starved curl
+# must not start a duplicate beside a live server.
 wait_for_answer() {
-  local _start=$SECONDS _rc
+  local _start=$SECONDS _rc _blind=0
   while :; do
     probe_port; _rc=$?
+    if [ "$_rc" -eq 3 ]; then
+      _blind=$((_blind + 1))
+      [ "$_blind" -ge 3 ] && return 1
+      continue
+    fi
+    _blind=0
     [ "$_rc" -ne 2 ] && return "$_rc"
     [ $((SECONDS - _start)) -ge "$1" ] && return 2
     sleep 1
