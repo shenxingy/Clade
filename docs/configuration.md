@@ -498,10 +498,20 @@ anchors:
 ---
 ```
 
+`anchors:` may also sit directly under the `metadata:` block Claude Code writes
+(`  anchors:` beside `  type:`), as an indented list or an inline `[a, b]` list;
+under any other block, or deeper, it is ignored. A commit anchor is spelled
+`commit: SHA`, `commit:SHA` or `commit : SHA`, the SHA bare, single- or
+double-quoted, with or without a trailing `# comment`, 7-40 hex digits in either
+case; `Commit:`, a ref such as `HEAD~1` and a 6-digit prefix are not anchors.
+`path: P` is a path anchor.
+
 Paths and globs are repository-relative (a leading `./` is accepted), and `**`
 matches zero or more directories, so `**/package.json` also covers the root
 file. Literal paths take precedence over glob interpretation, so an anchor such
-as `app/[id]/page.tsx` names that exact dynamic-route file. A directory matched by a glob also covers files below it.
+as `app/[id]/page.tsx` names that exact dynamic-route file. A glob's brackets are
+read both as a class and literally, so `app/[slug]/*.tsx` covers the files in the
+`[slug]` directory. A directory matched by a glob also covers files below it.
 Without a `commit:` anchor, a memory is reported as `⚠STALE` when an anchored
 path's latest commit is newer than the memory's `modified:` time (file mtime
 when `modified:` is absent or invalid), or when an anchored path or glob no
@@ -511,9 +521,18 @@ non-empty, regardless of the memory timestamp. An unknown baseline produces
 `⚠STALE <file>: anchor commit <X> not in this repository`. A commit anchor with
 no path anchors is never STALE and appears in `--review` as `commit anchor
 without paths`. Replace the example SHA with `git rev-parse HEAD` when writing
-the memory. Unknown frontmatter shapes are skipped.
+the memory. Unknown frontmatter shapes are skipped. An anchor behind a directory
+this user cannot read (a chmod-000 directory on its path, or one a glob walk
+cannot open) is never reported as missing: unless its history shows a change, it
+is `⚠UNREADABLE <file>: <anchor> could not be checked`.
 
-At SessionStart, `memory-staleness.sh` prints a short header and at most 10
+At SessionStart, `memory-staleness.sh` reads the memory directory Claude Code
+loads: `<projects>/<slug>/memory`, where the slug is the canonical git root of
+the session's directory (a linked worktree maps to its main checkout) with every
+character outside `[A-Za-z0-9]` replaced by `-`. It falls back to the
+transcript's own directory only when that one does not exist (outside git, or a
+root path past 200 characters, whose hashed slug it does not reproduce).
+It prints a short header and at most 10
 stale memories, plus the number omitted. It prints nothing when there is no
 memory directory, a completed scan finds nothing, or there is no git repository.
 The pass never rewrites `MEMORY.md`: that index lives in the multi-host sync
@@ -528,7 +547,7 @@ For a monthly review of unanchored memories older than 60 days, run:
 
 ```bash
 python3 ~/.claude/scripts/memory-staleness.py \
-  /path/to/transcript-dir/memory /path/to/project --review --days 60
+  ~/.claude/projects/<slug of the git root>/memory /path/to/project --review --days 60
 ```
 
 This prints one `⚠REVIEW` line per old unanchored memory. `--days` changes the

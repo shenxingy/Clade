@@ -947,6 +947,10 @@ else
   fail "parallel: the conflict re-run in the main checkout is a worker (batch-<ts>-2)" "got '$rerun_id'"
 fi
 unset WID_LOG WID_CONFLICT
+
+# Verify after timeout: in tests/lib/loop-timeout-verify.sh (this suite is at its line cap).
+# shellcheck source=lib/loop-timeout-verify.sh
+. "$TEST_LOOP_DIR/lib/loop-timeout-verify.sh"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
