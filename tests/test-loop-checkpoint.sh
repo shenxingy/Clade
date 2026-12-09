@@ -22,10 +22,10 @@ trap cleanup EXIT
 pass() { PASSED=$((PASSED + 1)); printf '  ✓ %s\n' "$1"; }
 fail() { FAILED=$((FAILED + 1)); printf '  ✗ %s\n' "$1"; }
 contains() {
-  if printf '%s' "$1" | grep -qF "$2"; then pass "$3"; else fail "$3"; fi
+  if grep -qF "$2" <<<"$1"; then pass "$3"; else fail "$3"; fi
 }
 not_contains() {
-  if printf '%s' "$1" | grep -qF "$2"; then fail "$3"; else pass "$3"; fi
+  if grep -qF "$2" <<<"$1"; then fail "$3"; else pass "$3"; fi
 }
 
 cat > "$TEST_ROOT/bin/claude" <<'EOF'
