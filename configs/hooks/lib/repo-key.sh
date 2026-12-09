@@ -18,6 +18,11 @@
 #
 # Sourced by revert-detector.sh, correction-detector.sh and auto-audit.sh.
 
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 # cp_repo_info <dir> — print "<repo>\t<worktree>" for a directory.
 #   repo     — the MAIN worktree's toplevel, physical (pwd -P): the git common
 #              dir with its trailing /.git stripped. For a common dir not named
@@ -40,10 +45,10 @@ cp_repo_info() {
     # output is discarded and the second call answers alone.
     out=$(cd "$dir" 2>/dev/null \
           && unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE \
-          && git rev-parse --git-common-dir --show-toplevel --show-prefix 2>/dev/null) \
+          && clade_git rev-parse --git-common-dir --show-toplevel --show-prefix 2>/dev/null) \
       || out=$(cd "$dir" 2>/dev/null \
           && unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE \
-          && git rev-parse --git-common-dir 2>/dev/null) \
+          && clade_git rev-parse --git-common-dir 2>/dev/null) \
       || out=""
     common=$(sed -n 1p <<< "$out")
     top=$(sed -n 2p <<< "$out")
