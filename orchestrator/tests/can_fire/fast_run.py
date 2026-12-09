@@ -470,6 +470,9 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '                raise LedgerError("accept from a separate reviewing session or human session")',
          '            if False:\n'
          '                raise LedgerError("accept from a separate reviewing session or human session")'),
+        ("abandoning a run twice keeps the first record",
+         "    existing = run_abandoned(run_dir)\n    if existing is not None:\n        return existing, False",
+         "    existing = run_abandoned(run_dir)\n    if False:\n        return existing, False"),
     ],
     CLI: [
         ("a run that shares a file with an unfinished run is refused",
@@ -507,6 +510,28 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("unblock accepts a held task that a merge moved to a re-check",
          '''    if task["phase"] not in ("blocked", "failed") and not rechecking:''',
          '''    if task["phase"] not in ("blocked", "failed"):'''),
+        # T4986: a stopped run held its files against every new run, and nothing released them.
+        ("abandon refuses a run whose daemon is live",
+         "            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        except OSError:\n            pid = daemon_pid(run_dir)",
+         "            pass\n        except OSError:\n            pid = daemon_pid(run_dir)"),
+        ("abandon refuses a run whose jobs still run without a daemon",
+         "        running = live_jobs(run_dir)\n        if running:",
+         "        running = live_jobs(run_dir)\n        if False:"),
+        ("an abandoned run's files no longer block another run",
+         "        if ledgers.run_abandoned(manifest_file.parent) is not None:\n            continue   # given up",
+         "        if False:\n            continue   # given up"),
+        ("an abandoned run's /tasks claims no longer block another run",
+         "ledger_overlap(ledger.snapshot(), plan, abandoned_task_ids(common))",
+         "ledger_overlap(ledger.snapshot(), plan, set())"),
+        ("an abandoned run cannot be resumed",
+         '''    refuse_abandoned(run_dir, "resume")\n''',
+         ""),
+        ("an abandoned run cannot be unblocked",
+         '''    refuse_abandoned(run_dir, "unblock")\n''',
+         ""),
+        ("a dispatcher never runs an abandoned run",
+         "    if ledgers.run_abandoned(run_dir) is not None:\n        # A supervisor restart",
+         "    if False:\n        # A supervisor restart"),
     ],
 }
 
@@ -662,6 +687,7 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
     LEDGER: {
         'a held or unready task cannot be claimed': ('ledger_guards',),
         "acceptance comes from a session other than the worker's": ('ledger_guards',),
+        'abandoning a run twice keeps the first record': ('abandon_releases_a_stopped_runs_files',),
     },
     CLI: {
         'a run that shares a file with an unfinished run is refused': ('overlapping_runs_and_bad_starts_are_refused',),
@@ -675,5 +701,12 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'one dispatcher per run': ('overlapping_runs_and_bad_starts_are_refused',),
         'the daemon measures the fixed host CLADE_FAST_RUN_FIXED_HOST names': ('blocked_task_strands_only_its_dependents',),
         'unblock accepts a held task that a merge moved to a re-check': ('an_unblock_reaches_a_task_waiting_on_a_recheck',),
+        'abandon refuses a run whose daemon is live': ('abandon_releases_a_stopped_runs_files',),
+        'abandon refuses a run whose jobs still run without a daemon': ('abandon_releases_a_stopped_runs_files',),
+        "an abandoned run's files no longer block another run": ('abandon_releases_a_stopped_runs_files',),
+        "an abandoned run's /tasks claims no longer block another run": ('abandon_releases_a_stopped_runs_files',),
+        'an abandoned run cannot be resumed': ('abandon_releases_a_stopped_runs_files',),
+        'an abandoned run cannot be unblocked': ('abandon_releases_a_stopped_runs_files',),
+        'a dispatcher never runs an abandoned run': ('abandon_releases_a_stopped_runs_files',),
     },
 }
