@@ -123,7 +123,9 @@ cp_bound_prompt() {
 # classifier) was blind to exactly those files. A PostToolUse Bash hook is not
 # told which files a command wrote, so edit-shadow-detector.sh takes the dirty
 # state of the repository before the command (PreToolUse, sync) and again after
-# it (PostToolUse, async), and records the paths whose state changed.
+# it (PostToolUse, async; PostToolUseFailure when the command exited non-zero,
+# because Claude Code fires only that event for a failed call), and records the
+# paths whose state changed.
 #
 # What this cannot see, by construction: a write outside the git repository at
 # the hook's cwd (`cd /other/repo && sed -i …`, a file under /tmp); a re-write of

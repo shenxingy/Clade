@@ -427,6 +427,19 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "id": "edit-shadow-detector",
+            "description": "The PostToolUse Bash edit-shadow-detector entry, for a command that exited non-zero: Claude Code fires PostToolUseFailure, not PostToolUse, for that call, so a write followed by a failing step (sed -i f && make test) would otherwise never reach the shadow. Async, data only",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "async": true,
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PermissionRequest": [

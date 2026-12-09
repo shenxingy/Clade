@@ -2,8 +2,10 @@
 # edit-shadow-detector.sh — Track files Claude edits, for correction PAIRING.
 # exists-for: no incident recorded (added 2026-02-25 in 2e9b184); need: a per-session log of the files Claude wrote, so a revert or correction can be paired with the files behind it · retire-when: revert-detector.sh and correction-detector.sh both stop reading the shadow (lib/correction-pair.sh)
 # Triggered by PostToolUse on Edit|Write (async — data only, output unused),
-# and on Bash twice: PreToolUse (sync, so the snapshot exists before the
-# command runs) and PostToolUse (async). A Bash hook is not told which files the
+# and on Bash: PreToolUse (sync, so the snapshot exists before the command
+# runs), then PostToolUse or, for a command that exited non-zero,
+# PostToolUseFailure (both async; Claude Code fires only the second for a failed
+# call, so `sed -i f && make test` with a red test still wrote f). A Bash hook is not told which files the
 # command wrote, so the Pre run saves the repository's dirty state and the Post
 # run records the paths whose state changed (lib/correction-pair.sh, "Bash-side
 # writes", for what that can and cannot see).
@@ -68,7 +70,7 @@ if [[ "$TOOL" == "Bash" ]]; then
       rm -f "$SNAP.$$" 2>/dev/null
       exit 0
       ;;
-    PostToolUse)
+    PostToolUse|PostToolUseFailure)
       [[ -f "$SNAP" ]] || exit 0
       TOP=$(head -n 1 "$SNAP" 2>/dev/null); TOP="${TOP#top	}"
       if [[ -n "$TOP" ]] && STATE=$(cp_dirty_state "$TOP"); then

@@ -1130,6 +1130,7 @@ _wired() { jq -r --arg ev "$1" '.hooks[$ev][] | select(.matcher == "Bash") | .ho
   | select(.command | endswith("/edit-shadow-detector.sh")) | (.async // false)' "$SETTINGS"; }
 assert_eq "$(_wired PreToolUse)" "false" "wired on PreToolUse Bash, sync: the snapshot must exist before the command runs"
 assert_eq "$(_wired PostToolUse)" "true" "wired on PostToolUse Bash, async: data only"
+assert_eq "$(_wired PostToolUseFailure)" "true" "wired on PostToolUseFailure Bash, async: a command that exits non-zero fires only that event"
 BR="$TMP_ROOT/bashrepo"; BSID="bash-shadow-session"; BSF="$CP_SHADOW_DIR/session-$BSID.jsonl"
 mkdir -p "$BR" && git -C "$BR" init -q
 printf 'one\n' > "$BR/a.txt"; printf 'two\n' > "$BR/b.txt"; printf 'three\n' > "$BR/c.txt"
@@ -1139,7 +1140,7 @@ bash_call() {  # <hook> <tool_use_id> <shell command run between Pre and Post> [
   local in='{"hook_event_name":$e,"tool_name":"Bash","tool_use_id":$i,"cwd":$c,"session_id":$s,"tool_input":{"command":$x}}'
   jq -nc --arg e PreToolUse --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
   (cd "$BR" && eval "$cmd") >/dev/null 2>&1
-  jq -nc --arg e PostToolUse --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
+  jq -nc --arg e "${POST_EVENT:-PostToolUse}" --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
 }
 bash_recorded() { [[ -f "$BSF" ]] && jq -r 'select(.via == "bash") | .file' "$BSF" | sed "s|^$BR/||" | sort | tr '\n' ' '; }
 printf 'dirty before\n' >> "$BR/c.txt"
@@ -1156,6 +1157,9 @@ bash_call "$SHADOW_HOOK" t4 "for i in 1 2 3; do echo \$i > bulk\$i.txt; done" CP
 assert_eq "$(bash_recorded)" "" "a command that changes more paths than the cap records none"
 bash_call "$SHADOW_HOOK" t5 "printf y > d.txt" CP_BASH_DIRTY_MAX=2
 assert_eq "$(bash_recorded)" "" "past the dirty-path limit no snapshot is taken, so nothing is diffed"
+rm -f "$BSF"; POST_EVENT=PostToolUseFailure bash_call "$SHADOW_HOOK" t5f "printf 'f\n' > a.txt && false"
+assert_eq "$(bash_recorded)" "a.txt " "a write followed by a failing step is recorded from PostToolUseFailure"
+rm -f "$BSF"
 jq -nc --arg c "$BR" --arg s "$BSID" '{hook_event_name:"PostToolUse",tool_name:"Bash",tool_use_id:"t6",cwd:$c,session_id:$s,tool_input:{command:"x"}}' | bash "$SHADOW_HOOK"
 assert_eq "$(bash_recorded)" "" "a PostToolUse with no snapshot records nothing"
 # What the readers receive: revert-detector pairs the revert with the Bash write.
@@ -1402,6 +1406,11 @@ if M=$(mutant "$SHADOW_HOOK" m-sbash.sh '[[ "$TOOL" == "Bash" ]] || exit 0' 'exi
   assert_eq "$(bash_recorded)" "" "mutant without $_m: a Bash write is invisible again"
   rm -f "$BSF"; bash_call "$SHADOW_HOOK" m1c "printf 'm1c\n' > a.txt"
   assert_eq "$(bash_recorded)" "a.txt " "control: the real hook records the same write"
+else anchor_lost "$_m"; fi
+_m="the PostToolUseFailure arm of the shadow hook"
+if M=$(mutant "$SHADOW_HOOK" m-sfail.sh 'PostToolUse|PostToolUseFailure)' 'PostToolUse)'); then
+  rm -f "$BSF"; POST_EVENT=PostToolUseFailure bash_call "$M" m1f "printf 'm1f\n' > a.txt && false"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a write before a failing step is invisible"
 else anchor_lost "$_m"; fi
 _m="the per-command path cap"
 if M=$(mutant "$SHADOW_HOOK" m-scap.sh '-le ${CP_BASH_SHADOW_MAX:-20} ]]' '-le 100000 ]]'); then
