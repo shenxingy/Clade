@@ -896,6 +896,63 @@ def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
 
 
 @scenario
+def abandon_releases_a_stopped_runs_files(root: Path) -> None:
+    """A stopped run holds its files against new runs until `abandon` gives it up (T4986).
+
+    Through the /tasks backend, whose claims tasks.py cannot release: the new run must pass
+    both overlap checks, the other runs' files and the ledger's in-progress tasks.
+    """
+    w = World(root, "abandon")
+    w.script({"agent": {"a": ["blocked:needs a key"]}})
+    store = w.dir / "beads-store.json"
+    helper = [sys.executable, "-S", str(HERE / "fast_run_ledger.py"), "local-cli", "--store", str(store)]
+    commands = {**w.settings()["commands"], "tasks_helper": helper}
+    run_dir = w.start(w.plan([{"key": "a"}], plan_id="st-abandon-1", commands=commands), ledger="beads")
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
+    claimed = [t["status"] for t in json.loads(store.read_text())["tasks"].values()]
+    check(claimed == ["in_progress"], f"the ledger's task is {claimed}, so its overlap check proves nothing")
+    worktree = Path(e.state["tasks"]["a"]["worktree"])
+    second = w.plan([{"key": "x", "owns": ["a.txt"]}], plan_id="st-abandon-2", commands=commands)
+    refused(lambda: w.start(second, ledger="beads"), "run st-abandon-1 task a", "a.txt", kind=CLI.Refused)
+    # Refused while a daemon holds the run, and while a job it started still runs without one.
+    with daemon_lock_held(run_dir):
+        rc = CLI.main(["abandon", "--repo", str(w.repo), "--run", "st-abandon-1"])
+    check(rc == CLI.EXIT_REFUSED, f"abandon under a live daemon exited {rc}")
+    check(not (run_dir / ledgers.ABANDONED_FILE).exists(), "abandon wrote its record under a live daemon")
+    kept = (run_dir / "state.json").read_text()
+    job = subprocess.Popen([sys.executable, "-S", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        state = json.loads(kept)
+        state["tasks"]["a"]["job"] = {"kind": "worker", "pid": job.pid, "boot": procs.boot_id(),
+                                      "identity": procs.process_identity(job.pid),
+                                      "status_file": str(w.dir / "no-status")}
+        (run_dir / "state.json").write_text(json.dumps(state))
+        refused(partial(CLI.abandon_run, run_dir), f"worker pid {job.pid}", kind=CLI.Refused)
+    finally:
+        assert job.stdin is not None
+        job.stdin.close()
+        job.wait(timeout=30)
+        (run_dir / "state.json").write_text(kept)
+    check(not (run_dir / ledgers.ABANDONED_FILE).exists(), "abandon wrote its record while a job ran")
+    # Abandoned: the record lists what it leaves, and the worktree and branch stay.
+    record, wrote = CLI.abandon_run(run_dir)
+    check(wrote and record["released"]["a"]["owns"] == ["a.txt"], f"the record: {record}")
+    left = CLI.leftovers(run_dir, record["released"])
+    check(left == [f"a (blocked): worktree {worktree}, branch fast-run/st-abandon-1/a"], f"leftovers {left}")
+    check(worktree.is_dir(), "abandon removed the task's worktree")
+    again, wrote = CLI.abandon_run(run_dir)
+    check(not wrote and again == record, "a second abandon changed the record")
+    check(CLI.main(["abandon", "--repo", str(w.repo), "--run", "st-abandon-1"]) == 0, "a repeated abandon failed")
+    for argv in (["resume", "--run", "st-abandon-1", "--no-systemd"],
+                 ["unblock", "--run", "st-abandon-1", "--task", "a", "--no-systemd"]):
+        check(CLI.main([*argv, "--repo", str(w.repo)]) == CLI.EXIT_REFUSED, f"{argv[0]} ran an abandoned run")
+    seen = len(events(run_dir))
+    check(CLI.run_daemon(run_dir) == 0 and len(events(run_dir)) == seen, "a dispatcher ran an abandoned run")
+    w.start(second, ledger="beads")
+
+
+@scenario
 def restarted_dispatcher_adopts_its_worker(root: Path) -> None:
     """A dispatcher that restarts while its worker runs adopts it and launches no second one.
 
