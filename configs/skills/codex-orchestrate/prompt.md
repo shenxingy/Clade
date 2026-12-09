@@ -68,14 +68,16 @@ P=$(cat <pgid-file>)
 if [ -f <done-flag> ]; then
   cat <done-flag>                                          # finished already: nothing to cancel
 elif ps -ww -o args= -p "$P" | grep -qF -- '<worktree>'; then
-  # The wrapper's session plus every session a process under it leads, as a
-  # comma list: codex runs each shell-tool command in a session of its own.
+  # Every session led by the wrapper or a process under it, as a comma list:
+  # codex runs each shell-tool command in a session of its own. A session
+  # whose leader is not in that tree is never named, so a reused $P can't
+  # take your own session with it.
   SIDS=$(ps -e -o pid= -o ppid= -o sid= | awk -v root="$P" '
     { kids[$2] = kids[$2] " " $1; sid[$1] = $3 }
     END { q = root
           while (q != "") { n = split(q, a, " "); q = ""
-            for (i = 1; i <= n; i++) { if (sid[a[i]] != "") s[sid[a[i]]] = 1; q = q kids[a[i]] } }
-          for (x in s) out = out (out == "" ? "" : ",") x
+            for (i = 1; i <= n; i++) { seen[a[i]] = 1; if (sid[a[i]] != "") s[sid[a[i]]] = 1; q = q kids[a[i]] } }
+          for (x in s) if (x in seen) out = out (out == "" ? "" : ",") x
           print out }')
   [ -n "$SIDS" ] || SIDS=$P                               # the wrapper exited just now
   pkill -TERM -s "$SIDS"                                   # every process in those sessions
@@ -91,7 +93,7 @@ fi
 Run it as one block. Each Bash call starts a fresh shell, so a later `pkill -s "$P"` would see an empty `$P`.
 
 - **Signal sessions, not the process group.** `kill -- -$P` reaches only the wrapper's process group, and codex moves some children out of it: on 0.167.0 and 0.172.0 MCP-server children ran in process groups of their own inside the wrapper's session. `pkill -s` reaches everything in a session.
-- **Signal every session under the wrapper, not only its own.** On 0.172.0 codex ran the model's shell command (`zsh -lc '… && sleep 150 && …'`) in a session of its own, a child of codex but outside `$P`'s session. Signalling `$P`'s session alone stopped codex, and its shell died with it, but the `sleep` survived, reparented to init, and would have kept writing to the worktree had it been a build or a test run. The block reads the process tree **before** it signals anything: once codex dies, its children are reparented and no longer show which worker they belonged to. A command that starts yet another session after that snapshot is still missed.
+- **Signal every session under the wrapper, not only its own.** On 0.172.0 codex ran the model's shell command (`zsh -lc '… && sleep 150 && …'`) in a session of its own, a child of codex but outside `$P`'s session. Signalling `$P`'s session alone stopped codex, and its shell died with it, but the `sleep` survived, reparented to init, and would have kept writing to the worktree had it been a build or a test run. It names only sessions whose leader is in that tree: `$P` passes the `ps … | grep` check whenever its command line names `<worktree>`, which a reused pid can (your own `cd <worktree> && …` shell), and the session around such a pid would be yours. The block reads the process tree **before** it signals anything: once codex dies, its children are reparented and no longer show which worker they belonged to. A command that starts yet another session after that snapshot is still missed.
 - **The `ps … | grep` check** refuses to signal a pid that is no longer this worker's wrapper, such as a pid reused after the worker exited. The wrapper's command line contains `<worktree>`.
 - **Write the flag yourself.** The wrapper is killed before its `echo "rc=$?"` runs, so without this line the tracked poll waits forever.
 - **`$$`, not `$!`.** setsid(1) forks when its caller already leads a process group, which every background job does in a shell with job control. `$!` then names a setsid process that has already exited. The wrapper's own `$$` is right in both cases.

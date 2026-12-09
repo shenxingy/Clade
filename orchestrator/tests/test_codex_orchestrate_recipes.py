@@ -24,7 +24,9 @@ What each test pins, as the consumer sees it:
 - dispatch records the wrapper's pid, which leads its own session and group;
 - cancel reaches every process in the session, including that child, which the
   fake also makes ignore SIGTERM, and writes the flag the tracked poll waits for;
-- cancel also reaches the shell-tool child in its own session;
+- cancel also reaches the shell-tool child in its own session, and never a
+  session whose leader is outside the wrapper's tree (a reused pid that
+  names <worktree> but leads no session: that session is the caller's);
 - cancel reads the wrapper's whole command line even with a terminal-width
   $COLUMNS, signals nothing that is not this worker's wrapper, leaves a
   finished worker's flag alone, and keeps an rc the worker wrote while being
@@ -397,6 +399,34 @@ def test_cancel_signals_nothing_that_is_not_this_worker(worker):
     assert "nothing killed" in result.stdout
     assert not worker.done.exists(), (
         "cancel invented a flag for a worker it did not stop"
+    )
+
+
+def test_cancel_never_signals_the_session_around_a_reused_pid(worker):
+    # The wrapper died without writing a flag, and its pid now belongs to a
+    # process that names <worktree> but leads no session: the orchestrator's
+    # own `cd <worktree> && …` shell, say. Its session is the orchestrator's.
+    # The old block's `pkill -s "$P"` matched nothing there; a block that
+    # signals "the session of every process under $P" would take the
+    # orchestrator's whole session down with it.
+    holder = worker.state / "inner.pid"
+    outer = worker.stranger(
+        "bash", "-c", 'bash -c "sleep 300; :" "$1" & echo $! > "$2"; wait',
+        "outer", str(worker.worktree), str(holder),
+    )
+    assert _wait(lambda: _read_int(holder) is not None)
+    inner = _read_int(holder)
+    assert inner is not None
+    assert _wait(lambda: _stat(inner) is not None and os.getsid(inner) == outer.pid)
+    assert inner != outer.pid
+    worker.pgid_file.write_text(f"{inner}\n")
+
+    worker.run(_block(CANCEL))
+
+    time.sleep(0.3)
+    assert _alive(outer.pid) and _alive(inner), (
+        "cancel signalled the session around a pid that leads none: on a reused "
+        "pid that session is the orchestrator's own"
     )
 
 
