@@ -675,6 +675,18 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("an `off` override is not a missing skill",
          'clade_names - listed if overrides.get(n) != "off")',
          "clade_names - listed)"),
+        ("truncation detection — a description cut at the cap reads as whole",
+         '        elif text.endswith("…"):',
+         "        elif False:"),
+        ("fit per budget — an over-budget listing reads as fitting",
+         '"fits": total <= b,',
+         '"fits": True,'),
+        ("--reserved reaches --transcript — the flat 8,000 is reported whatever was asked",
+         "args.skills, overrides, args.reserved, fraction, args.json)",
+         "args.skills, overrides, RESERVED_CHARS, fraction, args.json)"),
+        ("--fraction reaches --transcript — the overrides file's fraction is used instead",
+         "    if fraction_override is not None:\n        fraction = fraction_override\n    clade_names",
+         "    clade_names"),
     ],
 }
 

@@ -362,7 +362,7 @@ def find_listing(projects_dirs: list[Path]) -> tuple[dict | None, int]:
 
 
 def analyse_listing(listing: dict, clade_names: set[str], overrides: dict[str, str],
-                    fraction: float) -> dict:
+                    fraction: float, reserved: int = RESERVED_CHARS) -> dict:
     groups = {g: {"entries": 0, "chars": 0, "name_only": []} for g in ("clade", "plugin", "other")}
     truncated, dropped_clade, listed = [], [], set()
     for name, text in listing["entries"]:
@@ -386,17 +386,18 @@ def analyse_listing(listing: dict, clade_names: set[str], overrides: dict[str, s
     missing = sorted(n for n in clade_names - listed if overrides.get(n) != "off")
     return {"path": listing["path"], "version": listing["version"], "timestamp": listing["timestamp"],
             "entries": len(listing["entries"]), "chars": total, "additions": listing["additions"],
-            "groups": groups, "non_clade_chars": non_clade, "reserved": RESERVED_CHARS,
-            "beyond_reserve": non_clade - RESERVED_CHARS, "fraction": fraction, "budgets": budgets,
+            "groups": groups, "non_clade_chars": non_clade, "reserved": reserved,
+            "beyond_reserve": non_clade - reserved, "fraction": fraction, "budgets": budgets,
             "dropped_clade": sorted(dropped_clade), "truncated": sorted(truncated),
             "clade_not_listed": missing}
 
 
-def run_transcript(target: str, projects_dirs: list[Path], skills_dir: Path,
-                   overrides_path: Path | None, fraction_override: float | None, as_json: bool) -> int:
+def run_transcript(target: str, projects_dirs: list[Path], skills_dir: Path, overrides_path: Path | None,
+                   reserved: int, fraction_override: float | None, as_json: bool) -> int:
     if target == LATEST:
         listing, searched = find_listing(projects_dirs)
-        where = f"the {searched} newest transcript(s) under " + ", ".join(str(d) for d in projects_dirs)
+        where = (f"the {searched} newest transcript(s) under " + ", ".join(str(d) for d in projects_dirs)
+                 if projects_dirs else "")
     else:
         listing, where = read_listing(Path(target)), target
     if not listing or not listing["entries"]:
@@ -407,7 +408,7 @@ def run_transcript(target: str, projects_dirs: list[Path], skills_dir: Path,
     if fraction_override is not None:
         fraction = fraction_override
     clade_names = {s["name"] for s in sf.iter_skills(skills_dir)}
-    rep = analyse_listing(listing, clade_names, overrides, fraction)
+    rep = analyse_listing(listing, clade_names, overrides, fraction, reserved)
     ok = not rep["dropped_clade"]
     if as_json:
         print(json.dumps({"ok": ok, **rep}, indent=2, ensure_ascii=False))
@@ -418,7 +419,7 @@ def run_transcript(target: str, projects_dirs: list[Path], skills_dir: Path,
     for key, label in (("clade", "Clade"), ("plugin", "plugin (name:skill)"), ("other", "other (built-in, non-Clade user skills)")):
         g = rep["groups"][key]
         print(f"    {label}: {g['entries']} entries, {g['chars']:,} chars, {len(g['name_only'])} name-only")
-    print(f"  the gate charges every non-Clade skill a flat {rep['reserved']:,} chars; this listing spent "
+    print(f"  the gate charges every non-Clade skill a flat {rep['reserved']:,} chars together; this listing spent "
           f"{rep['non_clade_chars']:,} ({rep['beyond_reserve']:+,})")
     for b in rep["budgets"]:
         verdict = "fits" if b["fits"] else f"OVER by {b['over_by']:,} — descriptions would drop by usage score"
@@ -512,9 +513,18 @@ def _self_test_transcript(tmp: Path, skills_root: Path) -> list[str]:
           "non-Clade chars are what the reserve stands in for")
     # 12. a Clade skill listed name-only WITHOUT an override is a dropped description → exit 1
     t2 = proj / "s2.jsonl"
-    t2.write_text(_listing_record(["alpha", "beta", "x:y"], "- alpha\n- beta\n- x:y"), encoding="utf-8")
+    t2.write_text(_listing_record(["alpha", "beta", "x:y", "z"], "- alpha\n- beta\n- x:y\n- z: cut…"), encoding="utf-8")
     code, rep = _transcript_main(["--transcript", str(t2)] + base)
     check(code == 1 and rep.get("dropped_clade") == ["alpha"], "dropped Clade description fails")
+    check(rep.get("truncated") == ["z"], "an entry ending at the cap's ellipsis is truncated, a bare name is not")
+    # 14. fit per budget uses the real listing's size, --fraction and --reserved reach this mode:
+    #     at 0.0001 the 200k budget is 80 chars (over) and the 1M budget 300 (fits)
+    code, rep = _transcript_main(["--transcript", str(t1), "--fraction", "0.0001", "--reserved", "5"] + base)
+    b = rep.get("budgets") or [{}, {}]
+    check(rep.get("fraction") == 0.0001 and b[0].get("budget") == 80 and b[0].get("fits") is False
+          and b[0].get("over_by") == rep.get("chars", 0) - 80 and b[1].get("budget") == 300 and b[1].get("fits") is True,
+          "fit per budget at the fraction under test")
+    check(rep.get("beyond_reserve") == rep.get("non_clade_chars", 0) - 5, "--reserved is the reserve compared against")
     # 13. bare --transcript takes the newest main-thread transcript that HAS a listing: a newer one
     #     without a listing, and a newer subagent transcript one level down, are both passed over
     t3 = proj / "s3.jsonl"
@@ -586,7 +596,7 @@ def self_test() -> int:
             print(f"  ✗ {f}")
         print(f"check-skill-listing --self-test: FAILED ({len(failures)})")
         return 1
-    print("check-skill-listing --self-test: PASSED (13 properties, positive and negative controls)")
+    print("check-skill-listing --self-test: PASSED (14 properties, positive and negative controls)")
     return 0
 
 
@@ -616,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     fraction = args.fraction if args.fraction is not None else (DEFAULT_FRACTION if args.no_overrides else None)
     if args.transcript is not None:
         dirs = args.projects_dir if args.projects_dir is not None else default_projects_dirs()
-        return run_transcript(args.transcript, dirs, args.skills, overrides, fraction, args.json)
+        return run_transcript(args.transcript, dirs, args.skills, overrides, args.reserved, fraction, args.json)
     return run(args.skills, overrides, args.usage, args.reserved, fraction, args.json)
 
 
