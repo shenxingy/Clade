@@ -751,6 +751,8 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     # PAT twice, matched in bash: as a grep argument a PAT over 128 KiB never ran.
     _PK_TWICE=false
     [[ "$COMMAND" == *"$_PK_PAT"*"$_PK_PAT"* ]] && _PK_TWICE=true
+    # However often a [n]ame pattern is written, it cannot match its own text.
+    [[ "$_PK_PAT" == *'['* ]] && _PK_TWICE=false
     _PK_WRAPPED=false
     printf '%s\n' "$COMMAND" | grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' \
       && _PK_WRAPPED=true
