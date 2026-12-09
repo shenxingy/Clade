@@ -14,6 +14,11 @@
 # restricted session may not have. A hint that contradicts the error costs a
 # turn; an error this hook does not recognise now gets no hint at all.
 
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 INPUT=$(cat)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null || echo "")
 FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // ""' 2>/dev/null || echo "")
@@ -29,8 +34,8 @@ context=""
 
 case "$TOOL_NAME" in
   Bash)
-    GIT_STATUS=$(git status --short 2>/dev/null | head -8 || echo "")
-    LAST_COMMIT=$(git log --oneline -2 2>/dev/null || echo "")
+    GIT_STATUS=$(clade_git status --short 2>/dev/null | head -8 || echo "")
+    LAST_COMMIT=$(clade_git log --oneline -2 2>/dev/null || echo "")
     context="[Bash failure recovery hints]
 - git status: ${GIT_STATUS:-clean}
 - last commits: ${LAST_COMMIT:-none}
