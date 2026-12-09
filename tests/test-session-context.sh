@@ -46,7 +46,7 @@ assert_line() {
 }
 assert_contains() {
   local haystack="$1" needle="$2" msg="$3"
-  if grep -qF "$needle" <<< "$haystack"; then pass "$msg"
+  if grep -qF -- "$needle" <<< "$haystack"; then pass "$msg"
   else
     fail "$msg" "output does not contain '$needle'"
     [[ "$VERBOSE" == "-v" ]] && echo "    output: $(head -8 <<< "$haystack")"
@@ -54,7 +54,7 @@ assert_contains() {
 }
 assert_not_contains() {
   local haystack="$1" needle="$2" msg="$3"
-  if grep -qF "$needle" <<< "$haystack"; then
+  if grep -qF -- "$needle" <<< "$haystack"; then
     fail "$msg" "output unexpectedly contains '$needle'"
     [[ "$VERBOSE" == "-v" ]] && echo "    output: $(head -8 <<< "$haystack")"
   else pass "$msg"; fi
@@ -1174,6 +1174,216 @@ assert_contains "$OUT" 'If the user'"'"'s request continues this work, run `/pic
   "/pickup is conditional on the request"
 assert_contains "$OUT" "check every PR and branch it names" "it asks for the PRs and branches it names to be checked"
 assert_not_contains "$OUT" "Do NOT start new work" "it no longer forbids new work until /pickup completes"
+
+# ─── Decisions of record ─────────────────────────────────────────────
+# A question the owner closed lived in one repository's memory, so a session in
+# another repository asked it again (14 re-raises over 8 repositories, measured
+# 2026-12-07). ~/.claude/decisions-of-record.md is one ledger for all of them;
+# the hook injects only the lines whose scope is `global` or names the session
+# directory or a directory above it, in at most 600 bytes. The vendor names and
+# paths below are synthetic.
+section "session-context.sh — decisions of record"
+DEC_HOME="$TMP_ROOT/dec-home"
+mkdir -p "$DEC_HOME/.claude/corrections"
+touch "$DEC_HOME/.claude/corrections/.last-audit"
+DEC_LEDGER="$DEC_HOME/.claude/decisions-of-record.md"
+decgit() { git -C "$1" -c user.email=t@t -c user.name=t -c init.defaultBranch=main "${@:2}" >/dev/null 2>&1; }
+DEC_PROJ="$DEC_HOME/work/app-one"      # under HOME, so a ~ scope can name it
+DEC_SIB="$DEC_HOME/work/app-one-other" # shares app-one as a string prefix
+DEC_FAR="$TMP_ROOT/dec-far"            # nothing but `global` names it
+for _d in "$DEC_PROJ" "$DEC_SIB" "$DEC_FAR"; do
+  mkdir -p "$_d"; decgit "$_d" init -q; decgit "$_d" commit -q --allow-empty -m init
+done
+mkdir -p "$DEC_PROJ/sub"
+# dec_ctx <hook> <dir> [KEY=VAL ...] — the payload for a session opened in <dir>.
+dec_ctx() {
+  local hook="$1" dir="$2"; shift 2
+  echo '{}' | env ${@+"$@"} HOME="$DEC_HOME" CLAUDE_PROJECT_DIR="$dir" bash "$hook" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.additionalContext // empty'
+}
+# dec_block <payload> — the decisions block alone, header to the blank line.
+dec_block() { awk '/^## Decisions of record/ { on = 1 } on && /^$/ { exit } on' <<< "$1"; }
+dec_bytes() { printf '%s\n' "$1" | LC_ALL=C wc -c | tr -d ' '; }
+
+write_scope_ledger() {
+  printf '%s\n' \
+    '# Decisions of record — a comment | global | COMMENT-DEC |' \
+    '2026-01-01 | global | GLOBAL-DEC | VendorQ, VendorQ Labs' \
+    '2026-01-02 | ~/work/app-one | TILDE-DEC |' \
+    '2026-01-03 | */elsewhere,  */app-one | GLOB-DEC |' \
+    '2026-01-04 | ~/work | PARENT-DEC |' \
+    '2026-01-05 | ~/work/app-one/sub | SUBDIR-ONLY-DEC |' \
+    '2026-01-06 | ~/work/app-two | OTHER-DEC |' \
+    '2026-01-07 | ~/work/app-one-other | SIBLING-DEC |' \
+    'someday | global | NODATE-DEC |' \
+    '2026-01-08 | global |   |' \
+    "2026-01-09 | global | CTRL-DEC$(printf '\033')[31m red |" > "$DEC_LEDGER"
+}
+write_scope_ledger
+OUT=$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")
+BLOCK=$(dec_block "$OUT")
+assert_contains "$BLOCK" "## Decisions of record" "a matching ledger line brings the block"
+assert_contains "$BLOCK" "- 2026-01-01: GLOBAL-DEC (never mention: VendorQ, VendorQ Labs)" "a global decision is injected with its never-mention terms"
+assert_contains "$BLOCK" "TILDE-DEC" "a ~ scope naming the session directory matches"
+assert_contains "$BLOCK" "GLOB-DEC" "a glob in a comma-separated scope matches"
+assert_contains "$BLOCK" "PARENT-DEC" "a scope naming a directory above the session matches"
+for _absent in SUBDIR-ONLY-DEC OTHER-DEC SIBLING-DEC COMMENT-DEC NODATE-DEC; do
+  assert_not_contains "$OUT" "$_absent" "$_absent is not injected in app-one"
+done
+assert_not_contains "$BLOCK" "- 2026-01-08:" "a line with an empty decision is skipped"
+assert_contains "$BLOCK" "CTRL-DEC" "a decision holding an escape sequence is still shown"
+assert_not_contains "$OUT" "$(printf '\033')" "the escape byte itself never reaches the context"
+assert_contains "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ/sub")" "SUBDIR-ONLY-DEC" \
+  "a session in the scoped subdirectory gets its decision"
+OUT_SIB=$(dec_ctx "$SESSION_CONTEXT" "$DEC_SIB")
+assert_contains "$OUT_SIB" "SIBLING-DEC" "the sibling project gets its own decision"
+assert_not_contains "$OUT_SIB" "TILDE-DEC" "a scope is a directory, not a string prefix: app-one does not match app-one-other"
+OUT_FAR=$(dec_ctx "$SESSION_CONTEXT" "$DEC_FAR")
+assert_contains "$OUT_FAR" "GLOBAL-DEC" "a project outside every scope still gets the global decisions"
+assert_not_contains "$OUT_FAR" "PARENT-DEC" "and none of the scoped ones"
+printf '%s\n' '2026-01-06 | ~/work/app-two | OTHER-DEC |' > "$DEC_LEDGER"
+assert_not_contains "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")" "## Decisions of record" "no matching line, no header"
+rm -f "$DEC_LEDGER"
+assert_not_contains "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")" "## Decisions of record" "no ledger, no header"
+
+# The cap is BYTES, and the entries are Chinese so a character count would let
+# about twice as many through. Newest whole lines first; what does not fit is
+# counted, never cut mid-line.
+write_cap_ledger() {
+  : > "$DEC_LEDGER"
+  for _i in $(seq -w 1 40); do
+    printf '2026-02-%s | global | 第%s条：这是一个用来测试字节预算的中文决定 #DEC-%s-END |\n' "$_i" "$_i" "$_i" >> "$DEC_LEDGER"
+  done
+}
+write_cap_ledger
+BLOCK=$(dec_block "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")")
+_bytes=$(dec_bytes "$BLOCK")
+if [[ "$_bytes" -le 600 ]]; then pass "40 decisions inject at most 600 bytes ($_bytes)"
+else fail "40 decisions inject at most 600 bytes" "got $_bytes"; fi
+_starts=$(grep -c '^- 2026-02-' <<< "$BLOCK"); _ends=$(grep -c -- '-END$' <<< "$BLOCK")
+assert_eq "$_ends" "$_starts" "every injected decision is a whole line"
+assert_contains "$BLOCK" "#DEC-40-END" "the newest decision is kept"
+assert_not_contains "$BLOCK" "#DEC-01-END" "the oldest is dropped first"
+assert_contains "$BLOCK" "($(( 40 - _starts )) more not shown: read decisions-of-record.md)" "the dropped count is named"
+_big=$(grep -c '^- 2026-02-' <<< "$(dec_block "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ" CLADE_DECISIONS_BUDGET_BYTES=2000)")")
+if [[ "$_big" -gt "$_starts" ]]; then pass "CLADE_DECISIONS_BUDGET_BYTES widens the block ($_starts → $_big)"
+else fail "CLADE_DECISIONS_BUDGET_BYTES widens the block" "$_starts → $_big"; fi
+# A newest line too long for the budget is skipped, not allowed to crowd out
+# every older decision.
+write_long_ledger() {
+  printf '%s\n' '2026-03-01 | global | SHORT-A |' '2026-03-02 | global | SHORT-B |' > "$DEC_LEDGER"
+  printf '2026-03-03 | global | LONG %s |\n' "$(head -c 700 < /dev/zero | tr '\0' 'z')" >> "$DEC_LEDGER"
+}
+write_long_ledger
+BLOCK=$(dec_block "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")")
+assert_contains "$BLOCK" "SHORT-A" "an over-long newest line does not hide the older ones"
+assert_contains "$BLOCK" "(1 more not shown" "the skipped line is counted"
+
+# A line scoped to this project claims room before the global ones, however
+# much newer they are: the seeded ledger lost exactly its one scoped line.
+write_priority_ledger() {
+  printf '%s\n' '2026-04-01 | ~/work/app-one | SCOPED-OLD-DEC |' > "$DEC_LEDGER"
+  for _i in $(seq -w 2 12); do
+    printf '2026-04-%s | global | newer global decision number %s, padded to claim room #G%s |\n' "$_i" "$_i" "$_i" >> "$DEC_LEDGER"
+  done
+}
+write_priority_ledger
+BLOCK=$(dec_block "$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")")
+assert_contains "$BLOCK" "SCOPED-OLD-DEC" "an old scoped decision outranks newer global ones for room"
+assert_contains "$BLOCK" "#G12" "the newest global decision fills the room left"
+assert_contains "$BLOCK" "more not shown" "the global ones that did not fit are counted"
+
+# The 600 bytes came out of the rules block: the two learned-feedback blocks
+# share the 4,000 the rules had alone.
+write_rules_100k() {
+  : > "$DEC_HOME/.claude/corrections/rules.md"
+  for _i in $(seq -w 1 200); do
+    printf -- '- [2026-09-01] domain-%s (edge-case): %s\n' "$_i" "$(head -c 440 < /dev/zero | tr '\0' 'x')" \
+      >> "$DEC_HOME/.claude/corrections/rules.md"
+  done
+}
+write_rules_100k; write_cap_ledger
+rules_bytes() { grep -- '^- \[2026-09-01\]' <<< "$1" | LC_ALL=C wc -c | tr -d ' '; }
+OUT=$(dec_ctx "$SESSION_CONTEXT" "$DEC_PROJ")
+_rb=$(rules_bytes "$OUT"); _db=$(dec_bytes "$(dec_block "$OUT")")
+if [[ "$_rb" -gt 0 && "$_rb" -le 3400 ]]; then pass "the rules block defaults to 3,400 bytes ($_rb)"
+else fail "the rules block defaults to 3,400 bytes" "got $_rb"; fi
+if [[ $(( _rb + _db )) -le 4000 ]]; then pass "rules and decisions together stay within the old 4,000 ($_rb + $_db)"
+else fail "rules and decisions together stay within the old 4,000" "$_rb + $_db"; fi
+rm -f "$DEC_HOME/.claude/corrections/rules.md"
+
+# Each guard above, removed from a copy of the hook, must turn its case red. An
+# anchor that no longer occurs exactly once is a failure, not a skip.
+DEC_MUT="$TMP_ROOT/dec-mut"; mkdir -p "$DEC_MUT"
+for _f in "$REPO_ROOT"/configs/hooks/*; do
+  [[ "${_f##*/}" == session-context.sh ]] || ln -s "$_f" "$DEC_MUT/${_f##*/}"
+done
+# dec_mutant <name> <anchor> <replacement> — literal text, exactly once.
+dec_mutant() {
+  local out="$DEC_MUT/$1"
+  MUT_A="$2" MUT_R="$3" awk '
+    { buf = buf (NR > 1 ? "\n" : "") $0 }
+    END {
+      a = ENVIRON["MUT_A"]; r = ENVIRON["MUT_R"]; s = buf; o = ""; n = 0
+      while ((i = index(s, a)) > 0) { o = o substr(s, 1, i - 1) r; s = substr(s, i + length(a)); n++ }
+      if (n != 1) exit 3
+      printf "%s\n", o s
+    }' "$SESSION_CONTEXT" > "$out" || return 1
+  printf '%s' "$out"
+}
+dec_lost() { fail "mutation '$1': its anchor no longer matches session-context.sh exactly once"; }
+
+write_scope_ledger
+if M=$(dec_mutant m-scope.sh '_decision_scope_matches "$scope" "$@" || continue' ':'); then
+  assert_contains "$(dec_ctx "$M" "$DEC_PROJ")" "OTHER-DEC" "mutant without the scope check: another project's decision leaks in"
+else dec_lost "the scope check"; fi
+if M=$(dec_mutant m-parent.sh '[[ "$p" == $g || "$p" == $g/* ]]' '[[ "$p" == $g ]]'); then
+  assert_not_contains "$(dec_ctx "$M" "$DEC_PROJ/sub")" "TILDE-DEC" "mutant without the parent clause: a subdirectory loses its project's decision"
+else dec_lost "the parent clause"; fi
+if M=$(dec_mutant m-prefix.sh '[[ "$p" == $g || "$p" == $g/* ]]' '[[ "$p" == $g || "$p" == $g* ]]'); then
+  assert_contains "$(dec_ctx "$M" "$DEC_SIB")" "TILDE-DEC" "mutant matching on a string prefix: the sibling gets app-one's decision"
+else dec_lost "the directory boundary"; fi
+if M=$(dec_mutant m-date.sh '[[ "$line" =~ $re ]] || continue' '[[ "$line" == *"|"* ]] || continue'); then
+  assert_contains "$(dec_ctx "$M" "$DEC_PROJ")" "NODATE-DEC" "mutant without the date gate: an undated line is injected"
+else dec_lost "the date gate"; fi
+if M=$(dec_mutant m-ctrl.sh "| LC_ALL=C tr -d '\\000-\\011\\013-\\037\\177'" ''); then
+  assert_contains "$(dec_ctx "$M" "$DEC_PROJ")" "$(printf '\033')" "mutant without the control-character strip: the escape byte reaches the context"
+else dec_lost "the control-character strip"; fi
+if M=$(dec_mutant m-call.sh '[[ -n "$DECISIONS_BLOCK" ]] && CONTEXT="${CONTEXT}${DECISIONS_BLOCK}\n"' ':'); then
+  assert_not_contains "$(dec_ctx "$M" "$DEC_PROJ")" "GLOBAL-DEC" "mutant without the call site: nothing is injected"
+else dec_lost "the call site"; fi
+write_cap_ledger
+if M=$(dec_mutant m-bytes.sh '_blen() { local LC_ALL=C; printf' '_blen() { printf'); then
+  _mb=$(dec_bytes "$(dec_block "$(dec_ctx "$M" "$DEC_PROJ")")")
+  if [[ "$_mb" -gt 600 ]]; then pass "mutant counting characters, not bytes: the block overruns 600 ($_mb)"
+  else fail "mutant counting characters, not bytes: the block overruns 600" "got $_mb"; fi
+else dec_lost "the byte count"; fi
+if M=$(dec_mutant m-budget.sh 'if [[ $(( used + need + note_room )) -le $budget ]]; then' 'if true; then'); then
+  _mb=$(dec_bytes "$(dec_block "$(dec_ctx "$M" "$DEC_PROJ")")")
+  if [[ "$_mb" -gt 600 ]]; then pass "mutant without the budget check: the block overruns 600 ($_mb)"
+  else fail "mutant without the budget check: the block overruns 600" "got $_mb"; fi
+else dec_lost "the budget check"; fi
+write_long_ledger
+if M=$(dec_mutant m-break.sh 'dropped=$(( dropped + 1 ))' 'dropped=1; break'); then
+  assert_not_contains "$(dec_block "$(dec_ctx "$M" "$DEC_PROJ")")" "SHORT-A" "mutant that stops at the first misfit: the long line hides the older ones"
+else dec_lost "the skip-not-stop fit"; fi
+write_priority_ledger
+if M=$(dec_mutant m-priority.sh 'then globals+=("$entry"); else scoped+=("$entry"); fi' 'then globals+=("$entry"); else globals+=("$entry"); fi'); then
+  assert_not_contains "$(dec_block "$(dec_ctx "$M" "$DEC_PROJ")")" "SCOPED-OLD-DEC" "mutant without the scoped-first claim: newer global lines crowd the project's own out"
+else dec_lost "the scoped-first claim"; fi
+write_rules_100k
+if M=$(dec_mutant m-rules.sh 'CLADE_RULES_BUDGET_BYTES:-3400' 'CLADE_RULES_BUDGET_BYTES:-4000'); then
+  _mr=$(rules_bytes "$(dec_ctx "$M" "$DEC_PROJ")")
+  if [[ "$_mr" -gt 3400 ]]; then pass "mutant with the old 4,000 rules budget: the rules block passes 3,400 ($_mr)"
+  else fail "mutant with the old 4,000 rules budget: the rules block passes 3,400" "got $_mr"; fi
+else dec_lost "the rules budget"; fi
+rm -f "$DEC_HOME/.claude/corrections/rules.md"
+write_scope_ledger
+if M=$(dec_mutant m-noop.sh '# ─── Decisions of record ───' '# ─── Decisions of record (control) ───'); then
+  _mo=$(dec_ctx "$M" "$DEC_PROJ")
+  assert_contains "$_mo" "TILDE-DEC" "control mutant (a reworded comment): the scoped decision is still injected"
+  assert_not_contains "$_mo" "OTHER-DEC" "control mutant: another project's decision still stays out"
+else dec_lost "the no-op control"; fi
 
 
 # ─── Summary ─────────────────────────────────────────────────────────
