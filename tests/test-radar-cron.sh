@@ -74,6 +74,12 @@ case "${STUB_MODE:-edit}" in
   edit)  printf '#!/usr/bin/env bash\necho foo-improved\n' > configs/hooks/foo.sh
          printf 'note\n' > configs/hooks/new-note.md ;;
   badsh) printf '#!/usr/bin/env bash\nif then fi (\n' > configs/hooks/foo.sh ;;
+  # TODO additions only, staged the way SKILL.md tells the agent to (§13).
+  todo)  printf '## %s radar sweep follow-ups\n\n- [ ] staged radar item (%s)\n  with a continuation line\n' \
+           "$d" "$d" > "$stage/todo-append-$d.md" ;;
+  # An agent that ignores SKILL.md and edits TODO.md in place (§13).
+  todoedit) printf -- '- [ ] direct edit item (%s)\n' "$d" >> TODO.md
+         printf '#!/usr/bin/env bash\necho foo-improved\n' > configs/hooks/foo.sh ;;
   none)  : ;;
 esac
 exit 0
@@ -535,7 +541,7 @@ GRANTED_HOSTS=$(awk '/^RADAR_ALLOWED_TOOLS=\(/ { on = 1; next } on && /^\)/ { on
   | grep -o -E '"WebFetch\(domain:[^)]+\)"' | sed -E 's/^"WebFetch\(domain:(.*)\)"$/\1/' | sort -u)
 UNGRANTED=""
 for h in $SKILL_HOSTS; do
-  printf '%s\n' "$GRANTED_HOSTS" | grep -q -x -F "$h" || UNGRANTED="$UNGRANTED $h"
+  grep -q -x -F "$h" <<<"$GRANTED_HOSTS" || UNGRANTED="$UNGRANTED $h"
 done
 check "the skill names at least one URL to fetch, so the next check can fail" '[[ -n "$SKILL_HOSTS" ]]'
 check "the wrapper's allowlist parses to at least one host" '[[ -n "$GRANTED_HOSTS" ]]'
@@ -553,6 +559,99 @@ check "the log says no digest was produced" \
   'grep -q "NO DIGEST.*radar-2027-06-07" "$HOME/.claude/research/radar-cron.log"'
 check "a run that did produce one is not flagged" \
   '! grep -q "NO DIGEST.*radar-2026-01-05" "$HOME/.claude/research/radar-cron.log"'
+
+# ─── 13. TODO additions travel staged and fold in once, at landing ────
+# Every radar branch edited TODO.md until 2026-12, so each conflicted with main
+# there within a week. Now the branch carries .radar-staged/todo-append-<date>.md
+# instead, and `radar-cron.sh --land radar/<date>` folds it into TODO.md under
+# the heading it names, on a local radar-land/<date> branch from origin/main.
+section "staged TODO additions: no TODO.md on the branch, folded once at landing"
+LAND_ORIGIN="$T/land-origin.git"
+LAND_REPO="$T/land"
+git init -q --bare "$LAND_ORIGIN"
+git clone -q "$LAND_ORIGIN" "$LAND_REPO" 2>/dev/null
+git -C "$LAND_REPO" config user.email t@example.com
+git -C "$LAND_REPO" config user.name t
+git -C "$LAND_REPO" checkout -qb main
+mkdir -p "$LAND_REPO/configs/hooks"
+printf '#!/usr/bin/env bash\necho foo\n' > "$LAND_REPO/configs/hooks/foo.sh"
+printf '.radar-staged/\n' > "$LAND_REPO/.gitignore"
+printf '%s\n' '# TODO' '' '## Older section' '' '- [ ] old item' '' \
+  '## 2026-07-06 radar sweep follow-ups' '' '- [ ] existing radar item' '' \
+  '## Newest section' '' '- [ ] newest item' > "$LAND_REPO/TODO.md"
+git -C "$LAND_REPO" add . && git -C "$LAND_REPO" commit -qm base
+git -C "$LAND_REPO" push -q -u origin main
+run_land_cron() {  # run_land_cron <date> <stub-mode>
+  CLADE_RADAR_REPO="$LAND_REPO" CLADE_KEEP_SESSIONS="$T/no-keep.py" \
+    CLADE_RUNTIME_DIR="$T/land-runtime" run_cron "$1" "$2"
+}
+land() {  # land <radar/branch> — the reviewer's step
+  CLADE_RADAR_REPO="$LAND_REPO" CLADE_RADAR_LOCK="$T/radar.lock" CLADE_RADAR_WORKTREES="$T/wts" \
+    CLADE_RUNTIME_DIR="$T/land-runtime" bash "$CRON" --land "$1" >"$T/land.out" 2>&1
+}
+land_count() {  # land_count <ref> <text> — lines of that ref's TODO.md holding the text
+  git -C "$LAND_REPO" show "$1:TODO.md" 2>/dev/null | grep -cF -- "$2"
+}
+STAGED_ITEM="- [ ] staged radar item (2026-07-06)"
+
+run_land_cron 2026-07-06 todo
+check "a run whose only output is staged TODO additions keeps its branch" \
+  'git -C "$LAND_REPO" rev-parse -q --verify refs/heads/radar/2026-07-06 >/dev/null'
+TODO_BRANCH_DIFF=$(git -C "$LAND_REPO" diff --name-only origin/main...radar/2026-07-06 2>/dev/null)
+check "the radar branch's diff carries the staged file" \
+  '[[ "$TODO_BRANCH_DIFF" == *".radar-staged/todo-append-2026-07-06.md"* ]]' "diff: $TODO_BRANCH_DIFF"
+check "and does not touch TODO.md" \
+  '! printf "%s\n" "$TODO_BRANCH_DIFF" | grep -qx TODO.md' "diff: $TODO_BRANCH_DIFF"
+
+land radar/2026-07-06; LAND_RC=$?
+check "--land exits 0" '[[ $LAND_RC -eq 0 ]]' "exit $LAND_RC: $(cat "$T/land.out")"
+check "the staged item is in the landed TODO.md exactly once" \
+  '[[ "$(land_count radar-land/2026-07-06 "$STAGED_ITEM")" == 1 ]]' \
+  "count: $(land_count radar-land/2026-07-06 "$STAGED_ITEM")"
+LANDED_TODO=$(git -C "$LAND_REPO" show radar-land/2026-07-06:TODO.md 2>/dev/null)
+ITEM_LINE=$(printf '%s\n' "$LANDED_TODO" | grep -nF -- "$STAGED_ITEM" | cut -d: -f1)
+HEAD_LINE=$(printf '%s\n' "$LANDED_TODO" | grep -nxF "## 2026-07-06 radar sweep follow-ups" | cut -d: -f1)
+NEXT_LINE=$(printf '%s\n' "$LANDED_TODO" | grep -nxF "## Newest section" | cut -d: -f1)
+check "under the heading the staged file names, before the next section" \
+  '[[ -n "$ITEM_LINE" && -n "$HEAD_LINE" && -n "$NEXT_LINE" && $ITEM_LINE -gt $HEAD_LINE && $ITEM_LINE -lt $NEXT_LINE ]]' \
+  "item $ITEM_LINE, heading $HEAD_LINE, next $NEXT_LINE"
+check "with its continuation line, the section's old item and one heading" \
+  '[[ "$(printf "%s\n" "$LANDED_TODO" | sed -n "$((ITEM_LINE + 1))p")" == "  with a continuation line" && "$(land_count radar-land/2026-07-06 "existing radar item")" == 1 && "$(land_count radar-land/2026-07-06 "## 2026-07-06 radar sweep follow-ups")" == 1 ]]'
+check "the staged file is gone from the landed tree" \
+  '! git -C "$LAND_REPO" cat-file -e radar-land/2026-07-06:.radar-staged/todo-append-2026-07-06.md 2>/dev/null'
+check "nothing was pushed" \
+  '! git -C "$LAND_ORIGIN" rev-parse -q --verify refs/heads/radar-land/2026-07-06 >/dev/null 2>&1'
+
+land radar/2026-07-06; LAND_RC=$?
+check "a second --land exits 0 and adds nothing" \
+  '[[ $LAND_RC -eq 0 && "$(land_count radar-land/2026-07-06 "$STAGED_ITEM")" == 1 ]]' \
+  "exit $LAND_RC: $(cat "$T/land.out")"
+
+# A land whose fold reached TODO.md but was never committed: the rerun finds
+# the body present, commits it, and does not add it a second time.
+LAND_WT="$T/wts/radar-land-2026-07-06"
+if [[ -f "$LAND_WT/TODO.md" ]]; then
+  cp "$LAND_WT/TODO.md" "$T/folded-todo.md"
+  git -C "$LAND_WT" reset -q --hard HEAD~1
+  cp "$T/folded-todo.md" "$LAND_WT/TODO.md"
+fi
+land radar/2026-07-06; LAND_RC=$?
+check "a rerun after an uncommitted fold commits it once" \
+  '[[ $LAND_RC -eq 0 && "$(land_count radar-land/2026-07-06 "$STAGED_ITEM")" == 1 ]] && ! git -C "$LAND_REPO" cat-file -e radar-land/2026-07-06:.radar-staged/todo-append-2026-07-06.md 2>/dev/null' \
+  "exit $LAND_RC: $(cat "$T/land.out")"
+
+run_land_cron 2026-07-13 todoedit
+EDIT_DIFF=$(git -C "$LAND_REPO" diff --name-only origin/main...radar/2026-07-13 2>/dev/null)
+check "an agent's direct TODO.md edit is kept off the branch" \
+  '[[ "$EDIT_DIFF" == *configs/hooks/foo.sh* ]] && ! printf "%s\n" "$EDIT_DIFF" | grep -qx TODO.md' "diff: $EDIT_DIFF"
+check "and its added line is staged instead" \
+  'git -C "$LAND_REPO" show radar/2026-07-13:.radar-staged/todo-append-2026-07-13.md 2>/dev/null | grep -qF "direct edit item (2026-07-13)"'
+land radar/2026-07-13; LAND_RC=$?
+check "--land folds it into a new default section, once" \
+  '[[ $LAND_RC -eq 0 && "$(land_count radar-land/2026-07-13 "direct edit item (2026-07-13)")" == 1 && "$(land_count radar-land/2026-07-13 "## 2026-07-13 radar sweep follow-ups")" == 1 ]]' \
+  "exit $LAND_RC: $(cat "$T/land.out")"
+check "--land refuses a branch that is not radar/<date>" \
+  '! land not-a-radar-branch && grep -q "radar/<date>" "$T/land.out"'
 
 # ─── Summary ─────────────────────────────────────────────────────────
 printf "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"

@@ -131,7 +131,7 @@ def test_ci_checklist_passes_on_the_live_tree_and_names_its_doc():
 
 
 def test_ci_checklist_passes_when_the_doc_names_every_gate(tmp_path):
-    script = _ci_tree(tmp_path, "# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n")
+    script = _ci_tree(tmp_path, _FOO_DOC)
     result = _run(script, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -163,7 +163,8 @@ def test_ci_checklist_fails_when_the_doc_is_missing(tmp_path):
 # coverage compares which artefacts are NAMED, so the gate stayed green while
 # CI's own `bash tests/test-foo.sh` step would fail (#208 review).
 
-_FOO_DOC = "# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n"
+_FOO_DOC = ('# CI gates\n\n## CI (GitHub Actions)\n\n'
+            'for t in foo; do bash "tests/test-$t.sh"; done\n')
 _LOOP_DOC = ('# CI gates\n\n## CI (GitHub Actions)\n\n'
              'for t in foo bar; do bash "tests/test-$t.sh"; done\n')
 _EVALS_WORKFLOW = _WORKFLOW + """\
@@ -253,10 +254,10 @@ def test_ci_checklist_checks_the_suite_counts_summed_over_the_split_jobs(tmp_pat
 
 
 def test_ci_checklist_suite_sum_guard_can_fire(tmp_path):
-    old = '        if job_name == "shell-tests" or job_name.startswith("shell-tests-"):\n'
+    old = '    return name == "shell-tests" or name.startswith("shell-tests-")\n'
     source = CI_CHECKLIST.read_text(encoding="utf-8")
     assert source.count(old) == 1, "mutation anchor moved: the sum over shell-tests* jobs"
-    mutant = source.replace(old, '        if job_name == "shell-tests":\n')
+    mutant = source.replace(old, '    return name == "shell-tests"\n')
     script = _ci_tree(tmp_path, _split_doc(2, 2), workflow=_SPLIT_WORKFLOW,
                       files=("tests/test-foo.sh", "tests/test-bar.sh"), source=mutant)
     result = _run(script, cwd=tmp_path)
@@ -276,10 +277,12 @@ _FILE_GUARD_MUTATIONS = [
      "    if absent:\n",
      "    if False:\n",
      dict(doc=_FOO_DOC, files=()), 0),
+    # The missing name sits outside the loop: a looped one would also trip the
+    # loop check, so removing this guard would change nothing visible.
     ("the checklist's own names",
      '        named.setdefault(artefact, []).append(f"listed in {CHECKLIST_REL}")\n',
      "        pass\n",
-     dict(doc=_LOOP_DOC), 0),
+     dict(doc=_FOO_DOC + "bash tests/test-bar.sh\n"), 0),
     ("evals/ resolved against orchestrator/",
      'ARTEFACT_HOMES = {"evals": "orchestrator"}\n',
      "ARTEFACT_HOMES: dict[str, str] = {}\n",
@@ -291,6 +294,93 @@ _FILE_GUARD_MUTATIONS = [
 @pytest.mark.parametrize("what,old,new,tree,mutant_rc", _FILE_GUARD_MUTATIONS,
                          ids=[m[0] for m in _FILE_GUARD_MUTATIONS])
 def test_ci_checklist_file_guards_can_fire(tmp_path, what, old, new, tree, mutant_rc):
+    source = CI_CHECKLIST.read_text(encoding="utf-8")
+    assert source.count(old) == 1, f"mutation anchor moved: {what}"
+    real = _run(_ci_tree(tmp_path / "real", **tree), cwd=tmp_path / "real")
+    mutant = _run(_ci_tree(tmp_path / "mutant", source=source.replace(old, new), **tree),
+                  cwd=tmp_path / "mutant")
+    assert real.returncode == 1 - mutant_rc, real.stdout + real.stderr
+    assert mutant.returncode == mutant_rc, f"removing {what} went unnoticed"
+
+
+# ─── item 12's loop against the shell-test jobs ──────────────────────────────
+# Coverage asks only whether a suite is NAMED somewhere in the section. Item
+# 12's loop could drop `ci-local-parallel` and still pass, because a prose
+# paragraph names tests/test-ci-local-parallel.sh. The loop is compared with
+# the suites the shell-tests* jobs run, in both directions.
+
+_PROSE_DOC = ("# CI gates\n\n## CI (GitHub Actions)\n\n"
+              "# 12. Every suite the shell-test jobs run. tests/test-bar.sh is pinned\n"
+              "#     elsewhere in this prose, which is what kept the old check green.\n"
+              'for t in foo; do bash "tests/test-$t.sh"; done\n')
+_EXTRA_DOC = ("# CI gates\n\n## CI (GitHub Actions)\n\n"
+              'for t in foo bar; do bash "tests/test-$t.sh"; done\n')
+_INSTALL_WORKFLOW = _WORKFLOW + """\
+  install-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run install suite
+        run: bash tests/test-install.sh
+"""
+_TWO = ("tests/test-foo.sh", "tests/test-bar.sh")
+
+
+def test_ci_checklist_names_a_shell_suite_the_loop_drops_but_prose_names(tmp_path):
+    script = _ci_tree(tmp_path, _PROSE_DOC, workflow=_SPLIT_WORKFLOW, files=_TWO)
+    result = _run(script, cwd=tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert ("tests/test-bar.sh — run by ci.yml:shell-tests-more, missing from the loop"
+            in result.stderr), result.stderr
+    assert "tests/test-foo.sh" not in result.stderr
+
+
+def test_ci_checklist_names_a_looped_suite_no_shell_job_runs(tmp_path):
+    script = _ci_tree(tmp_path, _EXTRA_DOC, files=_TWO)
+    result = _run(script, cwd=tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tests/test-bar.sh — in the loop, but no shell-tests job runs it" in result.stderr
+
+
+def test_ci_checklist_keeps_other_jobs_suites_out_of_the_loop(tmp_path):
+    # install-test's suite is item 13's, not the loop's: naming it outside the
+    # loop passes, and leaving it out entirely is a coverage miss, not loop drift.
+    doc = _FOO_DOC + "bash tests/test-install.sh\n"
+    files = ("tests/test-foo.sh", "tests/test-install.sh")
+    script = _ci_tree(tmp_path / "named", doc, workflow=_INSTALL_WORKFLOW, files=files)
+    result = _run(script, cwd=tmp_path / "named")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    script = _ci_tree(tmp_path / "omitted", _FOO_DOC, workflow=_INSTALL_WORKFLOW, files=files)
+    result = _run(script, cwd=tmp_path / "omitted")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tests/test-install.sh  (enforced by ci.yml:install-test)" in result.stderr
+    assert "missing from the loop" not in result.stderr
+
+
+_LOOP_GUARD_MUTATIONS = [
+    ("the call site in main()",
+     "    if unlooped:\n",
+     "    if False:\n",
+     dict(doc=_PROSE_DOC, workflow=_SPLIT_WORKFLOW, files=_TWO), 0),
+    ("suites the loop leaves out",
+     "        for suite, jobs in sorted(run_by.items()) if suite not in looped\n",
+     "        for suite, jobs in sorted(run_by.items()) if False\n",
+     dict(doc=_PROSE_DOC, workflow=_SPLIT_WORKFLOW, files=_TWO), 0),
+    ("suites only the loop runs",
+     "        for suite in sorted(looped - set(run_by))\n",
+     "        for suite in []\n",
+     dict(doc=_EXTRA_DOC, files=_TWO), 0),
+    ("the shell-test job filter",
+     "        if not _is_shell_test_job(job):\n            continue\n",
+     "",
+     dict(doc=_FOO_DOC + "bash tests/test-install.sh\n", workflow=_INSTALL_WORKFLOW,
+          files=("tests/test-foo.sh", "tests/test-install.sh")), 1),
+]
+
+
+@pytest.mark.parametrize("what,old,new,tree,mutant_rc", _LOOP_GUARD_MUTATIONS,
+                         ids=[m[0] for m in _LOOP_GUARD_MUTATIONS])
+def test_ci_checklist_loop_guards_can_fire(tmp_path, what, old, new, tree, mutant_rc):
     source = CI_CHECKLIST.read_text(encoding="utf-8")
     assert source.count(old) == 1, f"mutation anchor moved: {what}"
     real = _run(_ci_tree(tmp_path / "real", **tree), cwd=tmp_path / "real")

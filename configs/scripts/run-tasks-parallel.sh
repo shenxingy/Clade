@@ -40,6 +40,7 @@ PROGRESS_FILE="$LOG_DIR/${TIMESTAMP}-progress"
 
 DEFAULT_TIMEOUT=1800
 DEFAULT_RETRIES=2
+VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-600}"   # cap on a task's verify: command
 
 CLAUDE_FLAGS="--dangerously-skip-permissions"
 if [[ "$MODE" == "--safe" ]]; then
@@ -325,6 +326,61 @@ remove_env_links() {
   return 0
 }
 
+# ─── Verify-after-timeout ────────────────────────────────────────────
+# A worker that wrote a passing change and then overran its timeout used to
+# lose it: the retry ran `git checkout . && git clean -fd`, and after the last
+# attempt the task was PERMANENTLY FAILED without the worktree ever being
+# looked at, although a run cancelled at its wall-clock ceiling can already
+# hold a passing patch (TODO.md cites field data on this, arXiv:2609.11987).
+# So a task may name `verify: <command>`; on a timeout it runs in the worktree
+# before any reset, and only its exit status decides whether the work is kept.
+
+get_task_verify() {
+  local v
+  v=$(get_task_field "$1" "verify" "")
+  [[ -n "$v" ]] || v=$(get_task_field "$1" "VERIFY" "")
+  echo "$v"
+}
+
+# True when the worktree holds work: commits past the branch point, or any
+# tracked/untracked change other than the env symlinks bootstrap created.
+worktree_has_work() {
+  local wt_dir="$1" line path link skip ahead
+  ahead=$(git -C "$wt_dir" rev-list --count "$MAIN_BRANCH..HEAD" 2>/dev/null)
+  [[ "${ahead:-0}" -gt 0 ]] && return 0
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    path="${line:3}"; path="${path%/}"
+    skip=false
+    while IFS= read -r link; do
+      [[ -n "$link" && "$path" == "${link#"$wt_dir"/}" ]] && { skip=true; break; }
+    done <<< "$_ENV_LINKS_CREATED"
+    $skip || return 0
+  done < <(git -C "$wt_dir" status --porcelain 2>/dev/null)
+  return 1
+}
+
+# Runs the task's verify command in its worktree. Returns 0 only when the
+# task names one, the worktree holds work, and the command exits 0.
+verify_after_timeout() {
+  local task_idx="$1" wt_dir="$2" log_file="$3" verify_cmd rc=0
+  verify_cmd=$(get_task_verify "$task_idx")
+  [[ -n "$verify_cmd" ]] || return 1
+  if ! worktree_has_work "$wt_dir"; then
+    echo "[$task_idx] Timed out with no changes in the worktree — nothing to verify"
+    return 1
+  fi
+  echo "[$task_idx] Timed out with changes — running verify before any reset: $verify_cmd"
+  echo "=== Verify after timeout: $verify_cmd ===" >> "$log_file"
+  (cd "$wt_dir" && _timeout "$VERIFY_TIMEOUT" bash -c "$verify_cmd") < /dev/null >> "$log_file" 2>&1 || rc=$?
+  echo "=== Verify exit: $rc ===" >> "$log_file"
+  if [[ $rc -ne 0 ]]; then
+    echo "[$task_idx] Verify failed after timeout (exit $rc) — discarding as before"
+    return 1
+  fi
+  return 0
+}
+
 # ─── Worker: execute one task in a worktree ───────────────────────────
 
 run_task_in_worktree() {
@@ -385,7 +441,7 @@ run_task_in_worktree() {
   export CLADE_WORKER_WORKTREE="$wt_dir"
   export CLADE_WORKER_SHADOW_DIR="${CLADE_WORKER_SHADOW_DIR_BASE:-$REPO_ROOT/$LOG_DIR/shadow}/task-${task_idx}.git"
 
-  local succeeded=false
+  local succeeded=false verified_after_timeout=false
   for attempt in $(seq 1 "$max_attempts"); do
     if [[ $attempt -gt 1 ]]; then
       # Exponential backoff on timeout (like TCP congestion control)
@@ -402,6 +458,21 @@ run_task_in_worktree() {
     local exit_code=0
     echo "$task_prompt" | run_claude_task "$model" "$task_timeout" "$log_file" "$wt_dir" || exit_code=$?
 
+    if [[ $exit_code -eq 124 ]]; then
+      echo "[$task_idx] Timed out (attempt $attempt/$max_attempts)"
+      cleanup_escaped_processes "$task_name"
+      # Before analyze_timeout, the next attempt's reset or PERMANENTLY FAILED:
+      # a passing verify turns this timeout into a success with the work kept.
+      if verify_after_timeout "$task_idx" "$wt_dir" "$log_file"; then
+        verified_after_timeout=true
+        echo "[$task_idx] Verified after timeout — keeping the work"
+        echo "=== Verified after timeout: work kept ===" >> "$log_file"
+        exit_code=0
+      else
+        analyze_timeout "$task_name" "$task_timeout" "$log_file"
+      fi
+    fi
+
     if [[ $exit_code -eq 0 ]]; then
       succeeded=true
       # Commit changes in worktree (env symlinks removed first — trailing-slash
@@ -413,16 +484,18 @@ run_task_in_worktree() {
       fi
       break
     elif [[ $exit_code -eq 124 ]]; then
-      echo "[$task_idx] Timed out (attempt $attempt/$max_attempts)"
-      cleanup_escaped_processes "$task_name"
-      analyze_timeout "$task_name" "$task_timeout" "$log_file"
+      :  # timed out, verify absent or failed: reported above; retry resets
     else
       echo "[$task_idx] Failed with exit $exit_code (attempt $attempt/$max_attempts)"
     fi
   done
 
   if $succeeded; then
-    echo "[$task_idx] SUCCESS: $task_name"
+    if $verified_after_timeout; then
+      echo "[$task_idx] SUCCESS (verified after timeout): $task_name"
+    else
+      echo "[$task_idx] SUCCESS: $task_name"
+    fi
     return 0
   else
     echo "[$task_idx] PERMANENTLY FAILED: $task_name"
