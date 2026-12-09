@@ -18,7 +18,9 @@ What it reports, over ``--since`` days (default 30)
                  ``agent-<id>.meta.json`` beside each), split into Workflow
                  agents and plain Agent/Task subagents. A transcript with no
                  meta file is ``(no meta)``; one whose meta will not parse is
-                 ``(unreadable meta)``. Never silently dropped.
+                 ``(unreadable meta)``. Never silently dropped. Only a transcript
+                 with a record inside the window counts; one picked by mtime
+                 with none is tallied ``agent_outside_window``.
 ``compactions``  ``system``/``compact_boundary`` records, per scope (main
                  thread, subagents) and ``trigger`` (``auto``, ``manual``),
                  with ``compactMetadata.preTokens`` and ``postTokens``. preTokens
@@ -184,6 +186,7 @@ class Census:
         scope = "subagents" if tr.is_subagent_transcript(path) else "main"
         session = tr.session_id(path)
         own_start: datetime.datetime | None = None
+        active = False                              # any dated record inside the window
         calls: dict[str, dict[str, Any] | None] = {}
         compactions: list[dict[str, Any]] = []
         try:
@@ -191,6 +194,8 @@ class Census:
                 when = _when(record.get("timestamp"))
                 if when is not None and (own_start is None or when < own_start):
                     own_start = when
+                if when is not None and self.start <= when < self.end:
+                    active = True
                 kind = record.get("type")
                 if kind not in ("assistant", "system"):
                     continue
@@ -219,12 +224,14 @@ class Census:
                 self.session_start[session] = min(known, own_start) if known else own_start
             begun = self.session_start.get(session)
         else:
+            if not active:                          # picked by mtime, but nothing it holds is in the window
+                self.bump("agent_outside_window")
+                return
             begun = self.session_start.get(session)
             if begun is None:
                 self.bump("lead_unseen")
                 begun = own_start
-            self.agents.append({"type": _agent_type(path), "kind": "workflow" if "workflows" in path.parts
-                                else "agent", "group": self.group(begun)})
+            self.agents.append({"type": _agent_type(path), "kind": _agent_kind(path), "group": self.group(begun)})
         group = self.group(begun)
         for item in compactions + [call for call in calls.values() if call is not None]:
             item["group"] = group
@@ -262,6 +269,15 @@ class Census:
             chars = edit_chars(str(block.get("name")), block.get("input"))
             if chars is not None and self._once(f"tool:{block['id']}" if isinstance(block.get("id"), str) else None):
                 call["edits"].append(chars)
+
+
+def _agent_kind(path: Path) -> str:
+    """``workflow`` for a transcript under ``subagents/workflows/``, judged below the last ``subagents``
+    component only, so a root that itself sits under a directory named ``workflows`` changes nothing."""
+
+    parts = path.parts[:-1]
+    below = parts[len(parts) - parts[::-1].index("subagents"):] if "subagents" in parts else ()
+    return "workflow" if "workflows" in below else "agent"
 
 
 def _agent_type(path: Path) -> str:
@@ -358,7 +374,7 @@ def print_report(report: dict[str, Any]) -> None:
     print(f"read {r['transcripts']} transcripts ({r['main']} main, {r['subagents']} subagent), "
           f"{len(r['unreadable'])} unreadable; skipped: " + ", ".join(
               f"{r[k]} {k}" for k in ("undated", "outside_window", "duplicates", "no_usage", "no_thinking_field",
-                                      "lead_unseen", "malformed", "truncated")))
+                                      "lead_unseen", "agent_outside_window", "malformed", "truncated")))
     if report["split_at"]:
         print(f"split by session start at {report['split_at']}")
     for group, g in report["groups"].items():
@@ -453,7 +469,8 @@ def main(argv: list[str] | None = None) -> int:
                            f"{census.unreadable[0]}", args.json)
     groups = ["before", "after"] if split_at else ["all"]
     read = {k: census.tally.get(k, 0) for k in ("records", "malformed", "truncated", "undated", "outside_window",
-                                                  "duplicates", "no_usage", "no_thinking_field", "lead_unseen")}
+                                                  "duplicates", "no_usage", "no_thinking_field", "lead_unseen",
+                                                  "agent_outside_window")}
     report: dict[str, Any] = {
         "measured": True, "caveat": CAVEAT,
         "window": {"start": start.isoformat(), "end": now.isoformat(), "days": args.since},
@@ -579,7 +596,7 @@ def self_test(run_main: Callable[[list[str]], int]) -> int:
             return {}
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "projects"
+        root = Path(tmp) / "workflows" / "projects"    # a root under "workflows" makes no agent a Workflow one
         _build_fixture(root)
         base = ["--root", str(root), "--now", _NOW]
         split = run_json([*base, "--split-at", _SPLIT])
@@ -635,6 +652,9 @@ def self_test(run_main: Callable[[list[str]], int]) -> int:
         narrow = run_json([*base, "--since", "5"])
         expect("--since narrows the window by record time",
                narrow.get("groups", {}).get("all", {}).get("calls"), {"main": 0, "subagents": 1})
+        expect("a subagent with nothing in the window is not in the agentType mix, and is tallied",
+               (narrow.get("groups", {}).get("all", {}).get("subagent_transcripts"),
+                narrow.get("read", {}).get("agent_outside_window")), (1, 3))
 
         code, text = run([*base, "--split-at", _SPLIT])
         expect("exit code of the text report", code, 0)
