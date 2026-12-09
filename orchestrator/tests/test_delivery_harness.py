@@ -527,6 +527,76 @@ def test_authorize_rejects_silent_authority_replacement(git_repo: Path) -> None:
     assert "refusing to replace existing merge authority" in result["error"]
 
 
+@pytest.mark.parametrize(
+    "flag",
+    ["--push-authority", "--pr-authority", "--merge-authority", "--delete-authority"],
+)
+def test_start_rejects_free_text_authority(git_repo: Path, flag: str) -> None:
+    # `start` took any string for these four flags while publish, merge-plan
+    # and authorize honour only AUTHORITY_VALUES. A free-text value ("user said
+    # so") was recorded, publish then refused it, and authorize refused to
+    # replace it, so the delivery was stuck until its state file was edited.
+    _git(git_repo, "switch", "-q", "-c", "agent/fixture")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(DELIVERY),
+            "--compact",
+            "start",
+            "--id",
+            "fixture",
+            "--owner",
+            "test:session",
+            "--runtime",
+            "codex",
+            "--branch",
+            "agent/fixture",
+            "--base",
+            "main",
+            flag,
+            "user said so",
+            "--repo",
+            str(git_repo),
+        ],
+        cwd=git_repo,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0, result.stdout
+    assert "invalid choice: 'user said so'" in result.stderr
+    state_dir = Path(_git(git_repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    assert not (state_dir / "clade" / "deliveries" / "fixture.json").exists()
+
+
+def test_authorize_replaces_free_text_authority_recorded_before_validation(
+    git_repo: Path,
+) -> None:
+    # A record written before start validated its authority flags carries a
+    # free-text value. It authorizes nothing, so authorize may fill it like
+    # "pending" instead of refusing to replace it.
+    _start(git_repo, authorities=False)
+    state_path = (
+        Path(_git(git_repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        / "clade"
+        / "deliveries"
+        / "fixture.json"
+    )
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["authorization"]["open_pr"] = "user said so"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    updated = _delivery(
+        git_repo, "authorize", "--id", "fixture", "--open-pr", "task-request"
+    )
+    published = _delivery(git_repo, "publish", "--id", "fixture", "--pr", "17")
+
+    assert updated["authorization"]["open_pr"] == "task-request"
+    assert updated["authorization_history"][-1]["previous"]["open_pr"] == "user said so"
+    assert published["pull_request"]["number"] == 17
+
+
 def test_abandon_uses_exact_head_lease_is_idempotent_and_allows_cleanup(
     git_repo: Path,
 ) -> None:
