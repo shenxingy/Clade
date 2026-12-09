@@ -31,6 +31,10 @@ fi
 
 LIBDIR="$(cd "$(dirname "$0")" && pwd)/lib"
 source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
 # lib/correction-pair.sh derives this from lib/runtime-dir.sh: a per-user
 # scratch root, not a fixed /tmp path another account can own. Empty means no
@@ -61,7 +65,7 @@ if [[ "$TOOL" == "Bash" ]]; then
   case "$EVENT" in
     PreToolUse)
       rm -f "$SNAP" 2>/dev/null
-      TOP=$(git -C "${HOOK_CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}" rev-parse --show-toplevel 2>/dev/null) || exit 0
+      TOP=$(clade_git -C "${HOOK_CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}" rev-parse --show-toplevel 2>/dev/null) || exit 0
       [[ -n "$TOP" ]] || exit 0
       # An incomplete state writes no snapshot, so the Post run records nothing.
       STATE=$(cp_dirty_state "$TOP") || exit 0
