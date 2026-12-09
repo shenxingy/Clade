@@ -11,7 +11,7 @@
 // type-checks this tree in `npm run build`. `npm run lint` passes
 // --max-warnings 0, so a warning fails the gate as an error does.
 //
-// First-lint baseline (2026-12-08, 27 .ts/.tsx files): 10 findings. Resolved:
+// First-lint baseline (2026-12-08, 29 .ts/.tsx files): 10 findings. Resolved:
 //   - 2 x no-unused-vars on `catch (_)`: `_`-prefixed names are exempted below,
 //     matching tsc's noUnusedParameters, which already allows them.
 //   - 1 x exhaustive-deps in TaskDetailModal: deliberate, now annotated inline.

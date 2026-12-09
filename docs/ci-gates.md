@@ -534,7 +534,7 @@ bash tests/test-statusline-eta.sh
 # 13d. The web-lint job: ESLint over orchestrator/web, from the lockfile. The
 #      lint script was deleted on 2026-09-02 because eslint had never been
 #      installed; it is pinned in package-lock.json now. Warnings fail it too
-#      (--max-warnings 0). Its first run found 10 findings in 27 files; how
+#      (--max-warnings 0). Its first run found 10 findings over 29 files; how
 #      each was settled is in orchestrator/web/eslint.config.js.
 (cd orchestrator/web && npm ci && npm run lint)
 
