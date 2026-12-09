@@ -361,17 +361,101 @@ fi
 # its closer or EOF, and there a run indented four columns or more opens or
 # closes nothing.
 # Each list is written once; the tiers and the title trim both read the markers.
+# Dormant layers are skipped too, when the repository declares them in
+# docs/layers.json (schema clade.layers/v1; status "dormant" means built and
+# tested but not run). A ##/### heading that says "dormant", or names a dormant
+# layer or one of its paths, skips its section like an owner heading. An item is
+# skipped when it names a dormant path, no path of another layer, and no other
+# file in a code span: on this repository's TODO.md an item that cites
+# `orchestrator/config.py` as prior art, or a live test kept under
+# orchestrator/tests/, names other files too and stays eligible. A path counts
+# only as a path: a one-segment one (orchestrator) needs its slash
+# (orchestrator/ or orchestrator/x.py), a longer one (configs/hooks) may end
+# there, and neither may sit inside a longer path (~/.claude/orchestrator/).
+# Without the file, or with one jq cannot read, nothing is skipped. The pick
+# could otherwise name unrun code as the next thing to work on (TODO.md,
+# 2026-11-28 doc-structure review).
 TODO_PRIORITY_MARKERS='🔴 🟠 🟡 🔵'   # highest first, space-separated
 TODO_OWNER_PHRASES='needs the owner|owner decision|owner:'   # lowercase ERE
+TODO_DORMANT_NAMES='' TODO_DORMANT_PATHS='' TODO_LIVE_PATHS=''
+if [[ -f docs/layers.json ]]; then
+  # One jq call, three lines: dormant names, dormant paths, every other path.
+  # A name or path holding whitespace cannot ride a space-separated list; it is
+  # dropped, which only skips less.
+  _LAYERS=$(jq -r '
+    def words: map(select(type == "string" and test("^[^[:space:]]+$"))) | join(" ");
+    [.layers[]? | select(.status == "dormant")] as $d
+    | [.layers[]? | select(.status != "dormant")] as $l
+    | ([$d[].name] | words), ([$d[].paths[]?] | words), ([$l[].paths[]?] | words)
+  ' docs/layers.json 2>/dev/null)
+  { read -r TODO_DORMANT_NAMES; read -r TODO_DORMANT_PATHS; read -r TODO_LIVE_PATHS; } <<< "$_LAYERS"
+fi
 # One awk pass, no sed or xargs after it: it also moves a marked bold title past
 # its "**" and trims, which is quote-safe (xargs errors on an unmatched quote).
-NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHRASES" '
+NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHRASES" \
+  -v dormant_names="$TODO_DORMANT_NAMES" -v dormant_paths="$TODO_DORMANT_PATHS" \
+  -v live_paths="$TODO_LIVE_PATHS" '
+  # names_path: s names path p as a path. Before it: the line start, a character
+  # no path holds, or "./" after one. After it: a slash, or for a path with a
+  # slash in it, anything a path segment cannot continue with.
+  function names_path(s, p,   off, i, at, before, after) {
+    off = 0
+    while ((i = index(substr(s, off + 1), p)) > 0) {
+      at = off + i
+      before = (at > 1) ? substr(s, at - 1, 1) : ""
+      if (before == "/" && at > 2 && substr(s, at - 2, 1) == ".") before = (at > 3) ? substr(s, at - 3, 1) : ""
+      after = substr(s, at + length(p), 1)
+      if (before !~ /[A-Za-z0-9_.\/~-]/ && (after == "/" || (index(p, "/") && after !~ /[A-Za-z0-9_-]/))) return 1
+      off = at
+    }
+    return 0
+  }
+  function names_any(s, list, n,   k) {
+    for (k = 1; k <= n; k++) if (names_path(s, list[k])) return 1
+    return 0
+  }
+  # live_span: s has a code span that looks like a file or path (a slash, or a
+  # .ext ending) and is not under a dormant path. Errs toward live: `World.run`
+  # counts, and so does a bare test file name kept in a dormant directory.
+  function live_span(s,   n, part, k, j, c, under) {
+    n = split(s, part, "`")
+    for (k = 2; k < n; k += 2) {   # even pieces sit between a pair of backticks
+      c = part[k]
+      if (c !~ /^[A-Za-z0-9_.~\/-]+$/ || (c !~ /\// && c !~ /\.[A-Za-z0-9]+$/)) continue
+      sub(/^\.\//, "", c)
+      under = 0
+      for (j = 1; j <= ndp; j++) if (c == dpath[j] || index(c, dpath[j] "/") == 1) under = 1
+      if (!under) return 1
+    }
+    return 0
+  }
+  function dormant_item(s) {
+    return names_any(s, dpath, ndp) && !names_any(s, lpath, nlp) && !live_span(s)
+  }
+  # names_word: lowercase s holds w with no letter, digit, _ or - on either side.
+  function names_word(s, w,   off, i, at) {
+    off = 0
+    while ((i = index(substr(s, off + 1), w)) > 0) {
+      at = off + i
+      if ((at == 1 || substr(s, at - 1, 1) !~ /[a-z0-9_-]/) && substr(s, at + length(w), 1) !~ /[a-z0-9_-]/) return 1
+      off = at
+    }
+    return 0
+  }
+  function dormant_heading(h,   k, t) {
+    if (!ndn && !ndp) return 0   # no dormant layer declared: the word alone skips nothing
+    t = tolower(h)
+    if (names_word(t, "dormant")) return 1
+    for (k = 1; k <= ndn; k++) if (names_word(t, tolower(dname[k]))) return 1
+    return names_any(h, dpath, ndp)
+  }
   function flush(   text, t) {
     if (!pending) return
     pending = 0
     text = tolower(item)
     gsub(/[[:space:]]+/, " ", text)
     if (text ~ owner_re) return
+    if (ndp && dormant_item(item)) return
     if (!fallback) fallback = first
     for (t = 1; t <= ntiers; t++) if (index(first, marker[t])) break
     if (t <= ntiers && !(t in selected)) selected[t] = first
@@ -380,7 +464,12 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
     for (i = 1; i <= length(s); i++) n = (substr(s, i, 1) == "\t") ? n + 4 - n % 4 : n + 1
     return n + 0
   }
-  BEGIN { ntiers = split(markers, marker, " ") }
+  BEGIN {
+    ntiers = split(markers, marker, " ")
+    ndn = split(dormant_names, dname, " ")
+    ndp = split(dormant_paths, dpath, " ")
+    nlp = split(live_paths, lpath, " ")
+  }
   {
     run = rest = ""   # run: the fence run of a line that can open or close a fence; ind: its indent
     if ($0 ~ /^[[:space:]]*(```|~~~)/) {   # one test per line; the rest only on fence lines
@@ -420,10 +509,10 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
       heading = $0
       sub(/[[:space:]].*$/, "", heading)
       level = length(heading)
-      if (owner_level && level <= owner_level) owner_level = 0
-      if ((level == 2 || level == 3) && tolower($0) ~ /owner/) owner_level = level
+      if (skip_level && level <= skip_level) skip_level = 0
+      if ((level == 2 || level == 3) && (tolower($0) ~ /owner/ || dormant_heading($0))) skip_level = level
     }
-    if ($0 ~ /^- \[ \]/ && !owner_level) { pending = 1; first = item = $0 }
+    if ($0 ~ /^- \[ \]/ && !skip_level) { pending = 1; first = item = $0 }
   }
   END {
     flush()
