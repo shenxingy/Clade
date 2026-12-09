@@ -1473,7 +1473,7 @@ hook_mutation red "the fallback only when the canonical directory is missing" \
   '  if [ "${#SLUG}" -le 200 ] && [ -d "$CANONICAL_DIR" ]; then' \
   '  if [ "${#SLUG}" -le 200 ]; then' hook_root_cases
 hook_mutation red "the git-root lookup" \
-  'top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0' 'return 0' hook_root_cases
+  'top=$(clade_git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0' 'return 0' hook_root_cases
 
 printf "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 if [[ "$TESTS_FAILED" -eq 0 ]]; then

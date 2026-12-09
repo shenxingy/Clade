@@ -50,6 +50,10 @@ pe_done() {
 # ~/.claude, outside every project, and is the file this is for. It reads the
 # text the tool wrote, never the file, so it needs no containment.
 source "$LIBDIR/ephemeral-path.sh" 2>/dev/null
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$LIBDIR/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 if declare -F eph_edit_finding >/dev/null; then
   _eph=$(eph_edit_finding "$FILE_PATH" "$INPUT")
   [[ -n "$_eph" ]] && add_finding "$_eph"
@@ -92,7 +96,7 @@ esac
 # the worktree's code was correct. Run from the file's git toplevel instead;
 # the commit reminder below then counts that checkout's edits, which are the
 # ones its agent can commit.
-_file_top=$(git -C "$_file_dir" rev-parse --show-toplevel 2>/dev/null) || _file_top=""
+_file_top=$(clade_git -C "$_file_dir" rev-parse --show-toplevel 2>/dev/null) || _file_top=""
 if [[ -n "$_file_top" ]]; then
   _file_top_real=$(cd "$_file_top" 2>/dev/null && pwd -P) || _file_top_real=""
   if [[ -n "$_file_top_real" && "$_file_top_real" != "$_proj_real" ]]; then
@@ -111,7 +115,7 @@ $RESULT"
 fi
 
 # ─── Commit reminder ───
-UNCOMMITTED_COUNT=$(git diff --name-only HEAD 2>/dev/null | wc -l | xargs)
+UNCOMMITTED_COUNT=$(clade_git diff --name-only HEAD 2>/dev/null | wc -l | xargs)
 # Outside a git repo `git diff` prints nothing, so wc yields 0 — but default
 # anyway: an empty operand makes the [[ -ge ]] below a syntax error, not a skip.
 UNCOMMITTED_COUNT=${UNCOMMITTED_COUNT:-0}
