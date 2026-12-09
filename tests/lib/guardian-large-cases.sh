@@ -61,6 +61,18 @@ source "$REPO_ROOT/tests/lib/with-timeout.sh"
 # and an older CLI runs it unchecked. A kill reads CRASH. Sets LG_V and
 # LG_SECS, the hook's own seconds: the payload is built before the clock.
 LG_LIMIT=15
+# The shell guardian's walk runs in whatever `awk` is first on PATH, and the
+# awks differ: gawk appends to a string in amortized linear time, mawk (the
+# Debian and Ubuntu default) and the BSD awk macOS ships do not. Put back, the
+# walk that grew a word a character at a time took 4 s at 3 MiB under gawk and
+# 104 s under mawk (2026-12-09), so on a gawk host these cases could not tell
+# it from the real one. Where mawk is installed they run under it.
+LG_AWK_DIR="" LG_AWK_NAME="the default awk"
+if command -v mawk >/dev/null 2>&1; then
+  LG_AWK_DIR=$(mktemp -d "$NOREPO_CWD/awk.XXXXXX")
+  ln -s "$(command -v mawk)" "$LG_AWK_DIR/awk"
+  LG_AWK_NAME=mawk
+fi
 lg_timed() {
   local f t0
   f=$(mktemp "$NOREPO_CWD/timed.XXXXXX")
@@ -70,7 +82,7 @@ lg_timed() {
     RUN_OUT=$(with_timeout "$LG_LIMIT" python3 "$PY_HOOK" < "$f" 2>/dev/null); RUN_RC=$?
     LG_V=$(classify "$RUN_OUT" "$RUN_RC" codex)
   else
-    RUN_OUT=$(with_timeout "$LG_LIMIT" bash "$HOOK" < "$f" 2>/dev/null); RUN_RC=$?
+    RUN_OUT=$(PATH="${LG_AWK_DIR:+$LG_AWK_DIR:}$PATH" with_timeout "$LG_LIMIT" bash "$HOOK" < "$f" 2>/dev/null); RUN_RC=$?
     LG_V=$(classify "$RUN_OUT" "$RUN_RC" claude)
   fi
   LG_SECS=$((SECONDS - t0))
@@ -104,17 +116,16 @@ lg_in_time() {
 # unproven (the Codex mirror had called it two levels below home, and let it).
 scale_cases() {
   local x
-  section "Large commands — decided inside the guardian's 15 s timeout"
+  section "Large commands — decided inside the guardian's 15 s timeout (shell side under $LG_AWK_NAME)"
   x=$(lg_repeat 32768 "a b 'c d' \"e\" ")
   lg_in_time "512 KiB of quoted words, then a force push to main" "echo $x; git push --force origin main" BLOCK
   x=$(lg_repeat 18724 "line of text 'q' \"d\" here"$'\n')
   lg_in_time "a heredoc of 512 KiB under /tmp, then a force push to main" \
     "cat > /tmp/f <<'EOF'"$'\n'"${x}EOF"$'\n'"git push --force origin main" BLOCK
   # 3 MiB, not 1.5: put back, the walk that grew a word a character at a time
-  # took 28 s at 1.5 MiB and 104 s at 3 MiB on one loaded host (2026-12-09),
-  # the unmutated walk 3.1 s and 3.9 s. At 1.5 MiB a faster gate host decided
-  # it inside 15 s and the mutation went uncaught; at 3 MiB one 7x faster still
-  # cannot.
+  # took 28 s at 1.5 MiB and 104 s at 3 MiB under mawk on one loaded host
+  # (2026-12-09), the real walk 3.1 s and 3.9 s, so a host several times
+  # faster still crosses 15 s. Under gawk no size would do (LG_AWK_DIR above).
   x=$(lg_word 3145728)
   lg_in_time "one word of 3 MiB, then a force push to main" "echo $x; git push --force origin main" BLOCK
   lg_in_time "one quoted word of 3 MiB, then a force push to main" "echo \"$x\"; git push --force origin main" BLOCK
