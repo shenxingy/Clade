@@ -78,7 +78,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "verify_timeout_minutes": 30,
     "gate_timeout_minutes": 180,
     "land_timeout_minutes": 30,
-    "land_refused_minutes": 60,    # a merge the forge refuses (land-pr exit 18) is retried this long; 0 = block at once
+    "land_refused_minutes": 60,    # a refused merge (land-pr 18) or a 5xx (19/20) is retried this long; 0 = block at once
     "worktree_root": None,         # default: <repo parent>/<repo name>-fast-run
     "models": {"claude": None, "codex": None, "kimi": None},
     # Executables and argv templates. Real runs leave these empty; the self-test

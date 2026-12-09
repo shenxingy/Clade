@@ -19,7 +19,9 @@ Key contracts:
   infra docs, or from the operator's private global-instructions tail.
   If no map resolves, stop and say which file should carry it.
 - Mode A (artifact publish): head normalization first (doctype, charset,
-  viewport), slug directory + manifest with owner/source/tags/version,
+  viewport), `publish-check.py --file <page> --target internal` (gitleaks
+  plus the private denylist; exit 2 means not checked, never clean), slug
+  directory + manifest with owner/source/tags/version,
   version bump or dated slug on republish, then verify over the internal
   HTTPS URL — never the file on disk — before reporting the URL.
 - Mode B (app deploy): clean-tree preflight, build, zero-downtime reload,
