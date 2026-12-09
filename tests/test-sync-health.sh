@@ -971,9 +971,9 @@ else'
   mutation red "the repository guard" robustness \
     'if [[ "$IS_REPO" == "true" ]]; then' 'if true; then'
   mutation red "the git timeout" robustness \
-    '    timeout "$limit" git -C "$SYNC_DIR" "$@"' '    git -C "$SYNC_DIR" "$@"' has_timeout
+    '    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_timeout
   mutation red "the gtimeout git timeout" robustness \
-    '    gtimeout "$limit" git -C "$SYNC_DIR" "$@"' '    git -C "$SYNC_DIR" "$@"' has_only_gtimeout
+    '    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_only_gtimeout
   mutation red "the per-probe clamp to the remaining budget" robustness \
     '  [[ "$limit" -le "$remaining" ]] || limit="$remaining"' '  :'
   mutation red "naming the limit that fired" robustness \

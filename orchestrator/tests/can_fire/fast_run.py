@@ -515,8 +515,14 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          "            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        except OSError:\n            pid = daemon_pid(run_dir)",
          "            pass\n        except OSError:\n            pid = daemon_pid(run_dir)"),
         ("abandon refuses a run whose jobs still run without a daemon",
-         "        running = live_jobs(run_dir)\n        if running:",
-         "        running = live_jobs(run_dir)\n        if False:"),
+         "            running = live_jobs(run_dir)\n            if running:",
+         "            running = live_jobs(run_dir)\n            if False:"),
+        # 2026-12-08: a close without an unlock left the lock with a child forked meanwhile.
+        ("abandon unlocks the run's lock, not only closes it",
+         "            # so the next caller read a live daemon (fast-run self-test, a loaded host, 2026-12-08).\n"
+         "            fcntl.flock(lock, fcntl.LOCK_UN)",
+         "            # so the next caller read a live daemon (fast-run self-test, a loaded host, 2026-12-08).\n"
+         "            pass"),
         ("an abandoned run's files no longer block another run",
          "        if ledgers.run_abandoned(manifest_file.parent) is not None:\n            continue   # given up",
          "        if False:\n            continue   # given up"),
@@ -703,6 +709,7 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'unblock accepts a held task that a merge moved to a re-check': ('an_unblock_reaches_a_task_waiting_on_a_recheck',),
         'abandon refuses a run whose daemon is live': ('abandon_releases_a_stopped_runs_files',),
         'abandon refuses a run whose jobs still run without a daemon': ('abandon_releases_a_stopped_runs_files',),
+        "abandon unlocks the run's lock, not only closes it": ('abandon_unlocks_for_a_forked_child',),
         "an abandoned run's files no longer block another run": ('abandon_releases_a_stopped_runs_files',),
         "an abandoned run's /tasks claims no longer block another run": ('abandon_releases_a_stopped_runs_files',),
         'an abandoned run cannot be resumed': ('abandon_releases_a_stopped_runs_files',),
