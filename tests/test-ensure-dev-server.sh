@@ -330,6 +330,13 @@ OUT8=$(with_timeout 40 env PATH="$NODETACH" bash "$SCRIPT" "$PORT8" "$P8")
 RC8=$?
 track_state_pid "$P8"
 assert_eq "$RC8" "0" "without setsid or perl: the cold start exits 0"
+# Twice on loaded gate hosts (2026-12-08/09) this start read unreachable and a
+# rerun passed; 8 concurrent runs here never failed. Say what it saw.
+if [[ "$RC8" != 0 ]]; then
+  echo "    script said: $OUT8"
+  echo "    dev-server.log: $(tail -c 600 "$P8/.claude/dev-server.log" 2>/dev/null | tr '\n' ' ')"
+  echo "    load: $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || uptime)"
+fi
 assert_contains "$OUT8" "STATUS=started" "without setsid or perl: the server is still started"
 
 # ─── 8. A server that holds its port but does not answer ───────────────

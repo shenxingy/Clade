@@ -69,7 +69,7 @@
     },
     {
       "name": "scripts",
-      "value": 45,
+      "value": 46,
       "derive": {
         "type": "count_glob",
         "pattern": "configs/scripts/*.sh"
