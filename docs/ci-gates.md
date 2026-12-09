@@ -469,7 +469,7 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 47, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 48, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
@@ -496,7 +496,7 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          pre-tool-guardian guard-shared-checkout guard-gate-exit ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
          mutant-dispatch \
          identity-preflight \
-         seo-geo radar-cron workflow-preflight \
+         seo-geo radar-cron workflow-preflight monitor-preflight \
          wf-reader-guard; do
   bash "tests/test-$t.sh" >/dev/null || echo "FAILED: $t"
 done
@@ -546,9 +546,12 @@ have it installed system-wide, which is exactly how the settings-reference gate
 failed its first CI run after a clean local sweep. Parse what you need
 (`ast.literal_eval`) rather than importing the module.
 
-`tests/test-loop.sh` additionally asserts that the deployed
-`~/.claude/scripts/loop-runner.sh` matches source. A stale local install fails
-it with no repository defect — the fix is `./install.sh`, not a code change.
+`tests/test-loop.sh` can additionally assert that the deployed
+`~/.claude/scripts` loop and run-tasks scripts match source. That is an install
+check, not a tree check, so it runs only under `CLADE_TEST_DEPLOYED_PARITY=1` or
+when `~/.claude/.kit-source-dir` names the checkout under test; otherwise it
+prints SKIP and a separate skip count. When it runs, a stale install fails it
+with no repository defect — the fix is `./install.sh`, not a code change.
 
 This checklist drifted twice before anything watched it: 4 of 7 gates until
 2026-08-22 (`df802c3`), then 7 of 11 `syntax-check` gates and 0 of 17 shell
@@ -570,7 +573,7 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
   (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (47 suites total across the four); `install-test`.
+  `shell-tests-sync` (48 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted
