@@ -221,7 +221,7 @@ HOOK_SUITES: dict[str, dict] = {
              [('  cp "$EXCLUDE" "$SHADOW/info/exclude.$$" 2>/dev/null \\\n'
                '    && mv -f "$SHADOW/info/exclude.$$" "$SHADOW/info/exclude" 2>/dev/null', "  :")]),
             ("info/exclude found through --git-path (a linked worktree's is in the common dir)",
-             [("EXCLUDE=$(git rev-parse --git-path info/exclude 2>/dev/null)", "EXCLUDE=.git/info/exclude")]),
+             [("EXCLUDE=$(clade_git rev-parse --git-path info/exclude 2>/dev/null)", "EXCLUDE=.git/info/exclude")]),
             ("a copy from an earlier run blanked once the worktree has none",
              [('  : > "$SHADOW/info/exclude" 2>/dev/null', "  :")]),
             ("the worktree's core.excludesFile passed to the shadow",
@@ -237,7 +237,7 @@ HOOK_SUITES: dict[str, dict] = {
             ("a relative shadow made absolute before that cd",
              [('case "$SHADOW" in /*) ;; *) SHADOW="$PWD/$SHADOW" ;; esac', ":")]),
             ("a caller's repository variables dropped before any git call",
-             [('unset $(git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null', ":")]),
+             [('unset $(clade_git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null', ":")]),
         ],
     },
     "configs/hooks/pre-tool-guardian.sh": {
