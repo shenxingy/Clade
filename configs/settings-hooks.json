@@ -44,7 +44,7 @@
           },
           {
             "id": "sync-health",
-            "description": "Detect dotfiles sync drift, wedged store state (unmerged paths, autostash, stale or refused sync, upstream divergence), and MEMORY.md index-cap pressure",
+            "description": "Detect dotfiles sync drift, wedged store state (unmerged paths, autostash, stale or refused sync, upstream divergence), MEMORY.md index-cap pressure, and memory-lint counts (plaintext credentials, memory-store hygiene)",
             "type": "command",
             "command": "~/.claude/hooks/sync-health.sh",
             "timeout": 5
