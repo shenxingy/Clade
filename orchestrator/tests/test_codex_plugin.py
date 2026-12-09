@@ -224,6 +224,64 @@ def test_verify_description_names_no_codex_built_in_that_does_not_exist() -> Non
     assert 'walks the AGENTS.md "Features (Behavior Anchors)" list' in description
 
 
+def test_generated_skills_route_nowhere_only_claude_code_can_reach() -> None:
+    # review's description routed PR reviews to "the CC built-in": the
+    # adapter rewrites "Claude Code" but not the abbreviation, so Codex was
+    # sent to a command only Claude Code has.
+    offenders = [
+        f"{path.parent.name}:{number}: {line.strip()}"
+        for path in sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"\bCC\b", line)
+    ]
+    assert offenders == [], "\n".join(offenders)
+    description = _frontmatter(
+        (PLUGIN_ROOT / "skills" / "review" / "SKILL.md").read_text(encoding="utf-8")
+    )["description"]
+    assert "NOT the Codex built-in /review (single PR diff)" in description
+    assert "route PR reviews to /review-pr or that built-in." in description
+
+
+def test_retro_names_the_runtime_whose_tokens_it_counts() -> None:
+    # outcome-scorecard.py --tokens reads Claude Code transcripts only. The
+    # adapter rewrote the canonical "Claude Code tokens" to "Codex tokens",
+    # which in the plugin claimed a figure the script never computes.
+    script = (REPO_ROOT / "configs" / "scripts" / "outcome-scorecard.py").read_text(
+        encoding="utf-8"
+    )
+    assert "``--tokens`` adds Claude Code\ntranscript usage" in script
+    assert "Codex and Kimi\nusage is not counted" in script
+    skill = " ".join(
+        (PLUGIN_ROOT / "skills" / "retro" / "SKILL.md").read_text(encoding="utf-8").split()
+    )
+    assert "Codex tokens" not in skill
+    assert (
+        "with `--tokens` the host's Claude Code tokens per merged PR, per settled PR"
+        " and per kept PR (Codex and Kimi usage is not counted)."
+    ) in skill
+
+
+def test_surface_overlays_ship_verbatim_and_every_listed_one_exists() -> None:
+    # Decided 2026-12-08: the plugin keeps every overlay. delivery, provider
+    # and status are native-core skills, so their SKILL.md is not adapted
+    # either; delivery lists all four overlays by name, the controller takes
+    # each as a --surface value, and claude-code.md describes Claude Code
+    # correctly as written. Adapting it would retitle it "Codex surface
+    # adapter"; dropping it would leave a listed path dangling.
+    shipped = sorted((PLUGIN_ROOT / "skills").glob("*/surfaces/*.md"))
+    assert {path.parent.parent.name for path in shipped} >= {"delivery", "provider", "status"}
+    for path in shipped:
+        skill = path.parent.parent.name
+        canonical = REPO_ROOT / "configs" / "skills" / skill / "surfaces" / path.name
+        assert path.read_bytes() == canonical.read_bytes(), f"{skill}/surfaces/{path.name}"
+    listed = 0
+    for skill_md in sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md")):
+        for relative in re.findall(r"`(surfaces/[\w.-]+\.md)`", skill_md.read_text(encoding="utf-8")):
+            listed += 1
+            assert (skill_md.parent / relative).is_file(), f"{skill_md.parent.name}: {relative}"
+    assert listed >= 4, listed
+
+
 def test_artifact_helpers_run_outside_clade_without_claude_install(tmp_path) -> None:
     """Cross the distribution boundary: run the bundled helper from another project."""
     skill = PLUGIN_ROOT / "skills/artifact"
