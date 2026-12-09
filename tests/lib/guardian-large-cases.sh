@@ -96,7 +96,7 @@ lg_in_time() {
 # (bash's ${x//\"/} before the push walk), a heredoc 33 s at 524 KB (that,
 # and the ephemeral-path awk joining its lines one copy at a time), one long
 # word 3.2 s at 524 KB in the awk walk and 3.9 s in the Codex mirror (a word
-# grown a character at a time: quadratic, and these cases are 3x as long),
+# grown a character at a time: quadratic, and these cases are 6x as long),
 # 800 short deletes 14 s (forks per statement), 800 deletes under one assigned
 # variable 3.8 s (a grep per word), and one operand of 143,000 characters
 # 17 s (${t##*/} in rm-targets.sh). That operand is refused now, in both
@@ -110,9 +110,14 @@ scale_cases() {
   x=$(lg_repeat 18724 "line of text 'q' \"d\" here"$'\n')
   lg_in_time "a heredoc of 512 KiB under /tmp, then a force push to main" \
     "cat > /tmp/f <<'EOF'"$'\n'"${x}EOF"$'\n'"git push --force origin main" BLOCK
-  x=$(lg_word 1572864)
-  lg_in_time "one word of 1.5 MiB, then a force push to main" "echo $x; git push --force origin main" BLOCK
-  lg_in_time "one quoted word of 1.5 MiB, then a force push to main" "echo \"$x\"; git push --force origin main" BLOCK
+  # 3 MiB, not 1.5: put back, the walk that grew a word a character at a time
+  # took 28 s at 1.5 MiB and 104 s at 3 MiB on one loaded host (2026-12-09),
+  # the unmutated walk 3.1 s and 3.9 s. At 1.5 MiB a faster gate host decided
+  # it inside 15 s and the mutation went uncaught; at 3 MiB one 7x faster still
+  # cannot.
+  x=$(lg_word 3145728)
+  lg_in_time "one word of 3 MiB, then a force push to main" "echo $x; git push --force origin main" BLOCK
+  lg_in_time "one quoted word of 3 MiB, then a force push to main" "echo \"$x\"; git push --force origin main" BLOCK
   x=$(awk 'BEGIN { for (i = 0; i < 6000; i++) printf "rm -f /tmp/x%d; ", i }')
   lg_in_time "6,000 short deletes" "${x}echo done" ALLOW
   # shellcheck disable=SC2016  # the command under test, unexpanded
