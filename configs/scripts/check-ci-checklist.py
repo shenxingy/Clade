@@ -20,7 +20,8 @@ than command strings, because a checklist entry legitimately differs from its
 CI counterpart in flags, working directory, and shell quoting. What must not
 differ is *which gates exist*.
 
-Exit 0 when every CI-enforced artefact appears in the checklist and every
+Exit 0 when every CI-enforced artefact appears in the checklist, item 12's
+`for t in` loop lists exactly the suites the shell-test jobs run, and every
 script, suite and eval either side names is in the tree, 1 otherwise.
 """
 
@@ -124,13 +125,66 @@ def checklist_artefacts() -> set[str]:
         raise SystemExit(1)
     end = text.find("\n## ", start + len(CHECKLIST_HEADING))
     section = text[start:end if end != -1 else len(text)]
-    found = _artefacts(section)
-    # The checklist loops over suite names rather than spelling out 18 paths:
-    #   for t in loop checks skill-routing ...; do bash "tests/test-$t.sh"
+    return _artefacts(section) | set(looped_suites(section))
+
+
+def looped_suites(section: str) -> list[str]:
+    """The suites the checklist's `for t in` loop (item 12) runs, as paths.
+
+    The checklist loops over suite names rather than spelling out 46 paths:
+      for t in loop checks skill-routing ...; do bash "tests/test-$t.sh"
+    Every such loop in the section counts, so a second loop would be read as
+    part of the same list.
+    """
+    suites: list[str] = []
     for match in re.finditer(r"for t in ([^;]+); do", section):
         for name in match.group(1).replace("\\", " ").split():
-            found.add(f"tests/test-{name}.sh")
-    return found
+            suites.append(f"tests/test-{name}.sh")
+    return suites
+
+
+def _is_shell_test_job(name: str) -> bool:
+    """Shell Tests is split across every job whose id starts with `shell-tests`
+    (shell-tests, shell-tests-ci-local, shell-tests-compat, shell-tests-sync)."""
+    return name == "shell-tests" or name.startswith("shell-tests-")
+
+
+# Coverage asks whether a suite is NAMED anywhere in the section, and the
+# section names suites in prose as well as in the loop: item 12's own comment
+# names tests/test-mutant-dispatch.sh, and the jobs-at-once paragraph names
+# tests/test-ci-local-parallel.sh. So dropping `ci-local-parallel` from the loop
+# still passed, while the loop — the one line a contributor actually runs, and
+# the list item 12 calls "every suite the shell-test jobs run" — no longer ran
+# it. This compares the loop itself with the shell-test jobs, both ways.
+def loop_drift() -> list[str]:
+    """Suites a shell-tests* job runs that the loop leaves out, and suites the
+    loop runs that no shell-tests* job does."""
+    workflow = WORKFLOW_DIR / "ci.yml"
+    if not workflow.exists():
+        return []
+    run_by: dict[str, list[str]] = {}
+    for job, body in _job_blocks(workflow.read_text(encoding="utf-8")).items():
+        if not _is_shell_test_job(job):
+            continue
+        for suite in re.findall(r"tests/[A-Za-z0-9_.-]+\.sh", body):
+            run_by.setdefault(suite, []).append(f"ci.yml:{job}")
+    if not run_by:
+        return []
+
+    text = CHECKLIST_DOC.read_text(encoding="utf-8")
+    start = text.find(CHECKLIST_HEADING)
+    end = text.find("\n## ", start + len(CHECKLIST_HEADING))
+    looped = set(looped_suites(text[start:end if end != -1 else len(text)]))
+
+    problems = [
+        f"  {suite} — run by {', '.join(sorted(set(jobs)))}, missing from the loop"
+        for suite, jobs in sorted(run_by.items()) if suite not in looped
+    ]
+    problems += [
+        f"  {suite} — in the loop, but no shell-tests job runs it"
+        for suite in sorted(looped - set(run_by))
+    ]
+    return problems
 
 
 # A documented command that cannot execute is worse than a missing one: it
@@ -237,14 +291,11 @@ def prose_counts() -> tuple[list[str], int]:
         for n in re.findall(r"^      - name: (.+)$", _job("syntax-check"), re.M)
         if n.strip() != "Set up Python"
     ]
-    # Shell Tests is split across every job whose id starts with
-    # `shell-tests` (shell-tests, shell-tests-ci-local, shell-tests-compat,
-    # shell-tests-sync, ...), so the suite count docs/ci-gates.md states must
-    # be summed across all of them, not read off the one job that kept the
-    # plain name.
+    # The suite count docs/ci-gates.md states must be summed across every
+    # shell-tests* job, not read off the one job that kept the plain name.
     suites: list[str] = []
     for job_name, body in _job_blocks(text).items():
-        if job_name == "shell-tests" or job_name.startswith("shell-tests-"):
+        if _is_shell_test_job(job_name):
             suites.extend(re.findall(r"^      - name: Run ", body, re.M))
 
     for count, pattern, what in (
@@ -304,6 +355,18 @@ def main() -> int:
             file=sys.stderr,
         )
         for line in absent:
+            print(line, file=sys.stderr)
+        return 1
+
+    unlooped = loop_drift()
+    if unlooped:
+        print(
+            f"check-ci-checklist: the `for t in` loop under item 12 of {CHECKLIST_REL} "
+            "is not the list of suites the shell-test jobs run, so running it is not "
+            "running them:",
+            file=sys.stderr,
+        )
+        for line in unlooped:
             print(line, file=sys.stderr)
         return 1
 

@@ -84,7 +84,7 @@ these phases:
 | `verifying` | The dispatcher checks the tree, then runs `verify`. |
 | `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
 | `base_wait` | The gate failed on named steps, and the commit the branch was built on is being gated too, once per run: [a red base](#a-red-base). |
-| `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18) waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
+| `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18), or a land that fails on a passing forge error, waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
 | `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
 | `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
 | `failed` | `max_attempts` attempts did not pass. |
@@ -110,7 +110,10 @@ second time.
 
 `land-pr.py`'s exit decides what follows a land that did not merge. A conflict
 (17) or a failed merge check (22) goes back to a worker. A git or gh failure (20)
-or a merge the forge never confirmed (19) is retried until three lands have run. A merge
+or a merge the forge never confirmed (19) is retried until three lands have run, unless
+its output names an error that passes on its own (the forge answering `HTTP 5xx` or
+`Bad Gateway`, a timeout, a dropped connection): that land waits like a refused merge,
+below, and its `land-refused` event carries `transient: true`. A merge
 the forge refused (18: a required check still running, a review not yet given, a
 branch rule that admits merges only at certain times) is landed again with the
 same gate record, after `backoff_seconds` doubling up to `backoff_cap_seconds`,
@@ -123,6 +126,8 @@ three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new
 other exit blocks. Each land first reads the pull request, and one the forge has merged
 anyway (`gh pr merge` answered 502, say, and later lands were refused) is accepted then;
 its dependents are queued in the same tick, so the run never finishes with them waiting.
+And before a run ends, each pull request whose land blocked is read once more: one the
+forge merged at the gated head after the block is accepted, and its dependents run.
 
 ## A red base
 
@@ -276,7 +281,7 @@ models, a gate command), so they stay out of the repository.
 | `verify_timeout_minutes` | 30 | Cap of one verify run. |
 | `gate_timeout_minutes` | 180 | Cap of one gate run. |
 | `land_timeout_minutes` | 30 | Cap of one `land-pr.py` run. |
-| `land_refused_minutes` | 60 | How long a merge the forge refuses (`land-pr.py` exit 18) is landed again before the task blocks; 0 blocks at once. |
+| `land_refused_minutes` | 60 | How long a merge the forge refuses (`land-pr.py` exit 18), or a land that fails on a passing forge error (19 or 20 naming a 5xx, a timeout or a dropped connection), is landed again before the task blocks; 0 blocks at once. |
 | `worktree_root` | `<repo>-fast-run` beside the repository | Where task worktrees go. |
 | `models` | none | A model per runtime, passed as its `--model`/`-m`. |
 | `commands` | none | Command overrides: `claude`, `codex`, `kimi`, `tasks_helper`, `gh`, `land`, `ci_local`, `git`. |
