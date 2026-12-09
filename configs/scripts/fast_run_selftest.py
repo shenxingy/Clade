@@ -712,6 +712,56 @@ def merge_seen_late_still_starts_its_dependents(root: Path) -> None:
           f"b never ran after a merged: phases {phases(e)}")
 
 
+GH_502 = "gh pr view failed: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+
+
+@scenario
+def transient_forge_error_waits_like_a_refusal(root: Path) -> None:
+    # A forge answering 502 for a few minutes made land-pr exit 20 (git or gh failed) three times,
+    # and three tries 30 and 60 s apart blocked the task: the run ended with b waiting on a. An
+    # exit 19 or 20 that names a 5xx, a timeout or a dropped connection now waits like a refusal.
+    w = World(root, "transient")
+    w.script({"land": {"a": [f"exit:20:{GH_502}"] * 3 + ["merge"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
+    e = w.run(run_dir)
+    seen = [x for x in events(run_dir) if x["task"] == "a" and x["event"] == "land-refused"]
+    check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
+          f"phases {phases(e)}; a: {e.state['tasks']['a']['reason']}")
+    check(len(seen) == 3 and all(x.get("transient") and x.get("retry") for x in seen),
+          f"a's 502s were not retried as transient: {seen}")
+    # The 502 must be named: a plain gh failure keeps its three tries, and PR #502 is not a 502.
+    t = e.state["tasks"]["a"]
+    log = w.dir / "land-20.log"
+    for said, retried in (("gh failed", False), ("PR #502 is not mergeable", False), (GH_502, True)):
+        log.write_text(f"land: {said}\n")
+        probe = dict(t, phase="landing", land_tries=3, land_refused_tries=0, not_before=0.0, waiting_for=None)
+        e.after_land(probe, {"log": str(log)}, "exited", 20, time.time())
+        check((probe["phase"] == "landing") == retried, f"exit 20 {said!r} on the third land: {probe['phase']}")
+
+
+@scenario
+def merge_after_a_blocked_land_still_starts_its_dependents(root: Path) -> None:
+    # The forge merged behind a 502 later than every land read it: the land blocked, and the run
+    # ended with b waiting on a merged a. Before the run ends it reads each blocked land once more.
+    w = World(root, "merged-after-block")
+    w.script({"land": {"a": [f"merge-then-exit:18:{BAD_GATEWAY}"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}], land_refused_minutes=0))
+    e = w.run(run_dir)
+    seen = [x["event"] for x in events(run_dir) if x["task"] == "a"]
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "a"]
+    check("blocked" in seen and seen[-1] == "merged" and len(lands) == 1,
+          f"a's merge was not read after its land blocked: {seen[-4:]}")
+    check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
+          f"b never ran after a merged behind a blocked land: phases {phases(e)}")
+    # Only a land's block, and only the gated head: a task blocked before landing was never gated,
+    # and a head someone else pushed is not what fast-run checked.
+    t = e.state["tasks"]["a"]
+    for resume, head in (("gating", t["head"]), ("landing", "0" * 40)):
+        e.state["tasks"]["a"] = probe = dict(t, phase="blocked", resume_phase=resume, head=head)
+        check(not e.merged_after_block() and probe["phase"] == "blocked",
+              f"a merged PR was accepted for a task blocked in {resume} at head {head[:12]}")
+
+
 @scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")

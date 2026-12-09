@@ -198,9 +198,15 @@ python3 -m mypy --config-file mypy.ini
 #    can_fire/fast_run.py, run as `--self-test --only`) and must turn that
 #    scenario red: run whole, about 68 CPU-seconds each, fast-run's tests took
 #    1,129 s of the 1,563 s self-test mutation job in hosted run 46660668631.
+#    Since 2026-12-08 `pytest-self-tests` is three jobs, CAN_FIRE_SHARD=1/3,
+#    2/3 and 3/3 (every third collected item, conftest.py): whole, it ran
+#    930-1,110 s on a loaded local-CI host against the 900 s step timeout and
+#    killed five green gates. tests/test_can_fire_shards.py (in `pytest`)
+#    fails when the shards overlap, miss an item, or ci.yml drops one.
 cd orchestrator && .venv/bin/python -m pytest tests/ -v --ignore=tests/test_hook_guards_can_fire.py --ignore=tests/test_self_tests_can_fire.py
 cd orchestrator && .venv/bin/python -m pytest tests/test_hook_guards_can_fire.py -v
 cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v
+CAN_FIRE_SHARD=1/3 bash -c 'cd orchestrator && .venv/bin/python -m pytest tests/test_self_tests_can_fire.py -v'   # one shard, as one CI job runs it
 cd orchestrator && .venv/bin/python evals/run_provider_conformance.py
 cd orchestrator && .venv/bin/python evals/run_hack_eval.py
 
@@ -469,7 +475,7 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 48, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 49, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
@@ -479,7 +485,7 @@ bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*
 #     guard-shared-checkout and guard-gate-exit suites;
 #     `shell-tests-sync` runs the sync-store/sync-link-projects/sync-health/
 #     memory-sync/memory-staleness/memory-watchdog suites; `shell-tests` (same
-#     name as before the split) runs every other suite below. The nine that
+#     name as before the split) runs every other suite below. The twelve that
 #     rerun themselves once per mutant share tests/lib/mutant-dispatch.sh,
 #     which starts the next mutant as soon as any one ends;
 #     tests/test-mutant-dispatch.sh pins it. Three suites test a lock where
@@ -494,7 +500,7 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          memory-staleness \
          context-warning-drain ensure-dev-server tmux-dispatch quiet-run scan-health \
          pre-tool-guardian guard-shared-checkout guard-gate-exit ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
-         mutant-dispatch \
+         mutant-dispatch publish-check \
          identity-preflight \
          seo-geo radar-cron workflow-preflight monitor-preflight \
          wf-reader-guard; do
@@ -570,10 +576,10 @@ On push/PR to `main`, four workflow files fire:
 
 - `ci.yml` — `syntax-check` (29 gates); Tests split into `pytest` (suite minus
   the two files below, + 2 offline evals), `pytest-hook-guards`
-  (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
-  (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
+  (tests/test_hook_guards_can_fire.py) and `pytest-self-tests-1`..`-3`
+  (tests/test_self_tests_can_fire.py, one third each); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (48 suites total across the four); `install-test`.
+  `shell-tests-sync` (49 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted
