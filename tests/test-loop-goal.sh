@@ -90,6 +90,7 @@ cat > "$TEST_ROOT/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 args="$*"
 input=$(cat)
+[[ -n "${MOCK_CALL_LOG:-}" ]] && echo call >> "$MOCK_CALL_LOG"
 if [[ "$args" == *"Verify these changed files"* ]]; then
   echo '{"passed":true,"items":[],"summary":"mock pass"}'
 elif [[ "$input" == *"autonomous improvement loop"* ]]; then
@@ -287,6 +288,123 @@ if (cd "$REPO" && PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_FAIL=true MAX_WORKERS=
   fail "parallel worker runner propagates task failure"
 else
   pass "parallel worker runner propagates task failure"
+fi
+
+printf '\n━━━ Goal checklist guard ━━━\n'
+
+# A goal with no '- [ ]' line can never converge (convergence is read off its
+# checkboxes), so it used to run every iteration up to --max-iter, calling the
+# supervisor each time. It is now refused before the first claude call.
+printf '# Goal\n\nMake the README friendlier.\n' > "$REPO/.claude/prose-goal.md"
+calls_log="$TEST_ROOT/prose-calls.log"
+rm -f "$calls_log"
+prose_status=0
+output=$(
+  cd "$REPO" || exit
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" timeout --kill-after=5s 60s \
+    bash "$RUNNER" .claude/prose-goal.md --max-iter 2 --max-workers 1 \
+    --state .claude/prose-state.json --log-dir logs/prose-loop 2>&1
+) || prose_status=$?
+if [[ "$prose_status" == "1" ]]; then
+  pass "a checkbox-free goal is refused at start (exit 1)"
+else
+  fail "a checkbox-free goal is refused at start (exit 1, got $prose_status)"
+fi
+contains "$output" "goal file has no '- [ ]' items" "the refusal names the missing checklist"
+contains "$output" "--freeform" "the refusal names the waiver flag"
+prose_calls=$(grep -c '^call$' "$calls_log" 2>/dev/null || true)
+if [[ "${prose_calls:-0}" == "0" ]]; then
+  pass "a refused goal makes 0 claude calls"
+else
+  fail "a refused goal makes 0 claude calls (got $prose_calls)"
+fi
+
+# --freeform waives the refusal: the same goal starts and reaches the supervisor.
+rm -f "$calls_log"
+output=$(
+  cd "$REPO" || exit
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" \
+    MOCK_PROMPT_LOG="$TEST_ROOT/prompts-freeform.log" timeout --kill-after=5s 60s \
+    bash "$RUNNER" .claude/prose-goal.md --freeform --max-iter 1 --max-workers 1 \
+    --state .claude/freeform-state.json --log-dir logs/freeform-loop 2>&1
+) || true
+contains "$output" "Starting Blueprint Loop" "--freeform starts a checkbox-free goal"
+if [[ "$(grep -c '^=====PROMPT=====$' "$TEST_ROOT/prompts-freeform.log" 2>/dev/null || true)" -ge 1 ]]; then
+  pass "--freeform reaches the supervisor"
+else
+  fail "--freeform reaches the supervisor"
+fi
+if printf '%s' "$output" | grep -qF "goal file has no '- [ ]' items"; then
+  fail "--freeform prints no refusal"
+else
+  pass "--freeform prints no refusal"
+fi
+
+# start.sh is loop-runner's other caller. Run a copy beside a stub loop-runner
+# that records its argv and the goal file it was handed. A targeted
+# `/start --goal '<string>'` used to write the bare string, which the refusal
+# above would now stop and which could never converge before it.
+SDIR="$TEST_ROOT/start-scripts"
+mkdir -p "$SDIR" "$TEST_ROOT/start-home"
+cp "$ROOT/configs/scripts/start.sh" "$SDIR/start.sh"
+cat > "$SDIR/loop-runner.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$STUB_ARGV"
+cp "$1" "$STUB_GOAL"
+if [[ "${STUB_KILL_PARENT:-false}" == "true" ]]; then kill -TERM "$PPID"; exit 0; fi
+exit 2
+EOF
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_ROOT/bin/gh"
+chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh"
+run_start() {
+  rm -f "$TEST_ROOT/stub-argv" "$TEST_ROOT/stub-goal"
+  (
+    cd "$REPO" || exit
+    rm -f .claude/blockers.md .claude/stop-start
+    HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
+      STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
+      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
+  ) || true
+}
+
+run_start --goal "make the widget faster"
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "- [ ] make the widget faster" \
+  "start.sh writes a string goal as a '- [ ]' item"
+if grep -qx -- '--freeform' "$TEST_ROOT/stub-argv" 2>/dev/null; then
+  fail "a targeted goal keeps the checklist refusal (no --freeform)"
+else
+  pass "a targeted goal keeps the checklist refusal (no --freeform)"
+fi
+run_start --goal "- [ ] already a checklist item"
+if grep -qF -- '- [ ] - [ ]' "$TEST_ROOT/stub-goal" 2>/dev/null; then
+  fail "a goal string that is already a checklist is not wrapped twice"
+else
+  contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "- [ ] already a checklist item" \
+    "a goal string that is already a checklist is not wrapped twice"
+fi
+
+# Non-targeted mode feeds ===TASK=== blocks, checkbox-free by construction, so
+# start.sh must waive the refusal there. The stub claude answers /orchestrate
+# with one task; the stub loop-runner stops start.sh once it has been called.
+run_start_orchestrated() {
+  printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "===TASK===\\nmodel: haiku\\n---\\nDo one thing\\n"\n' > "$TEST_ROOT/orch-bin/claude"
+  chmod +x "$TEST_ROOT/orch-bin/claude"
+  rm -f "$TEST_ROOT/stub-argv" "$TEST_ROOT/stub-goal"
+  (
+    cd "$REPO" || exit
+    rm -f .claude/blockers.md .claude/stop-start
+    HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/orch-bin:$TEST_ROOT/bin:$PATH" \
+      STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" STUB_KILL_PARENT=true \
+      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 </dev/null >/dev/null 2>&1
+  ) || true
+}
+mkdir -p "$TEST_ROOT/orch-bin"
+run_start_orchestrated
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "===TASK===" "non-targeted start.sh hands loop-runner ===TASK=== blocks"
+if grep -qx -- '--freeform' "$TEST_ROOT/stub-argv" 2>/dev/null; then
+  pass "non-targeted start.sh passes --freeform"
+else
+  fail "non-targeted start.sh passes --freeform"
 fi
 
 printf '\nGoal reconciliation tests: %d passed, %d failed\n' "$PASSED" "$FAILED"

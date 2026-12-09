@@ -736,12 +736,14 @@ assert_eq "2" "$giveup_status" "run that gave up with unchecked items exits 2, n
 
 # (3) A goal file with no checkboxes has zero unchecked items, which used to
 # read as convergence — victory declared on iteration 1 with nothing executed.
+# Such a goal is now refused at start (test-loop-goal.sh); --freeform waives
+# the refusal, and the convergence check must still not read it as done.
 printf '# Goal: prose only\n\nSome description with no checkbox items at all.\n' > goal-nocheckbox.md
 mkdir -p logs/loop-nocheckbox
 nocheckbox_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
+  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --freeform --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
 ) || nocheckbox_status=$?
 assert_not_contains "$output" "CONVERGED:" "checkbox-free goal file does not declare convergence"
 assert_contains "$output" "no '- [ ]' / '- [x]' items" "checkbox-free goal file says convergence is unmeasurable"
