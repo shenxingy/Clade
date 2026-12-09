@@ -81,7 +81,7 @@ jobs:
       - name: Shellcheck gate (shared checks.sh)
         run: |
           command -v shellcheck >/dev/null || { echo "shellcheck is not installed"; exit 1; }
-          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
+          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
       - name: Install test (dry run)
         run: |
@@ -578,6 +578,19 @@ jobs:
       - name: Run pre-tool-guardian tests
         run: bash tests/test-pre-tool-guardian.sh
 
+      # The guardian's shared-checkout rule: a branch switch, stash, hard reset
+      # or rebase is refused in a primary checkout another live agent session
+      # works in, git pull and npm ci are warned, against a fake process tree,
+      # and each guard is mutated out to prove the suite notices.
+      - name: Run shared-checkout guard tests
+        run: bash tests/test-guard-shared-checkout.sh
+      # The guardian's gate-exit rule (lib/guard-gate-exit.sh): a commit, push
+      # or merge refused when the gate before it lost its exit status through a
+      # pipe or a `;`, and the ways that keep it allowed. Its own mutation
+      # suite removes each guard and requires a red run.
+      - name: Run guardian gate-exit tests
+        run: bash tests/test-guard-gate-exit.sh
+
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
   # together, run in parallel with the rest instead of serially inside one job.
@@ -714,6 +727,13 @@ jobs:
       - name: Run post-edit-check tests
         run: bash tests/test-post-edit-check.sh
 
+      # lib/ephemeral-path.sh through both hooks: a memory/handoff/STATUS record citing a /tmp, scratchpad,
+      # /var/tmp, /var/folders or ~/Library/Caches path wakes Claude; a long-lived container, compose
+      # project or unit bound to one gets a guardian warning; marked lines, other files and container-side
+      # paths stay silent, and a deny still wins
+      - name: Run ephemeral-path tests
+        run: bash tests/test-ephemeral-path.sh
+
       # SessionStart context budget: rules tail, whole lines, drop notice,
       # file caps, ceiling warning, conversation-mode projects
       # (split out of test-hooks.sh when it crossed the 1500-line rule)
@@ -757,6 +777,14 @@ jobs:
       - name: Run scan-health tests
         run: bash tests/test-scan-health.sh
 
+      # compute skill's identity-preflight.sh refuses an unattended unit whose
+      # credentials are a person's: a gcloud user account, ADC of type
+      # authorized_user, SSH_AUTH_SOCK in the job's environment or a socket
+      # scavenged from /tmp/ssh-*/agent.*; a personal gh token warns. Fake
+      # gcloud/gh/systemctl on a PATH the suite builds, and a mutation per guard.
+      - name: Run identity-preflight tests
+        run: bash tests/test-identity-preflight.sh
+
       # ask-while-live refuses AskUserQuestion while a background task is
       # live, because the question parks the session and the task's completion
       # notice cannot wake it (4 of 26 questions, 7 completions unread for
@@ -789,6 +817,14 @@ jobs:
       # gate, and every way the hook must fail open. A no-op hook fails it.
       - name: Run workflow-preflight hook tests
         run: bash tests/test-workflow-preflight.sh
+
+      # PreToolUse(Monitor|Bash) watcher preflight, end to end through the
+      # hook: each warn names its finding and carries the delivery line, the
+      # non-watchers (foreground Bash, a background job with no poll loop)
+      # stay silent, a foreground Bash call spawns no jq, and each guard of
+      # the hook is removed in turn and must turn the cases red.
+      - name: Run monitor-preflight hook tests
+        run: bash tests/test-monitor-preflight.sh
 
       # wf-reader's Bash is read-only by CONTROL, not instruction: a hook in
       # the agent's frontmatter denies every call off a read allowlist. Both

@@ -1131,6 +1131,42 @@ def _force_push(command: str, branch: str) -> tuple[str, str] | None:
     return ("rewrite", out)
 
 
+# ─── Self-killing pkill -f ───────────────────────────────────────────────
+# configs/hooks/pre-tool-guardian.sh's rule, step for step, so both guardians
+# give the same verdict: `pkill -f PAT` matches the launching shell's command
+# line, kills it (exit 255/144) and loses whatever follows. Refused for a
+# wrapper (ssh, bash -c, sh -c), a second occurrence of PAT, or a statement
+# after the last pkill; a bare pkill, an `|| true` tail and a [n]ame pattern
+# pass. Each regex is applied per line, as grep and sed read the command.
+_PK_AT = re.compile(r"""(?:^|[;&|(]|[ \t\v\f\r]&&[ \t\v\f\r]|["'])[ \t\v\f\r]*pkill[ \t\v\f\r]+(?:-[a-zA-Z]*f|--full)""")
+_PK_PAT = re.compile(r"""^.*(?:^|[;&|('"]|[ \t\v\f\r])pkill[ \t\v\f\r]+(?:-[a-zA-Z]*f|--full)[ \t\v\f\r]+['"]?([^'"\s]+)""", re.ASCII)
+_PK_WRAPPER = re.compile(r"(?:^|[ \t\v\f\r])(?:ssh|bash[ \t\v\f\r]+-c|sh[ \t\v\f\r]+-c)(?:[ \t\v\f\r]|$)")
+_PK_MORE = re.compile(r"(?:;|&&|\|\|)\s*[^\s;&|]", re.ASCII)
+
+
+def _self_killing_pkill(command: str) -> str | None:
+    """The pkill -f pattern that would kill its own launcher, or None."""
+    lines = command.split("\n")
+    if not any(_PK_AT.search(line) for line in lines):
+        return None
+    pat = next((m.group(1) for m in map(_PK_PAT.match, lines) if m), "")
+    if not pat:
+        return None
+    bracket = "[" in pat
+    first = command.find(pat)
+    if not bracket and command.find(pat, first + len(pat)) != -1:
+        return pat
+    if any(_PK_WRAPPER.search(line) for line in lines):
+        return pat
+    after = command[command.rfind("pkill") + 5:].replace("\n", ";")
+    after = re.sub(r'"[^"]*"', "", after)
+    after = re.sub(r"'[^']*'", "", after)
+    after = re.sub(r"\|\|\s*(?:true|:)[\s;]*$", "", after, flags=re.ASCII)
+    if not bracket and _PK_MORE.search(after):
+        return pat
+    return None
+
+
 def _current_branch(cwd: str) -> str:
     try:
         p = subprocess.run(
@@ -1203,6 +1239,15 @@ def evaluate(command: str, branch: str = "") -> dict | None:
 
     if re.search(r"\bDROP\s+(?:DATABASE|TABLE|SCHEMA)\b", command, re.IGNORECASE):
         return _deny("Irreversible SQL DROP operation blocked; review and run it manually.")
+    pat = _self_killing_pkill(command)
+    if pat is not None:
+        return _deny(
+            f"pkill -f {pat} will match the command line of the shell running it, so this kills "
+            "its own launcher (exit 255/144) and everything after it never runs. Fixes: use the "
+            'bracket trick, pkill -f "[n]ame", whose regex cannot match its own text; or run the '
+            "pkill as its own call, or from a script file; and anchor the pattern "
+            f'("name\\.py --flag"). Command: {command}'
+        )
     return None
 
 

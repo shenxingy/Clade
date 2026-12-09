@@ -16,7 +16,9 @@
 #   12  models.env integration — the shell layer and orchestrator/config.py
 #       must name the same models, and loop-runner must resolve its default
 #       from models.env rather than a hardcoded literal
-#   13  Deployed script verification — ~/.claude/scripts matches source
+#   13  Deployed script verification — ~/.claude/scripts matches source; an
+#       install check, so it runs only under CLADE_TEST_DEPLOYED_PARITY=1 or
+#       when the kit was installed from this checkout, and is a SKIP otherwise
 #   14  Signal handling — the SIGTERM cleanup writes INTERRUPTED=true
 #   15  --max-runtime wall-clock bound, and setsid --wait availability
 #   16  scan-health.sh test-runtime probe
@@ -121,14 +123,45 @@ for sibling in loop_args.sh loop_verify.sh loop_holdout.sh loop_bounds.sh loop_s
   else fail "loop-runner.sh does not source $sibling" "extracted nodes undefined"; fi
 done
 
+# Parity between this tree and the installed kit is an INSTALL check, not a
+# tree check. It ran whenever ~/.claude/scripts existed, so a gate host whose
+# kit came from another checkout, or from an install older than the head under
+# test, went red with no repository defect: "deployed ... DIFFERS from source"
+# on #270's first gate (2 of 232) and on #278's merge head (5 of 241). It now
+# runs only when asked (CLADE_TEST_DEPLOYED_PARITY=1) or when install.sh's own
+# marker, ~/.claude/.kit-source-dir (install.sh writes its checkout there),
+# names THIS checkout. Otherwise each check is a SKIP: counted in
+# LOOP_ENV_SKIPPED and printed, never added to TESTS_RUN and never a pass.
 DEPLOY_DIR="$HOME/.claude/scripts"
+DEPLOY_SCRIPTS="loop-runner.sh loop_args.sh loop_verify.sh loop_holdout.sh loop_bounds.sh loop_score.sh loop_checkpoint.py loop_goal.py loop_attempts.py loop_json.py run-tasks-parallel.sh run-tasks.sh run_tasks_common.sh"
+deploy_this_checkout=$(cd "$ORIG_DIR" && pwd -P)
+deploy_kit_source=$(cat "$HOME/.claude/.kit-source-dir" 2>/dev/null || true)
+deploy_kit_source_real=""
+if [[ -n "$deploy_kit_source" ]]; then
+  deploy_kit_source_real=$(cd "$deploy_kit_source" 2>/dev/null && pwd -P || true)
+fi
+deploy_parity_why=""
+if [[ "${CLADE_TEST_DEPLOYED_PARITY:-}" == "1" ]]; then
+  deploy_parity_why="CLADE_TEST_DEPLOYED_PARITY=1"
+elif [[ -n "$deploy_kit_source_real" && "$deploy_kit_source_real" == "$deploy_this_checkout" ]]; then
+  deploy_parity_why="the installed kit records this checkout as its source"
+fi
 
-if [[ ! -d "$DEPLOY_DIR" ]]; then
-  # No kit deployed at all (e.g. CI runners) — deploy verification only makes
-  # sense on machines that ran install.sh. Skipping is not a failure.
-  echo "  (no deployed kit at $DEPLOY_DIR — skipping deploy verification)"
+if [[ -z "$deploy_parity_why" ]]; then
+  deploy_skip_n=0
+  for script in $DEPLOY_SCRIPTS; do deploy_skip_n=$((deploy_skip_n + 1)); done
+  LOOP_ENV_SKIPPED=$((${LOOP_ENV_SKIPPED:-0} + deploy_skip_n))
+  if [[ ! -d "$DEPLOY_DIR" ]]; then
+    deploy_skip_cause="no deployed kit at $DEPLOY_DIR"
+  elif [[ -z "$deploy_kit_source" ]]; then
+    deploy_skip_cause="the installed kit records no source checkout"
+  else
+    deploy_skip_cause="the installed kit came from $deploy_kit_source, not this checkout"
+  fi
+  echo -e "  ${YELLOW}SKIP $deploy_skip_n deployed-parity checks${NC}: $deploy_skip_cause (set CLADE_TEST_DEPLOYED_PARITY=1 to run them)"
 else
-for script in loop-runner.sh loop_args.sh loop_verify.sh loop_holdout.sh loop_bounds.sh loop_score.sh loop_checkpoint.py loop_goal.py loop_attempts.py loop_json.py run-tasks-parallel.sh run-tasks.sh run_tasks_common.sh; do
+echo "  (deployed parity runs: $deploy_parity_why)"
+for script in $DEPLOY_SCRIPTS; do
   src="$ORIG_DIR/configs/scripts/$script"
   dst="$DEPLOY_DIR/$script"
   TESTS_RUN=$((TESTS_RUN + 1))
@@ -144,6 +177,43 @@ for script in loop-runner.sh loop_args.sh loop_verify.sh loop_holdout.sh loop_bo
     pass "$script deployment check (source not found, skip)"
   fi
 done
+fi
+
+# The gate above, through the entry point: a nested `tests/test-loop.sh deploy`
+# under a temporary HOME whose kit differs from this tree. CLADE_LOOP_ENV_NESTED
+# stops the nested run from nesting again.
+if [[ "${CLADE_LOOP_ENV_NESTED:-}" != "1" ]]; then
+  parity_home=$(mktemp -d "${TMPDIR:-/tmp}/test-loop-parity-XXXXXX")
+  mkdir -p "$parity_home/.claude/scripts" "$parity_home/other-checkout"
+  for script in $DEPLOY_SCRIPTS; do
+    cp "$ORIG_DIR/configs/scripts/$script" "$parity_home/.claude/scripts/$script"
+  done
+  echo "# stale install" >> "$parity_home/.claude/scripts/loop-runner.sh"
+  run_parity_case() {
+    local out rc
+    out=$(cd "$ORIG_DIR" && env -u CLADE_TEST_DEPLOYED_PARITY HOME="$parity_home" \
+      CLADE_LOOP_ENV_NESTED=1 "$@" bash "$ORIG_DIR/tests/test-loop.sh" deploy 2>&1 </dev/null)
+    rc=$?
+    printf '%s\n%s' "$rc" "$out"
+  }
+
+  printf '%s\n' "$parity_home/other-checkout" > "$parity_home/.claude/.kit-source-dir"
+  res=$(run_parity_case); rc=$(sed -n 1p <<<"$res")
+  assert_eq "0" "$rc" "a differing kit from another checkout: the default run exits 0"
+  assert_contains "$res" "SKIP 13 deployed-parity checks" "a differing kit from another checkout: the parity checks print as SKIP"
+  assert_contains "$res" "SKIPPED (not passed): 13" "a differing kit from another checkout: the skip count prints apart from the passes"
+  assert_not_contains "$res" "matches source" "a differing kit from another checkout: no parity check is counted as a pass"
+
+  res=$(run_parity_case CLADE_TEST_DEPLOYED_PARITY=1); rc=$(sed -n 1p <<<"$res")
+  assert_eq "1" "$rc" "CLADE_TEST_DEPLOYED_PARITY=1 with a differing kit: the run fails"
+  assert_contains "$res" "deployed loop-runner.sh DIFFERS from source" "CLADE_TEST_DEPLOYED_PARITY=1: the differing script is named"
+
+  printf '%s\n' "$ORIG_DIR" > "$parity_home/.claude/.kit-source-dir"
+  res=$(run_parity_case); rc=$(sed -n 1p <<<"$res")
+  assert_eq "1" "$rc" "a differing kit installed from this checkout: the run fails without the opt-in"
+  assert_contains "$res" "deployed loop-runner.sh DIFFERS from source" "a differing kit installed from this checkout: the differing script is named"
+
+  rm -rf "$parity_home"
 fi
 fi
 
@@ -187,6 +257,9 @@ fi
 # Iterations are not a time bound: one iteration runs until its workers finish,
 # and worker work is unbounded, so `--max-iter 10` becomes an overnight run.
 # `/start` exists to run unattended — exactly when nobody is watching the spend.
+# It reuses suite 14's REPO_DIR, so it runs under suite 14's filter key: ungated,
+# any other filter (`tests/test-loop.sh deploy`) died here on an unbound REPO_DIR.
+if should_run "signal"; then
 echo ""
 echo "── --max-runtime bounds a run by wall clock ──"
 
@@ -223,6 +296,7 @@ out_off=$(
 assert_not_contains "$out_off" "Wall-clock limit reached" "--max-runtime 0 disables the bound entirely"
 assert_contains "$out_off" "Max iterations" "with the clock disabled the run still stops on --max-iter"
 rm -f goal-runtime.md   # a stray root-level goal-*.md is what check-roadmap-authority.py rejects
+fi
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -458,4 +532,11 @@ assert_not_contains "$out_large" "Argument list too long" "a goal past 128 KiB d
 assert_contains "$(cat "$MOCK_CLAUDE_STDIN_LOG" 2>/dev/null)" "END-OF-LARGE-GOAL" "the supervisor reads the whole goal on stdin"
 assert_not_contains "$(cat "$MOCK_CLAUDE_ARGS_LOG" 2>/dev/null)" "autonomous improvement loop" "the supervisor prompt is not passed in argv"
 unset MOCK_CLAUDE_ARGS_LOG MOCK_CLAUDE_STDIN_LOG MOCK_CLAUDE_RESPONSE
+fi
+
+# Skips are reported apart from the passes: the summary that follows this file
+# counts only TESTS_RUN, so a skipped check must not vanish into "ALL PASSED".
+if [[ "${LOOP_ENV_SKIPPED:-0}" -gt 0 ]]; then
+  echo ""
+  echo -e "  ${YELLOW}SKIPPED (not passed): $LOOP_ENV_SKIPPED${NC} checks in suites 12-18, each named on a SKIP line above"
 fi
