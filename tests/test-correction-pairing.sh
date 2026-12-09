@@ -1041,6 +1041,84 @@ _lf_cd=$(link_filter "$CORRECTION_HOOK"); _lf_rd=$(link_filter "$REVERT_HOOK")
 assert_contains "$_lf_cd" "transcript_path" "the session-link filter is found in correction-detector.sh"
 assert_eq "$_lf_rd" "$_lf_cd" "revert-detector.sh carries correction-detector.sh's session-link filter verbatim"
 
+# ─── 7c. a closed decision is appended to the decisions-of-record ledger ──
+# "不要再提…", "别再问", "我说过了", "I already told you", "it is paused": the owner
+# closing a question. It lived in one repository's memory and came back in
+# another (14 re-raises over 8 repositories, measured 2026-12-07), so the hook
+# appends one line to ~/.claude/decisions-of-record.md, which session-context.sh
+# loads in every later session whose directory the line's scope names. Vendor
+# names and paths are synthetic.
+section "correction-detector — a closed decision goes to the decisions ledger"
+LEDGER="$HOME/.claude/decisions-of-record.md"
+PROJD="$HOME/work/app-d"; mkdir -p "$PROJD/.git"; echo "# d" > "$PROJD/CLAUDE.md"
+# decide <prompt> [hook] [dir] — the injected notice for a prompt typed in <dir>.
+decide() {
+  correct_in "$1" "sess-decide" | CLAUDE_PROJECT_DIR="${3:-$PROJD}" bash "${2:-$CORRECTION_HOOK}" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null
+}
+dec_lines() { if [[ -f "$LEDGER" ]]; then grep -c '^[0-9]\{4\}-' "$LEDGER" | tr -d ' '; else echo 0; fi; }
+rm -f "$LEDGER"
+CTXD=$(decide '我之前跟你说过了，不要再提 VendorQ 了')
+assert_eq "$(dec_lines)" "1" "a closed decision appends one ledger line"
+assert_contains "$(tail -1 "$LEDGER")" " | ~/work/app-d | (auto, unreviewed) 我之前跟你说过了，不要再提 VendorQ 了 |" \
+  "the line is dated, scoped to this project with ~ for HOME, and marked unreviewed"
+assert_contains "$CTXD" "one line was appended to $LEDGER" "the notice names the ledger"
+assert_contains "$CTXD" "If the owner is not closing a question, delete the line" "the notice asks for a review of the guess"
+assert_eq "$(stat -c %a "$LEDGER" 2>/dev/null || stat -f %Lp "$LEDGER")" "600" "a new ledger is private (0600)"
+assert_contains "$(head -2 "$LEDGER")" "YYYY-MM-DD | scope | decision | never-mention terms" "a new ledger opens with its format"
+CTXD=$(decide '我之前跟你说过了，不要再提 VendorQ 了')
+assert_eq "$(dec_lines)" "1" "the same decision again is not appended twice"
+assert_contains "$CTXD" "is already in $LEDGER for this project" "a repeat says the line is already there"
+# 别再问 and 我说过 hold no PATTERNS trigger: the decision opens the gate itself.
+_h0=$(_lines "$HISTORY")
+assert_contains "$(decide '这个别再问了')" "keyword: '别再问'" "别再问 (stop asking) fires on its own"
+assert_eq "$(_lines "$HISTORY")" "$(( _h0 + 1 ))" "and is recorded in the history like any correction"
+assert_contains "$(decide 'stop asking about the old site, I already told you')" "keyword: 'stop asking'" "an English closing phrase fires"
+assert_contains "$(decide 'that project is paused')" "keyword: 'project is paused'" "a paused workstream fires"
+assert_eq "$(dec_lines)" "4" "each of those appended its own line"
+_n0=$(dec_lines)
+assert_eq "$(decide '我说过的那个文件在哪')" "" "我说过的 (the one I mentioned) refers back and does not fire"
+assert_eq "$(decide '我又提交了一次')" "" "又提交 (committed again) is not 又提 (raised again)"
+assert_eq "$(decide '训练暂停了，看看日志')" "" "a paused job is a status, not a decision"
+assert_not_contains "$(decide '不要用 mock，用真实数据')" "decisions-of-record" "an ordinary correction gets no ledger notice"
+assert_eq "$(dec_lines)" "$_n0" "neither of those touches the ledger"
+# What is persisted: redacted, paste stripped, one line, `|` replaced, bounded.
+_key="sk-ant-$(head -c 48 < /dev/zero | tr '\0' 'k')"
+decide "不要再提醒我换 key 了 $_key" >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "$_key" "a credential in the prompt never reaches the ledger"
+assert_contains "$(tail -1 "$LEDGER")" "不要再提醒我换 key 了" "the rest of that prompt does"
+decide "$(printf '别再问 a|b <pasted_content id="p1">PASTE-SENTINEL</pasted_content>\nsecond line')" >/dev/null
+_last=$(tail -1 "$LEDGER")
+assert_not_contains "$_last" "PASTE-SENTINEL" "pasted content stays out of the ledger"
+assert_contains "$_last" "别再问 a/b second line |" "a multi-line prompt is one line, its | replaced"
+assert_eq "$(tr -cd '|' <<< "$_last" | wc -c | tr -d ' ')" "3" "the line keeps exactly the three field separators"
+decide "别再问 $(head -c 1000 < /dev/zero | tr '\0' 'w')" >/dev/null
+_text=$(tail -1 "$LEDGER" | awk -F' [|] ' '{print $3}')
+if [[ ${#_text} -gt 150 && ${#_text} -le 225 ]]; then pass "a long prompt is clipped (${#_text} characters with the marker)"
+else fail "a long prompt is clipped" "got ${#_text} characters"; fi
+# Bounded file; private conversations and workers never write.
+_n1=$(dec_lines)
+PROJDC="$HOME/work/app-conv"; mkdir -p "$PROJDC/.git" "$PROJDC/.claude"; touch "$PROJDC/.claude/conversation-mode"
+decide '别再问这个了，CONV-SENTINEL' "" "$PROJDC" >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "CONV-SENTINEL" "a conversation-mode project writes nothing to the ledger"
+correct_in '别再问这个了，WORKER-SENTINEL' "sess-w" | CLADE_WORKER_TASK_ID=batch-1 CLAUDE_PROJECT_DIR="$PROJD" \
+  bash "$CORRECTION_HOOK" >/dev/null 2>&1
+assert_not_contains "$(cat "$LEDGER")" "WORKER-SENTINEL" "a dispatched worker writes nothing to the ledger"
+cp "$LEDGER" "$TMP_ROOT/ledger.keep"
+head -c 70000 < /dev/zero | tr '\0' '#' >> "$LEDGER"
+decide '别再问这个了，FULL-SENTINEL' >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "FULL-SENTINEL" "a ledger past 64 KiB takes no more lines"
+rm -f "$LEDGER"
+# The seam: the line one hook appends, the other shows, in this project only.
+rm -rf "${PROJD:?}/.git"; git init -q "$PROJD" >/dev/null 2>&1   # a real repository now: session-context.sh needs one
+PROJO="$HOME/work/app-o"; git init -q "$PROJO" >/dev/null 2>&1
+decide '我之前跟你说过了，不要再提 VendorS 了' >/dev/null
+sc_out() { echo '{}' | CLAUDE_PROJECT_DIR="$1" bash "$REPO_ROOT/configs/hooks/session-context.sh" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.additionalContext // ""'; }
+assert_contains "$(sc_out "$PROJD")" "(auto, unreviewed) 我之前跟你说过了，不要再提 VendorS 了" \
+  "the next session in this project is shown the decision"
+assert_not_contains "$(sc_out "$PROJO")" "VendorS" "a session in another project is not"
+
 # ─── 8. mutations: each guard of §3i–§3k and §5e, removed, turns its case red ──
 # A case that cannot fail is not evidence. Each mutant below is a copy of the
 # hook with ONE guard deleted, placed beside the real lib/ and scripts/ so it
@@ -1209,6 +1287,67 @@ else anchor_lost "$_m"; fi
 _m="a reworded comment (no-op control)"
 if M=$(mutant "$CORRECTION_HOOK" m-noop.sh 'A tag question asks; it does not reject' 'A tag question asks, it does not reject'); then
   assert_eq "$(fires_with "$M" '所以我们已经有单独的仓库了，对不对？')" "" "control mutant ($_m): the tag question stays silent"
+else anchor_lost "$_m"; fi
+
+# §7c: each decisions-ledger guard, removed, turns its case red.
+rm -f "$LEDGER"
+_m="the decision opening the gate"
+if M=$(mutant "$CORRECTION_HOOK" m-dgate.sh '  MATCHED=true
+  MATCHED_TERM="$DECISION_TERM"' ':'); then
+  assert_eq "$(fires_with "$M" '这个别再问了')" "" "mutant without $_m: 别再问 is silent again"
+else anchor_lost "$_m"; fi
+_m="the ledger append"
+if M=$(mutant "$CORRECTION_HOOK" m-dappend.sh '_dline=$(_cd_append_decision "$DECISIONS_FILE"' '_dline=$(: "$DECISIONS_FILE"'); then
+  decide '不要再提 VendorM 了' "$M" >/dev/null
+  assert_eq "$(dec_lines)" "0" "mutant without $_m: nothing reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the duplicate check"
+if M=$(mutant "$CORRECTION_HOOK" m-ddup.sh 'grep -qF -- " | ${scope} | ${text} |" "$f" 2>/dev/null && return 2' ':'); then
+  decide '不要再提 VendorM 了' "$M" >/dev/null; decide '不要再提 VendorM 了' "$M" >/dev/null
+  assert_eq "$(dec_lines)" "2" "mutant without $_m: the same decision is appended twice"
+else anchor_lost "$_m"; fi
+rm -f "$LEDGER"
+_m="the size cap"
+if M=$(mutant "$CORRECTION_HOOK" m-dcap.sh '[[ "${size:-0}" -lt 65536 ]] || return 1' ':'); then
+  head -c 70000 < /dev/zero | tr '\0' '#' > "$LEDGER"
+  decide '别再问这个了，CAP-SENTINEL' "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "CAP-SENTINEL" "mutant without $_m: a full ledger keeps growing"
+else anchor_lost "$_m"; fi
+rm -f "$LEDGER"
+_m="the field-separator replacement"
+if M=$(mutant "$CORRECTION_HOOK" m-dpipe.sh '  _dtext="${_dtext//|//}"' ':'); then
+  decide '别再问 a|b' "$M" >/dev/null
+  assert_eq "$(tail -1 "$LEDGER" | tr -cd '|' | wc -c | tr -d ' ')" "4" "mutant without $_m: a | in the prompt adds a field"
+else anchor_lost "$_m"; fi
+_m="the paste strip"
+if M=$(mutant "$CORRECTION_HOOK" m-dpaste.sh '_dtext="$(_strip_pasted "$PROMPT_SAFE")"' '_dtext="$PROMPT_SAFE"'); then
+  decide '别再问 <pasted_content id="p2">PASTE2-SENTINEL</pasted_content>' "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "PASTE2-SENTINEL" "mutant without $_m: pasted text reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the redaction"
+if M=$(mutant "$CORRECTION_HOOK" m-dredact.sh '_dtext="$(_strip_pasted "$PROMPT_SAFE")"' '_dtext="$(_strip_pasted "$PROMPT")"'); then
+  decide "不要再提醒我换 key 了 $_key" "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "$_key" "mutant without $_m: the credential reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the 200-character clip"
+if M=$(mutant "$CORRECTION_HOOK" m-dclip.sh '[[ ${#_dtext} -gt 200 ]] && _dtext="${_dtext:0:200}…"' ':'); then
+  decide "别再问 $(head -c 1000 < /dev/zero | tr '\0' 'v')" "$M" >/dev/null
+  _t=$(tail -1 "$LEDGER" | awk -F' [|] ' '{print $3}')
+  if [[ ${#_t} -gt 225 ]]; then pass "mutant without $_m: the whole prompt reaches the ledger (${#_t})"
+  else fail "mutant without $_m: the whole prompt reaches the ledger" "got ${#_t}"; fi
+else anchor_lost "$_m"; fi
+_m="the append sitting below the conversation-mode exit"
+if M=$(mutant "$CORRECTION_HOOK" m-dconv.sh 'if [[ -f "$PROJECT/.claude/conversation-mode" ]] \' 'if false \'); then
+  decide '别再问这个了，CONV2-SENTINEL' "$M" "$PROJDC" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "CONV2-SENTINEL" "mutant without $_m: a conversation reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the 提交 deletion"
+if M=$(mutant "$CORRECTION_HOOK" m-dcommit.sh '"${SCAN//提交/}"' '"$SCAN"'); then
+  assert_contains "$(fires_with "$M" '我又提交了一次')" "keyword: '又提'" "mutant without $_m: 又提交 fires as a closed decision"
+else anchor_lost "$_m"; fi
+_m="the particle after 我说过"
+if M=$(mutant "$CORRECTION_HOOK" m-dshuo.sh '说过(了|啊|吧|，|,|。|[.]|!|！| |$)' '说过'); then
+  assert_contains "$(fires_with "$M" '我说过的那个文件在哪')" "keyword: '我说过'" "mutant without $_m: a back-reference fires"
 else anchor_lost "$_m"; fi
 
 # ─── Summary ─────────────────────────────────────────────────────────

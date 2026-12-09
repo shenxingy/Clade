@@ -99,6 +99,13 @@ The table supplies the verdict and sources, and a number strip only when the
 reader's question is quantitative. Qualitative observations belong here too;
 nothing on the page cites a number that is not in it.
 
+A detection, recall, TPR or accuracy number — a model, a rule set, a vendor, a
+judge — follows `references/eval-report.md`: its false-positive side in the
+same sentence or table row, measured at the deployed decision logic, on
+negatives that include the benign process making the same trace, with n
+counted distinct and held-out exposure stated. The lint refuses a detection
+rate printed without its false-positive side (`eval-claim`).
+
 ### Step 2 — The spine
 
 Read the selected spine in `references/spines.md`; use its questions to order
@@ -309,7 +316,9 @@ this body is the Codex-facing summary.
    reader's question through `references/spines.md` to choose the type and
    container; resolves the organisation's design system.
 2. Collects every number with its source, population, window and date, and
-   grades each claim verified / inferred / speculation.
+   grades each claim verified / inferred / speculation. A detection, recall or
+   accuracy number follows `references/eval-report.md`: its false-positive
+   side at the deployed decision logic, distinct n, held-out exposure.
 3. Uses the selected spine as question coverage, combining short answers and
    choosing only relevant parts from `references/anatomy.md`. Argued pages
    open with the lead block (`id="bottom-line"`) directly under the headline:
