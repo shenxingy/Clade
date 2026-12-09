@@ -300,7 +300,7 @@ Theme is saved to `~/.claude/.statusline-theme` and persists across sessions.
 | 1h – 24h | hours | `18h`, `9h` |
 | < 1h | minutes | `45m`, `12m` |
 
-**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. No extra setup needed.
+**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. The cache also records a truncated hash of the logged-in account (`oauthAccount` from that dir's `.claude.json`, `~/.claude.json` for the primary), and a re-login to another account inside one profile deletes it. No extra setup needed.
 
 ### Task Time
 
@@ -416,7 +416,7 @@ clade/
 │   ├── hooks/               # 36 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 80 Python utilities
+│   └── scripts/             # 45 shell + 81 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER
