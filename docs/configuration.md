@@ -17,10 +17,11 @@
 9. [Add a correction rule manually](#add-a-correction-rule-manually)
 10. [Keep corrected sessions](#keep-corrected-sessions)
 11. [Conversation-mode projects](#conversation-mode-projects)
-12. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
-13. [Add a new hook](#add-a-new-hook)
-14. [Add a new agent](#add-a-new-agent)
-15. [Add a new skill](#add-a-new-skill)
+12. [Dotfiles sync store](#dotfiles-sync-store)
+13. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
+14. [Add a new hook](#add-a-new-hook)
+15. [Add a new agent](#add-a-new-agent)
+16. [Add a new skill](#add-a-new-skill)
 
 ---
 
@@ -749,6 +750,107 @@ hold those files back too, and the log is where that shows up.
 Measured on the repository this was written for: 103 rules, 90,172 characters,
 had been promoted into the CLAUDE.md loaded by every chat, and 13 of them
 recorded that an earlier rule had not prevented the same mistake.
+
+## Dotfiles sync store
+
+Moved from the repository `CLAUDE.md` on 2026-12-08, where it was the section
+"The dotfiles sync store — a THIRD remote, and it was eating data". `CLAUDE.md`
+keeps the current rules and points here for how each piece works and the
+incidents behind it. The text below is unchanged apart from the subheadings.
+What keeps private content out of the store is in
+[Private stays on this machine](#private-stays-on-this-machine).
+
+### A third remote
+
+`~/.claude/{skills,hooks,scripts,corrections}` can be symlinks into a sync store
+(`~/.claude/.sync-config` → `SYNC_DIR`) that is **its own git repository with its
+own GitHub remote**. So "everything is pushed" has three answers, not one: this
+repo's `origin`, the machines in `~/.claude/fleet.conf`, and that store. Nothing
+said so, which is how the next defect went unseen for months.
+
+### Conflict markers and lost appends (found 2026-09-17)
+
+`sync-push.sh` ran `git pull --rebase --autostash` and, on conflict,
+`git merge -X ours`. Two failures compounded:
+
+- The **autostash pop** (not the rebase) writes `<<<<<<< Updated upstream` /
+  `>>>>>>> Stashed changes` into the working tree, and `git rebase --abort` does
+  not clean that. The next run's `git add -A` committed the markers; the run
+  after conflicted on a file that already held them, so they NESTED. Found
+  2026-09-17: 11 marker lines two deep in `corrections/rules.md`, a file injected
+  into every session's context. `correction-detector.sh` already carried a
+  self-heal for exactly this in `stats.json` — the symptom was patched twice and
+  the producer never was.
+- **`-X ours` on an append-only log discards the other machine's appends.**
+  Measured: 191 rule disappearances from `corrections/rules.md`, every one inside
+  a `sync:` or `Merge` commit and **not one** inside an audit/promote commit,
+  which is what a deliberate retirement looks like. 178 rules survived only in
+  git history; they are now parked in `corrections/rules-archive.md`.
+
+Fixed by `.gitattributes merge=union` on the append-only files (verified to keep
+both sides where `-X ours` dropped one), plus a guard that refuses to commit any
+file carrying conflict markers. Both pinned by `tests/test-hooks.sh`. A merge
+`-X ours` cannot settle (a modify/delete) is aborted before the run records
+`unresolved-conflict`, so the next run is not refused on unmerged paths; an abort
+that itself fails records `merge-abort-failed` (`tests/test-memory-sync-breaker.sh`).
+
+### The per-host circuit breaker
+
+**A per-host circuit breaker stops a wedged store from spawning endless pushes.**
+`sync-push.sh` records conflict, staging, commit and push failures as one
+`<epoch> <count> <reason>` line in `~/.claude/.sync-push-backoff` (outside every
+synced directory). `memory-sync.sh` checks it before all topic gates: the window
+starts at 30 minutes, doubles per failure to 24 hours, then admits one claimed
+probe; the claim timestamp is the last probe time. Success clears it, and a manual
+`sync-push.sh` always runs. An empty-index run stays offline unless HEAD is ahead
+of its upstream or backoff exists. Tests override the window and clock with
+`CLADE_SYNC_PUSH_BACKOFF_BASE_SECONDS`, `CLADE_SYNC_PUSH_BACKOFF_MAX_SECONDS` and
+`CLADE_SYNC_PUSH_BACKOFF_NOW`. `tests/test-memory-sync-breaker.sh` uses temporary
+stores and remotes, and mutates every breaker guard.
+
+### Project auto-memory: `sync-link-projects.sh`
+
+**Project auto-memory reaches the store only through `sync-link-projects.sh`**
+(run by `sync-pull.sh` at every session start). Until 2026-11-06 it never did:
+the linker matched projects by basename with `find -name` (so `clade` resolved
+to some repository's `.git/clade`), wrote links without the leading `-` Claude
+Code's slugs carry, died under `set -e` after its first entry, and never moved a
+local memory directory into the store. On the author's main host that left 24
+non-empty memory directories, including the one this repository's sessions
+load, with no git history. It now scans `~/.claude/projects`,
+`$CLAUDE_CONFIG_DIR/projects` and every `~/.claude-profiles/*/projects`, and
+adopts a real memory directory into `projects-memory/<key>/` (verified by cksum,
+original kept as `memory.pre-sync-<stamp>`). A normalised `origin` at a physical
+repository root (not a subdirectory or linked worktree) makes the key `repo-…`:
+`.project-remote` holds the identity and `.project-paths` appends one relative
+path per hostname and checkout, so every checkout on every machine keeps a link
+to the shared memory; stale lines stay because a missing NFS path is not proof
+of deletion. Without an origin the old path key and `.project-path` remain.
+A local path-keyed entry with an origin is union-copied to the remote entry;
+a differing same-name file blocks it, and success leaves the old entry with
+`.migrated-to`, preserves its old link beside the new one, and never deletes
+store content. The linker prunes wrong links and links each active entry at every
+matching slug Claude Code reads. Origin discovery builds one deduplicated index
+of candidate roots per run, skipping non-HOME slugs before decoding and checking
+the budget between slugs. A partial index still supplies matches; an entry with
+no match in an incomplete index is deferred, not called absent. A private project
+is skipped in every pass, and a link it already has is replaced by a local copy
+without linker metadata. It commits whenever `projects-memory/` has anything
+uncommitted, so a commit lost to a killed run or a held lock is made next time.
+A store copy that differs is a conflict: written to
+`~/.claude/.sync-memory-conflicts`, which `sync-health.sh` prints at session
+start, and once a day to `~/.claude/.sync-conflicts.log`. The hook it runs in
+times out at 30 s, so adoption and migration defer after
+`CLADE_SYNC_LINK_BUDGET` seconds (default 10), discovery stops between slugs,
+and the next session resumes.
+Run `bash configs/scripts/sync-link-projects.sh --dry-run` to see what it would
+do on a machine. Pinned by `tests/test-sync-link-projects.sh` and
+`tests/test-sync-link-projects-remote.sh`.
+
+### Checking whether things are synced
+
+**When asked whether things are synced, check all three.** A clean `git status`
+here says nothing about the other two.
 
 ## Adjust quality gate thresholds
 
