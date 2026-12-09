@@ -562,6 +562,12 @@ def _build_fixture(root: Path) -> None:
          "input": {"file_path": "/z", "edits": [{"new_string": "ab"}, {"new_string": "cde"}]}}])
     _write(proj / "sb.jsonl", b)
     _write(proj / "sb-fork.jsonl", b[:2] + [_compact("cb1", "2026-11-10T00:01:00Z", 317_000, 30_000)])
+    # Files are read oldest first (transcripts._find), so the repeated call is credited to whichever file is
+    # older. Written in the same clock tick, the two tie, and the path breaks it the fork's way ("-" < "."): the
+    # fork took the call and became a second session on one host and not on another. The fork is the copy,
+    # made later: say so.
+    t = (proj / "sb.jsonl").stat().st_mtime
+    os.utime(proj / "sb-fork.jsonl", (t + 60, t + 60))
     # Subagents: B's Workflow agent and plain agent, A's agent with no meta, an orphan whose lead was never read.
     _write(proj / "sb" / "subagents" / "workflows" / "wf_1" / "agent-w1.jsonl",
            _call("mw1", "2026-11-11T00:00:00Z", 350_000, 9, [_edit("tw1", "q" * 7)])
