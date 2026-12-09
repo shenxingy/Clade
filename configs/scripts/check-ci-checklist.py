@@ -70,6 +70,10 @@ ARTEFACT_PATTERNS = (
     # new kind of gate lands without its pattern: this script stayed green with
     # the checklist missing it.
     re.compile(r"\b(mypy)\b"),
+    # The web-lint job's gate. `npm run lint` runs eslint through the
+    # package.json script, so the word `eslint` never appears in ci.yml and a
+    # pattern on it would match nothing — the ruff blind spot again.
+    re.compile(r"(npm run lint)"),
 )
 
 # ARTEFACT_PATTERNS is an ALLOWLIST, and that is this check's own blind spot:

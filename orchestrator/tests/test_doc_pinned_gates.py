@@ -11,6 +11,8 @@ synthetic trees.
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -157,6 +159,61 @@ def test_ci_checklist_fails_when_the_doc_is_missing(tmp_path):
     result = _run(script, cwd=tmp_path)
     assert result.returncode == 1
     assert "docs/ci-gates.md is missing" in result.stderr
+
+
+# The web-lint job runs eslint through `npm run lint`, so the word `eslint`
+# never reaches ci.yml. Without a pattern for that command the job would be
+# invisible to the checklist check, which is how the ruff step once landed
+# undocumented while the check stayed green.
+
+_WEB_LINT_WORKFLOW = _WORKFLOW + """\
+  web-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lint orchestrator web UI
+        run: |
+          cd orchestrator/web
+          npm ci
+          npm run lint
+"""
+
+
+def test_ci_checklist_names_the_web_lint_job_the_doc_omits(tmp_path):
+    script = _ci_tree(tmp_path, "# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n",
+                      workflow=_WEB_LINT_WORKFLOW)
+    result = _run(script, cwd=tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "npm run lint  (enforced by ci.yml:web-lint)" in result.stderr
+
+
+def test_ci_checklist_passes_when_the_doc_names_the_web_lint_job(tmp_path):
+    doc = ("# CI gates\n\n## CI (GitHub Actions)\n\nbash tests/test-foo.sh\n"
+           "(cd orchestrator/web && npm ci && npm run lint)\n")
+    script = _ci_tree(tmp_path, doc, workflow=_WEB_LINT_WORKFLOW)
+    result = _run(script, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_web_lint_job_runs_an_eslint_the_lockfile_installs():
+    # The 2026-09-02 audit found `npm run lint` calling an eslint that was in no
+    # package.json or lockfile, so it had never run. Pin the whole path CI takes:
+    # the job runs the script from orchestrator/web, the script runs eslint and
+    # fails on warnings, and `npm ci` installs eslint and every plugin the
+    # config imports from the lockfile.
+    workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = re.split(r"\n  [a-z][\w-]*:\n", workflow.split("\n  web-lint:\n", 1)[1])[0]
+    assert "cd orchestrator/web" in job and "npm ci" in job and "npm run lint" in job, job
+
+    web = REPO / "orchestrator" / "web"
+    script = json.loads((web / "package.json").read_text(encoding="utf-8"))["scripts"]["lint"]
+    assert script.split()[0] == "eslint" and "--max-warnings 0" in script, script
+
+    config = (web / "eslint.config.js").read_text(encoding="utf-8")
+    imported = re.findall(r"^import \w+ from '([^']+)'", config, re.M)
+    assert len(imported) >= 5, imported  # the regex still reads the imports
+    locked = json.loads((web / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for name in ["eslint", *imported]:
+        assert f"node_modules/{name}" in locked, f"{name} is not in package-lock.json"
 
 
 # A suite CI runs and the doc lists, but that is not in the tree, used to pass:
