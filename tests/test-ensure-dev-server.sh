@@ -383,6 +383,18 @@ TESTS_RUN=$((TESTS_RUN + 1))
 log_marked silent "$P9" && pass "silent: no second server started on the held port" \
   || fail "silent: no second server started on the held port" "the marker is gone: a start opened the log"
 
+# A probe that times out before it connects (curl itself starved of CPU)
+# says nothing about the port, and must not make the call wait out the budget
+# for a server that is not there. A curl that always times out unconnected:
+SLOWCURL="$SANDBOX/slowcurl-bin"
+mkdir -p "$SLOWCURL"
+printf '#!/bin/sh\nprintf 0.000000\nexit 28\n' > "$SLOWCURL/curl"
+chmod +x "$SLOWCURL/curl"
+OUT9D=$(with_timeout 20 env PATH="$SLOWCURL:$PATH" CLADE_DEV_SERVER_WAIT=60 bash "$SCRIPT" "$PORT3" "$P3")
+RC9D=$?
+assert_eq "$RC9D" "1" "unconnected timeout: no wait, exits 1 at once"
+assert_contains "$OUT9D" "STATUS=unreachable" "unconnected timeout: reports STATUS=unreachable"
+
 # ─── 9. The start's wait reads its own result ─────────────────────────
 # The wait loop broke on the first answer and then probed once more to decide;
 # on a busy host that second probe timed out and a server that had just

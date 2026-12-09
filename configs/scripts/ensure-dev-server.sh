@@ -24,9 +24,10 @@
 # Exit code: 0 = reachable (reused or freshly started), 1 = unreachable.
 #
 # A server that holds the port but does not answer within one 2 s probe (curl
-# timed out: a server starved of CPU on a loaded host) is waited for, up to
-# CLADE_DEV_SERVER_WAIT seconds (default 30), and never restarted: a second
-# server on a port a live one holds can only fail to bind. Until 2026-12-08 two
+# connected and then timed out: a server starved of CPU on a loaded host) is
+# waited for, up to CLADE_DEV_SERVER_WAIT seconds (default 30), and never
+# restarted: a second server on a port a live one holds can only fail to
+# bind. Until 2026-12-08 two
 # slow probes sent a reuse down the start path: on a gate host at load ~113 the
 # call ran into its caller's 10 s timeout, and under a stalled server it
 # reported STATUS=started with the pid of a duplicate that had already died of
@@ -53,16 +54,21 @@ PORT="${PORT:-3000}"
 READY_WAIT="${CLADE_DEV_SERVER_WAIT:-30}"
 case "$READY_WAIT" in ''|*[!0-9]*) READY_WAIT=30 ;; esac
 
-# probe_port: one request. 0 = it answered, 2 = something holds the port and
-# did not answer within 2 s (curl exit 28, a timeout), 1 = anything else,
-# such as nothing listening (exit 7).
+# probe_port: one request. 0 = it answered; 2 = the connection was made but no
+# answer came within 2 s (curl exit 28 with a connect time above zero), so
+# something holds the port; 1 = anything else, such as nothing listening
+# (exit 7). A timeout before the connection was made (curl itself got no CPU)
+# says nothing about the port, and counts as 1, as every failure did before.
 probe_port() {
-  curl -sf -o /dev/null --max-time 2 "http://localhost:$PORT" 2>/dev/null
-  case $? in
-    0) return 0 ;;
-    28) return 2 ;;
-    *) return 1 ;;
-  esac
+  local _connect _rc
+  _connect=$(curl -sf -o /dev/null -w '%{time_connect}' --max-time 2 \
+               "http://localhost:$PORT" 2>/dev/null)
+  _rc=$?
+  [ "$_rc" -eq 0 ] && return 0
+  if [ "$_rc" -eq 28 ]; then
+    case "$_connect" in *[1-9]*) return 2 ;; esac
+  fi
+  return 1
 }
 
 # wait_for_answer SECS: probe until the port answers (0), stops being held (1),
