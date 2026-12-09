@@ -670,6 +670,9 @@ section "stop-check does not nag while subagents are writing"
 # The 2026-09-02 audit session took 76 stop-hook interrupts while ten agents
 # were mid-write, refused all 76 because committing an agent's half-finished
 # files would be wrong, and got nothing but noise. These pin the fix.
+# A worker marker inherited from a dispatching runner would silence the hook
+# (case 6), so the cases that expect a block run without it.
+unset CLADE_WORKER_TASK_ID
 
 SC_HOME="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck.XXXXXX")"
 SC_REPO="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck-repo.XXXXXX")"
@@ -756,6 +759,33 @@ printf '%s' "{\"session_id\":\"$SC_SESSION-b\"}" \
   | CLAUDE_PROJECT_DIR="$SC_REPO" bash "$REPO_ROOT/configs/hooks/session-baseline.sh"
 assert_eq "$(cat "$SC_REPO/.claude/sessions/$SC_SESSION-b.blockers" 2>/dev/null)" "$OTHER"$'\n'"$MINE" \
   "session-baseline snapshots the open blocker headings, sorted"
+
+# 6. A dispatched worker (CLADE_WORKER_TASK_ID set) is never blocked: it is
+#    headless, its runner owns delivery, and Kimi turns exit 2 into a
+#    continuation that can push a "do not commit" worker to commit (TODO T3819).
+#    Same tree as case 5: new dirt and a new blocker, so it blocks without it.
+sc_run_worker() {   # $1 = hook to run
+  rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
+  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
+      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 \
+        CLADE_WORKER_TASK_ID="batch-20261208-1" bash "$1" 2>&1 )
+}
+out=$(sc_run_idle); rc=$?
+assert_eq "$rc" "2" "control: without the worker marker this tree blocks"
+out=$(sc_run_worker "$STOP_CHECK"); rc=$?
+assert_eq "$rc" "0" "a dispatched worker's stop is allowed"
+assert_eq "$out" "" "and gets no block, continuation or message"
+assert_eq "$(ls "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts" 2>/dev/null)" "" \
+  "and spends no circuit-breaker attempt"
+# Mutation: with the early return removed the worker is blocked again.
+SC_MUT="$SC_HOME/stop-check-mutant.sh"
+sed 's/^if \[\[ -n "\${CLADE_WORKER_TASK_ID:-}" \]\]; then$/if false; then/' "$STOP_CHECK" > "$SC_MUT"
+if cmp -s "$STOP_CHECK" "$SC_MUT"; then
+  fail "mutant: the worker early return was not found in stop-check.sh" "anchor moved"
+else
+  out=$(sc_run_worker "$SC_MUT"); rc=$?
+  assert_eq "$rc" "2" "mutant without the worker early return blocks the worker again"
+fi
 
 rm -rf "$SC_HOME" "$SC_REPO"
 
