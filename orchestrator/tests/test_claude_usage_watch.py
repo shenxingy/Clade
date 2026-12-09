@@ -547,3 +547,28 @@ def test_the_primary_account_is_read_from_home_claude_json(tmp_path, monkeypatch
     mod.run()
     assert under_a and sent == [f"Bearer {PRIMARY_TOKEN}"]
     assert capsys.readouterr().out == ""
+
+
+def test_a_legacy_config_json_names_the_account_before_claude_json(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Claude Code reads oauthAccount from <config dir>/.config.json while that
+    legacy file exists and is non-empty, and from .claude.json otherwise."""
+    home, profile = tmp_path / "home", tmp_path / "profiles" / "work"
+    _fake_creds(profile / ".credentials.json", PROFILE_TOKEN)
+    _login(profile, ACCOUNT_B)                                  # .claude.json: B
+    (profile / ".config.json").write_text(json.dumps({"oauthAccount": ACCOUNT_A}))
+    _write_under(monkeypatch, home, profile, 40.0)              # written under A
+
+    mod, sent = _load_under(monkeypatch, home, profile, api=None)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+    assert sent == [], "the legacy file still names A: its fresh cache must be reused"
+    assert capsys.readouterr().out
+
+    (profile / ".config.json").unlink()                         # now .claude.json's B
+    mod, sent = _load_under(monkeypatch, home, profile, api=None)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    mod.run()
+    assert sent == [f"Bearer {PROFILE_TOKEN}"], "B must refetch, not reuse A's cache"
+    assert capsys.readouterr().out == ""
