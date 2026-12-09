@@ -83,8 +83,12 @@ def test_ci_local_accepts_the_dispatchers_command_line(monkeypatch):
     assert ns.json is True
 
 
+def help_run(argv: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+
+
 def help_text(argv: list[str]) -> str:
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    out = help_run(argv)
     return out.stdout + out.stderr
 
 
@@ -118,9 +122,15 @@ def test_each_agent_cli_takes_the_flags_its_adapter_passes(runtime, tmp_path):
         pytest.skip(f"{runtime} is not installed here")
     flags = adapter_flags(runtime, tmp_path)
     assert flags, f"the {runtime} adapter passes no flags: the comparison below would prove nothing"
-    text = help_text(HELP[runtime])
+    out = help_run(HELP[runtime])
+    text = out.stdout + out.stderr
     missing = [f for f in flags if f not in text]
-    assert not missing, f"the installed {runtime} no longer documents {missing}"
+    # Twice on loaded gate hosts (2026-12-08) claude's help lacked flags a rerun
+    # found, and 40 parallel runs here never did: say what was read, not only what
+    # was missing, so the next occurrence names its cause.
+    assert not missing, (f"the installed {runtime} no longer documents {missing}; "
+                         f"{shutil.which(runtime)} exited {out.returncode} with "
+                         f"{len(out.stdout)}+{len(out.stderr)} bytes, starting: {text[:400]!r}")
 
 
 # ─── Settings ─────────────────────────────────────────────────────────
