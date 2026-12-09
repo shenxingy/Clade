@@ -457,6 +457,28 @@ drops) it prints the default point, not one computed from the dropped value. A m
 `retire_from_cc_version`: the next install at or above that version removes the
 Clade-owned value and only that.
 
+**Measuring the trial.** `context-census.py` reads the transcripts of every
+profile and reports, over `--since` days (default 30): subagent transcripts by
+`agentType` (Workflow and plain agents apart), main and subagent compactions with
+their `preTokens`, input volume per main session, and the trial's exploratory
+proxy 8 (thinking tokens and edit size per API call, binned by that call's context
+tokens). `--split-at` reports sessions started before and after an instant apart,
+since a session reads the window once, when it starts; a subagent goes with its
+lead session. It is report-only and never a rollback signal.
+
+```bash
+python3 ~/.claude/scripts/context-census.py                            # 30 days, every profile
+python3 ~/.claude/scripts/context-census.py --split-at <enable time, ISO>
+python3 ~/.claude/scripts/context-census.py --snapshot --json > /dev/null  # keep a baseline
+python3 ~/.claude/scripts/context-census.py --root <unpacked archive>/projects --now <ISO>
+```
+
+`--snapshot` writes `<config dir>/context-census/census-<date>-<N>d.json` and
+refuses to overwrite one. Claude Code deletes transcripts after 30 days, so a
+baseline older than that is read from an archive with `--root` and `--now`.
+Definitions (what an API call is, the window by record time, what is tallied
+rather than dropped) are in the script's docstring.
+
 **Codex and Kimi: report-only.** `status` reads a few non-secret keys of
 `~/.codex/config.toml` and `~/.kimi-code/config.toml`, prints where each
 compacts, and writes nothing to either.
