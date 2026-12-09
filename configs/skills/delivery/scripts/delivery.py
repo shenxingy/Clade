@@ -429,7 +429,9 @@ def cmd_authorize(args: argparse.Namespace) -> dict[str, Any]:
         previous = dict(state["authorization"])
         for action, authority in changes.items():
             current = previous.get(action, "pending")
-            if current != "pending" and current != authority:
+            # A value outside AUTHORITY_VALUES was recorded before start
+            # validated its flags. It authorizes nothing, so it fills like pending.
+            if current in AUTHORITY_VALUES - {"pending"} and current != authority:
                 raise DeliveryError(
                     f"refusing to replace existing {action} authority "
                     f"{current!r} with {authority!r}"
@@ -1284,10 +1286,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start.add_argument("--create-branch", action="store_true")
     start.add_argument("--allow-dirty", action="store_true")
-    start.add_argument("--push-authority", default="pending")
-    start.add_argument("--pr-authority", default="pending")
-    start.add_argument("--merge-authority", default="pending")
-    start.add_argument("--delete-authority", default="pending")
+    # The same enum authorize takes: publish and merge-plan honour only these
+    # values, and a free-text one recorded here could not be replaced later.
+    for flag in (
+        "--push-authority",
+        "--pr-authority",
+        "--merge-authority",
+        "--delete-authority",
+    ):
+        start.add_argument(flag, default="pending", choices=sorted(AUTHORITY_VALUES))
     start.set_defaults(handler=cmd_start)
 
     show = sub.add_parser("show")

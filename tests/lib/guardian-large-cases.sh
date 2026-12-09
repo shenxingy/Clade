@@ -114,7 +114,7 @@ large_cases() {
   # argument, and the text after the last pkill came from ${COMMAND##*pkill},
   # 40 s on this command; the hook is killed at 5 s. The refusal's first
   # sentence names PAT, so this reason is one the clip does not bound: only
-  # stdin gets it to jq. (The Codex mirror has no pkill rule.)
+  # stdin gets it to jq. The Codex mirror carries the same rule.
   word=$(lg_word 143000)
   t0=$SECONDS
   lg_run sh "pgrep -f $word; pkill -f $word"
@@ -122,6 +122,14 @@ large_cases() {
   lg_ok "shell: a 143,000-character pkill pattern written twice is refused" $? "got $LG_V: ${LG_WHY:0:80}"
   (( SECONDS - t0 < 5 ))
   lg_ok "shell: and decided inside the hook's 5 s timeout" $? "took $((SECONDS - t0)) s"
+  if lg_py; then
+    t0=$SECONDS
+    lg_run py "pgrep -f $word; pkill -f $word"
+    [[ "$LG_V" == BLOCK && "$LG_WHY" == "pkill -f xxx"*" will match the command line of the shell running it, "* ]]
+    lg_ok "codex: the same pattern written twice is refused" $? "got $LG_V: ${LG_WHY:0:80}"
+    (( SECONDS - t0 < 5 ))
+    lg_ok "codex: and decided inside 5 s" $? "took $((SECONDS - t0)) s"
+  fi
 
   # When jq itself fails, the call is still refused: a fixed refusal, or for a
   # rewrite a refusal of the original command.

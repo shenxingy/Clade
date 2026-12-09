@@ -201,8 +201,12 @@ export PATH="$MOCK_BIN:$PATH"
 
 # Initialize a test git repo
 setup_test_repo() {
-  local repo_dir="$TEST_DIR/repo-$$-$RANDOM"
-  mkdir -p "$repo_dir"
+  # mktemp, not repo-$$-$RANDOM: each $(setup_test_repo) is a subshell that
+  # reseeds RANDOM, so two calls could draw the same name and the second would
+  # re-init the first repo (README already committed -> "nothing to commit",
+  # whose status text then became the cd target; hosted main run 2026-12-08).
+  local repo_dir
+  repo_dir=$(mktemp -d "$TEST_DIR/repo-XXXXXX")
   cd "$repo_dir"
   git init -q
   git config user.email "test@example.com"
