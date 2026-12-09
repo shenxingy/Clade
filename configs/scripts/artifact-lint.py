@@ -30,8 +30,10 @@ and still bury what its owner must do or decide under a byline, a contents bar
 and a row of number tiles; `lead` asks for that block first (section "Lead").
 
 Levels: FAIL blocks publishing (a page that cannot be read or does not render
-on the intranet, or whose owner cannot find the lead: what they must do or
-decide); WARN needs a fix or a written reason; INFO is a measurement.
+on the intranet, whose owner cannot find the lead: what they must do or
+decide, or that prints a detection rate without its false-positive side:
+`eval-claim`, in artifact_lint_eval.py beside this file); WARN needs a fix or
+a written reason; INFO is a measurement.
 The page declares its type with `<meta name="artifact-type" content="...">`
 — finding | status | architecture | rca | handoff | decision | reference | worklog |
 landing — and the checks that only make sense for an argued page (claim
@@ -53,6 +55,12 @@ import statistics
 import sys
 from html.parser import HTMLParser
 from typing import Iterable, TypedDict
+
+# The eval-claim check lives in artifact_lint_eval.py beside this file, which
+# had reached 1,435 of the 1,500-line cap. No bytecode is written there.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import artifact_lint_eval  # noqa: E402
 
 # ─── Vocabulary ──────────────────────────────────────────────────────────────
 # Each pattern is a heuristic and is reported as one; the skill's prose is the
@@ -266,6 +274,10 @@ class _Page(HTMLParser):
         self._par = ""
         self.blocks: list[str] = []          # text of every p/li/figcaption, and one per table
         self._block: list[str] = []
+        self.prose: list[str] = []           # the p/li/figcaption blocks outside any table row
+        self.rows: list[str] = []            # each table row, after the first read with that first row (its header)
+        self._trows: list[list[str]] = []    # rows of each open table
+        self._rowbuf: list[str | None] = []  # per open table: its open <tr>'s text, None between rows
         self._tables: list[str] = []         # open tables, cell text aggregated
         self.role_hints: list[str] = []      # id/class of headings and sections
         self.nav_text: list[str] = []        # text of in-page anchor links
@@ -424,6 +436,8 @@ class _Page(HTMLParser):
             self.nav_text.append("")
         elif tag == "table":
             self._tables.append("")
+            self._trows.append([])
+            self._rowbuf.append(None)
         elif tag == "figure":
             self._fig_depth += 1
             self._fig_has_caption = False
@@ -438,6 +452,11 @@ class _Page(HTMLParser):
             self._par_lead = bool(self._lstack) and self._lstack[-1][4]
         if tag in ("p", "li", "td", "th", "figcaption", "dd", "dt", "caption"):
             self._block.append("")
+        if tag == "tr" and self._rowbuf:
+            self._end_row()                  # a <tr> ends the row before it, closed or not
+            self._rowbuf[-1] = ""
+        elif tag in ("td", "th") and self._rowbuf and self._rowbuf[-1] is not None:
+            self._rowbuf[-1] += " | "
         if tag == "svg":
             self._svg_depth += 1
             if self._svg_depth == 1:
@@ -496,6 +515,13 @@ class _Page(HTMLParser):
         elif tag == "table":
             if self._tables:
                 self.blocks.append(self._tables.pop().strip())
+            if self._trows:
+                self._end_row()
+                self._rowbuf.pop()
+                rows = self._trows.pop()
+                self.rows += [r if i == 0 else rows[0] + " || " + r for i, r in enumerate(rows)]
+        elif tag == "tr" and self._rowbuf:
+            self._end_row()
         elif tag == "style":
             self._in_style = False
         elif tag == "script":
@@ -518,6 +544,13 @@ class _Page(HTMLParser):
                 self._tables[-1] += " " + piece      # a rate's count usually sits in another cell
             else:
                 self.blocks.append(piece)
+                if not self._trows:
+                    self.prose.append(piece)
+
+    def _end_row(self) -> None:
+        if self._rowbuf[-1] is not None:
+            self._trows[-1].append(_norm(self._rowbuf[-1]).strip("| "))
+            self._rowbuf[-1] = None
 
     def handle_data(self, data: str) -> None:
         self._lead_data(data)
@@ -538,6 +571,8 @@ class _Page(HTMLParser):
             self._par += data
         if self._block:
             self._block[-1] += data
+        if self._rowbuf and self._rowbuf[-1] is not None:
+            self._rowbuf[-1] += data
         if self._in_nav_a and self.nav_text:
             self.nav_text[-1] += data
 
@@ -825,6 +860,9 @@ def lint_html(html: str, *, declared_type: str | None = None) -> tuple[list[Find
         lvl = "WARN" if share > 0.6 else "INFO"
         add("denominators", lvl, f"{bare}/{pcts} percentages sit in a block with no count beside them (n=, x/y, or a total)")
 
+    # — detection rates: does each carry its false-positive side? —
+    out.extend(artifact_lint_eval.findings(p.prose + [x for _, x in heads], p.rows))
+
     # — figures: publication quality? —
     if n_tables >= 6 and n_figs == 0:
         add("wall-of-tables", "WARN", f"{n_tables} tables and no figure; the one comparison the page turns on deserves a chart")
@@ -865,7 +903,8 @@ def lint_html(html: str, *, declared_type: str | None = None) -> tuple[list[Find
 _PREFIX = re.compile(r"^(person|declared):")
 
 SURVEY_IDS = ("lead", "title-claim", "deck", "as-of", "headings-claim", "key-terms", "why", "method",
-              "limits", "next", "sources", "wall-of-tables", "figcaption", "external-refs", "theme", "toc")
+              "limits", "next", "sources", "wall-of-tables", "figcaption", "external-refs", "theme", "toc",
+              "eval-claim")
 
 
 def survey(root: str, aliases: dict[str, str], min_n: int = 5) -> tuple[list[Row], str]:
@@ -945,7 +984,7 @@ set of 24 frauds and 474 controls reproduces the 0.983 AUC exactly, and at the 1
 0 of 24; on the 31,903-row test split it is the same model as its control.</p>
 <p><strong>Needs you:</strong> approve scoring it on the customer's real fraud set by 2026-09-30.</p></section>
 <p>The v9 document-fraud model, re-scored on 24 held-out frauds and 474 controls: its 0.983 AUC comes from
-ranking the pipeline's artefacts, not the tampering, and at the 1% operating point it catches none of the 24.
+ranking the pipeline's artefacts, not the tampering, and at the 1% FPR operating point it catches none of the 24.
 That holds for this self-made set only; the customer's real fraud has not been scored.</p>
 <h2 id="a">Ranking inside the set is not detection at the threshold.</h2>
 <p>Recall 30.9% of 12,152 forgeries at 1% real-clean FPR (n=1,921), against 33.4% for v8.</p>
@@ -1017,7 +1056,7 @@ def _self_test() -> int:
                      ("theme", "WARN"), ("tokens", "WARN"),
                      ("font-fallback", "WARN"), ("copy", "WARN"), ("figcaption", "WARN"),
                      ("svg-aria", "WARN"), ("svg-text-size", "WARN"), ("svg-palette", "WARN"),
-                     ("lead", "FAIL"), ("type-undeclared", "INFO")):
+                     ("lead", "FAIL"), ("type-undeclared", "INFO"), ("eval-claim", "FAIL")):
         expect(bids.get(fid) == lvl, f"bad page should carry {fid}={lvl}, got {bids.get(fid)}")
     swatch = _BAD.replace('<figure><svg viewBox="0 0 600 200">', '<figure><svg viewBox="0 0 600 200" data-artifact-lint="ignore-palette">')
     sids = {f for f, _, _ in lint_html(swatch)[0]}
@@ -1028,6 +1067,19 @@ def _self_test() -> int:
     expect(tids.get("wall-of-tables") == "WARN", "six tables and no figure is a wall of tables")
     expect("figcaption" not in tids and "svg-palette" not in tids, "figure checks stay silent with no figure")
     expect("denominators" not in bids or bids["denominators"] == "WARN", "bare percentages are reported")
+
+    # — a detection rate carries its false-positive side (artifact_lint_eval.py holds the vocabulary) —
+    def evals(body: str) -> list[str]:
+        return [m for f, _, m in lint_html(_lead_page("<p>As of 2026-12-08.</p>", _LEAD_OK + body))[0] if f == "eval-claim"]
+
+    for body, bad_rows, what in (
+            ("<table><tr><th>Model<th>Recall<th>FPR<tr><td>v9<td>31%<td>1%</table>", 0, "a recall column beside an FPR column"),
+            ("<table><tr><th>Model<th>Recall<tr><td>v9<td>31%</table>", 1,
+             "a data row read with its header row, which names the rate, end tags omitted"),
+            ("<table><tr><td><p>Recall 40%</p></td><td>at 1% FPR</td></tr></table>", 0, "a paragraph in a cell is part of its row"),
+            ("<h2>Recall reached 95% on the new set.</h2><p>Body.</p>", 1, "a heading is a sentence too")):
+        msgs = evals(body)
+        expect(len(msgs) == bad_rows and all(f"{bad_rows} detection-rate" in m for m in msgs), f"{what}: got {msgs}")
 
     # the heading heuristic itself, both languages
     expect(is_claim("Why recall is stuck at about a quarter"), "English claim heading")
@@ -1372,7 +1424,7 @@ def _self_test() -> int:
         for f in failures:
             print("  -", f)
         return 1
-    print("artifact-lint --self-test: PASSED (good page clean, bad page carries 25 findings, lead first under the headline within budget, heuristics fire in both languages, survey groups)")
+    print("artifact-lint --self-test: PASSED (good page clean, bad page carries 26 findings, detection rates paired, lead first under the headline within budget, heuristics fire in both languages, survey groups)")
     return 0
 
 

@@ -558,7 +558,7 @@ assert_eq "" "$still_dirty" "worker-created file fully committed (status clean)"
 _push_rejecting_repo() {
   local repo remote
   repo=$(setup_test_repo)
-  remote="$TEST_DIR/remote-$$-$RANDOM.git"
+  remote=$(mktemp -d "$TEST_DIR/remote-XXXXXX.git")
   git init -q --bare "$remote"
   git -C "$repo" checkout -q -b "$1"
   git -C "$repo" remote add origin "$remote"
