@@ -11,6 +11,9 @@
 # kept it would say "present"), then sleeps past the 1 s timeout. The timeout
 # judge (analyze_timeout runs `claude --setting-sources ""`) gets a canned line.
 section "run-tasks-parallel.sh — verify after timeout"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=with-timeout.sh
+. "$(dirname "${BASH_SOURCE[0]}")/with-timeout.sh"
 TV_ROOT="$TEST_DIR/timeout-verify"
 mkdir -p "$TV_ROOT/bin"
 cat > "$TV_ROOT/bin/claude" <<'MOCKEOF'
@@ -38,7 +41,7 @@ tv_run() {  # tv_run <case> <retries> [verify line] — runs one timed-out task
   : > "$TV_SEEN"
   tv_out=$( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
     PATH="$TV_ROOT/bin:$PATH" WORKTREE_BASE="$TV_ROOT/wt-$name" \
-      timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/run-tasks-parallel.sh" tasks.txt 2>&1 )
+      with_timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/run-tasks-parallel.sh" tasks.txt 2>&1 )
   tv_rc=$?
 }
 # Passing verify: the change is committed and merged into the main branch.

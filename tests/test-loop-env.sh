@@ -34,6 +34,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   exit 2
 fi
 
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/with-timeout.sh"
+
 # ═══════════════════════════════════════════════════════════════════════
 # TEST SUITE 12: models.env Integration
 # ═══════════════════════════════════════════════════════════════════════
@@ -277,7 +281,7 @@ export MOCK_CLAUDE_RESPONSE='[]'
 out_rt=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
   LOOP_START_EPOCH=$(( $(date +%s) - 90*60 )) \
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-runtime.md" \
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-runtime.md" \
     --max-iter 5 --max-workers 1 --max-runtime 60 \
     --state .claude/loop-state-runtime --log-dir logs/loop-runtime 2>&1
 ) || true
@@ -289,7 +293,7 @@ assert_file_contains "logs/loop-runtime/last-progress" "Exit: max_runtime" "reco
 out_off=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
   LOOP_START_EPOCH=$(( $(date +%s) - 9999*60 )) \
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-runtime.md" \
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-runtime.md" \
     --max-iter 1 --max-workers 1 --max-runtime 0 \
     --state .claude/loop-state-runtime-off --log-dir logs/loop-runtime-off 2>&1
 ) || true
@@ -423,7 +427,7 @@ export MOCK_CLAUDE_EXIT=0
 export MOCK_CLAUDE_TOUCH="$SWEEP_SCOPE_REPO/swept.txt"
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" goal-sweep.md --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
+  with_timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" goal-sweep.md --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
 ) || true
 unset MOCK_CLAUDE_TOUCH
 tracked_now=$(git ls-files)
@@ -482,7 +486,7 @@ export MOCK_CLAUDE_STDIN_LOG="$TEST_DIR/claude-stdin-dirty-$$.log"
 rm -f "$MOCK_CLAUDE_ARGS_LOG" "$MOCK_CLAUDE_STDIN_LOG"
 out_dirty=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" .claude/goal-dirty.md \
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" .claude/goal-dirty.md \
     --max-iter 1 --max-workers 1 --state .claude/loop-state-dirty --log-dir logs/loop-dirty 2>&1 < /dev/null
 ) || true
 # Wherever the prompt went, this is what the supervisor was handed.
@@ -518,7 +522,7 @@ rm -rf junk-dir untracked-file-with-a-long-generated-name-*
 rm -f "$MOCK_CLAUDE_ARGS_LOG" "$MOCK_CLAUDE_STDIN_LOG"
 out_large=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" .claude/goal-large.md \
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" .claude/goal-large.md \
     --max-iter 1 --max-workers 1 --state .claude/loop-state-large --log-dir logs/loop-large 2>&1 < /dev/null
 ) || true
 goal_bytes=$(wc -c < .claude/goal-large.md | tr -d ' ')

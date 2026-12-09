@@ -40,6 +40,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 RUNNER="${CI_LOCAL_RUNNER:-$REPO_ROOT/configs/scripts/ci-local.py}"
 CI_LOCAL_MUTANT="${CI_LOCAL_MUTANT:-}"
 VERBOSE="${1:-}"
@@ -538,13 +541,8 @@ CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$CL_JOBS" -gt 4 ]] && CL_JOBS=4
 # Only a run that printed a ✗ counts as red: one that hung or crashed is not.
 run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 timeout 300 \
-      bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 \
-      bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 with_timeout 300 \
+    bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
 }
 # shellcheck source=lib/mutant-dispatch.sh
 . "$REPO_ROOT/tests/lib/mutant-dispatch.sh"

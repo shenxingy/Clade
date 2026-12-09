@@ -31,6 +31,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 SCRIPT="${PC_SCRIPT:-$REPO_ROOT/configs/scripts/publish-check.py}"
 PC_MUTANT="${PC_MUTANT:-}"
 
@@ -648,11 +651,7 @@ PC_SELF="$REPO_ROOT/tests/test-publish-check.sh"
 
 # shellcheck disable=SC2329  # mutants_run calls it
 run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    PC_MUTANT=1 PC_SCRIPT="${MUT_FILES[$1]}" timeout 300 bash "$PC_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    PC_MUTANT=1 PC_SCRIPT="${MUT_FILES[$1]}" bash "$PC_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  PC_MUTANT=1 PC_SCRIPT="${MUT_FILES[$1]}" with_timeout 300 bash "$PC_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
 
 # shellcheck source=lib/mutant-dispatch.sh

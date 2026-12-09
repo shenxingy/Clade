@@ -31,6 +31,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 HOOK="${GATE_EXIT_HOOK:-$REPO_ROOT/configs/hooks/pre-tool-guardian.sh}"
 GATE_EXIT_MUTANT="${GATE_EXIT_MUTANT:-}"
 
@@ -425,11 +428,7 @@ GE_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 GE_SELF="$REPO_ROOT/tests/test-guard-gate-exit.sh"
 
 run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    GATE_EXIT_MUTANT=1 GATE_EXIT_HOOK="${MUT_HOOKS[$1]}" timeout 300 bash "$GE_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    GATE_EXIT_MUTANT=1 GATE_EXIT_HOOK="${MUT_HOOKS[$1]}" bash "$GE_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  GATE_EXIT_MUTANT=1 GATE_EXIT_HOOK="${MUT_HOOKS[$1]}" with_timeout 300 bash "$GE_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
 
 # shellcheck source=lib/mutant-dispatch.sh
