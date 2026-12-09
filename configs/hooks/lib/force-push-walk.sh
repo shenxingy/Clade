@@ -61,6 +61,11 @@
 # (whole-hook medians of 200 paired runs, no push: 44.2 ms vs 34.5 ms). So it
 # has no single quote: "\047".
 # shellcheck disable=SC2016  # awk source: its $fields are awk's, not the shell's
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 GD_PUSH_AWK='
 # ─── verdicts, and the strings walked again
 function block(code) { if (blocked == "") blocked = (wd > 0) ? "nested" : code }
@@ -645,7 +650,7 @@ END {
 
 # gd_push_check — walk $COMMAND, and refuse or rewrite on what the walk prints.
 gd_push_check() {
-  GD_BRANCH=$(git -C "${HOOK_CWD:-$PWD}" symbolic-ref --short -q HEAD 2>/dev/null || true)
+  GD_BRANCH=$(clade_git -C "${HOOK_CWD:-$PWD}" symbolic-ref --short -q HEAD 2>/dev/null || true)
   _gp=$(printf '%s' "$COMMAND" | GD_BRANCH="$GD_BRANCH" LC_ALL=C awk 'BEGIN { RS = "\001" } '"$GD_PUSH_AWK" 2>/dev/null || true)
   case "$_gp" in
     block*)

@@ -14,6 +14,13 @@
 # "(no current-task.md found)" a not-yet-updated install still writes).
 
 set -euo pipefail
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+set +e
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+set -e
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 
 INPUT=$(cat 2>/dev/null || true)
 
@@ -51,10 +58,10 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   fi
   echo ""
   echo "## Recent Commits"
-  git -C "$PROJECT_DIR" log --oneline -8 2>/dev/null || echo "(git unavailable)"
+  clade_git -C "$PROJECT_DIR" log --oneline -8 2>/dev/null || echo "(git unavailable)"
   echo ""
   echo "## Uncommitted Changes"
-  git -C "$PROJECT_DIR" status -sb 2>/dev/null || echo "(git unavailable)"
+  clade_git -C "$PROJECT_DIR" status -sb 2>/dev/null || echo "(git unavailable)"
   echo ""
   # docs/NOW.md (or NOW.md at the root) is the repository's pointer file for
   # what is in flight. session-context.sh injects it at session start, and the
@@ -65,7 +72,7 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   # pipefail, `grep | head -10 || echo "(none found)"` also ended it with a false
   # "(none found)" whenever head closed the pipe first (3 of 5 runs).
   echo "## Current Work"
-  _root=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_DIR")
+  _root=$(clade_git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_DIR")
   _now=""
   for _rel in docs/NOW.md NOW.md; do
     if [ -f "$_root/$_rel" ]; then _now="$_rel"; break; fi
