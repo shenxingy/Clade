@@ -57,10 +57,11 @@ Skips come in two kinds, and only one of them leaves the result intact:
              architecture, compared case-insensitively as GitHub does
              (`[self-hosted, macOS]`; proven on the machine that has it).
   unproven   a lane this runner cannot reproduce: a job using services:,
-             container:, strategy:, a reusable workflow, a defaults: other
-             than `run: shell: bash`, an env block scalar, a steps: block or a
-             job body it cannot parse; a runs-on: or job-level `if:` it cannot
-             evaluate; a step whose `if:` or `${{ }}` expression it cannot
+             container:, strategy:, a reusable workflow, a defaults: setting
+             anything but `run:` `shell: bash` and `working-directory`, an env
+             block scalar, a steps: block or a job body it cannot parse; a
+             runs-on: or job-level `if:` it cannot evaluate; a step whose
+             `if:`, working-directory or `${{ }}` expression it cannot
              evaluate; a step that needs a repository secret — declared,
              inherited from job or workflow env, or used in run: — which never
              runs here, because a tool run without it falls back to this
@@ -71,6 +72,11 @@ Skips come in two kinds, and only one of them leaves the result intact:
              non-secret `${{ }}` value runs with that variable unset, and its
              pass is unproven too. The hosted run executes these lanes; this
              run did not prove them, so a green here says nothing.
+
+A run step starts in its working-directory: its own, else the job's
+`defaults: run: working-directory`, else the workflow's, relative to the
+checkout as on GitHub (`${{ github.workspace }}` is the checkout). One that
+does not exist fails the step, as it does there.
 
 A step that exits non-zero is rerun once — same command, env and directory.
 Red again, it failed as it always did. Green the second time, it is FLAKY:
@@ -205,13 +211,9 @@ _SECRET_REF = re.compile(r"""\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]tok
 # `NAME: value` pairs of an env: block, at workflow, job and step depth.
 _ENV_PAIR_WORKFLOW = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$")
 _ENV_PAIR_JOB = re.compile(r"^      ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$")
-# `NAME: |` or `NAME: >-`: the value is the indented block below, which this
-# parser does not fold. Read as the indicator itself it set OPTS='>-' and the
-# run still reported pass, so such an env makes the job unproven instead.
-_BLOCK_SCALAR = re.compile(r"[|>][1-9]?[+-]?|[|>][+-]?[1-9]?")
 
 # Job-level keys whose semantics this runner does not reproduce. `defaults:`
-# is handled on its own (see _defaults_modelled), and `uses:` — a reusable
+# is handled on its own (see _run_defaults), and `uses:` — a reusable
 # workflow — names the workflow it calls rather than the key.
 _UNMODELLED_JOB_KEYS = frozenset({"strategy", "container", "services"})
 # Step-level keys likewise. A step-level `if:` used to be here and made the
@@ -268,7 +270,7 @@ class Job:
     # parser could not read (flow style, an indent it does not expect), and
     # must not be reported as a setup-only job — that is a reasoned skip.
     declares_steps: bool = False
-    # The children of a job-level `defaults:`, decided after the parse.
+    # The lines of a job-level `defaults:`, read by _run_defaults after the parse.
     defaults: list[str] | None = None
     # Job-level keys read at four spaces. A job with neither `runs-on:` nor
     # `uses:` is one whose body this parser did not read (keys at another
@@ -283,54 +285,10 @@ class Job:
         return self.name or self.id
 
 
-def _scalar(value: str) -> str:
-    """A one-line YAML scalar as the runner sees it: surrounding quotes removed,
-    a trailing comment dropped. `CI: '1'` is the string 1, not '1' with quotes —
-    which is what every env value here was until 2026-11."""
-    v = value.strip()
-    if v[:1] == "'":
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "'":
-                if v[i + 1:i + 2] == "'":       # '' is an escaped quote
-                    out.append("'")
-                    i += 2
-                    continue
-                return "".join(out)
-            out.append(v[i])
-            i += 1
-        return v                                # unterminated: leave it alone
-    if v[:1] == '"':
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "\\" and i + 1 < len(v):
-                out.append(v[i + 1])
-                i += 2
-                continue
-            if v[i] == '"':
-                return "".join(out)
-            out.append(v[i])
-            i += 1
-        return v
-    return re.sub(r"(^|\s)#.*$", "", v).strip()
-
-
-def _is_block_scalar(value: str) -> bool:
-    return bool(_BLOCK_SCALAR.fullmatch(_scalar(value)))
-
-
-def _defaults_modelled(lines: list[str]) -> bool:
-    """True when a `defaults:` block says only `run: shell: bash`, which is what
-    this runner already does (`bash -eo pipefail`, GitHub's own bash flags).
-    Anything else — a working-directory, another shell, flow style — moves or
-    reinterprets every step, and dropping it silently runs them in the wrong
-    place, so that job is unproven."""
-    pairs = []
-    for ln in lines:
-        key, _, value = ln.strip().partition(":")
-        pairs.append((len(ln) - len(ln.lstrip()), key.strip(), _scalar(value)))
-    return (len(pairs) == 2 and pairs[0][1:] == ("run", "")
-            and pairs[1][1:] == ("shell", "bash") and pairs[1][0] > pairs[0][0])
+# YAML scalars and `defaults: run:` blocks: ci_local_runner.py (YAML fragments).
+_scalar = runner.scalar
+_is_block_scalar = runner.is_block_scalar
+_run_defaults = runner.run_defaults
 
 
 def _job_header(raw: str) -> tuple[str, str]:
@@ -608,15 +566,26 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 current.condition = value
 
     close_step()
-    if workflow_defaults is not None and not _defaults_modelled(workflow_defaults):
-        # `defaults: run: working-directory/shell` moves or reinterprets every
-        # step. Dropping it silently runs them in the wrong place.
-        workflow_unmodelled.append("workflow-level defaults")
+    workflow_run: dict[str, str] = {}
+    if workflow_defaults is not None:
+        parsed = _run_defaults(workflow_defaults)
+        if parsed is None:
+            workflow_unmodelled.append("workflow-level defaults")
+        else:
+            workflow_run = parsed
     tier = runner.tag_tier(on_block, workflow_triggers(on_block))
     for job in jobs:
         job.tag_tier = tier
-        if job.defaults is not None and not _defaults_modelled(job.defaults):
-            job.unmodelled.append("defaults")
+        job_run: dict[str, str] = {}
+        if job.defaults is not None:
+            parsed = _run_defaults(job.defaults)
+            if parsed is None:
+                job.unmodelled.append("defaults")
+            else:
+                job_run = parsed
+        # The most specific default wins, setting by setting: a job's own
+        # `shell: bash` keeps its workflow's working-directory.
+        default_dir = job_run.get("working-directory", workflow_run.get("working-directory"))
         if job.declares_steps and not job.steps:
             job.unmodelled.append("a steps: block it could not parse")
         if not job.keys & {"runs-on", "uses"}:
@@ -626,6 +595,9 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             # Workflow env < job env < step env, the precedence GitHub applies.
             st.inherited = frozenset((workflow_env.keys() | job.env.keys()) - st.env.keys())
             st.env = {**workflow_env, **job.env, **st.env}
+            # A step's own working-directory beats every default.
+            if st.working_directory is None:
+                st.working_directory = default_dir
     return jobs, on_block
 
 
@@ -798,6 +770,9 @@ def plan_step(step: Step) -> StepPlan:
         if not verdict:
             # GitHub skips it on a passing run too: nothing is left unproven.
             return StepPlan(False, f"if: {cond} is false on the success path")
+    if step.working_directory and runner.workdir_unknowable(step.working_directory):
+        return StepPlan(False, f"working-directory {step.working_directory[:60]} uses a GitHub "
+                               "expression that cannot be evaluated locally", unproven=True)
     # Written for a VM deleted after the job (sudo, docker image prune -a): on
     # this host it deleted 316 GB of images. Setup-only skips prove nothing less.
     mutation = None if _ALLOW_HOST_MUTATION else runner.host_mutation(step.run)
@@ -981,7 +956,19 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             continue
         assert step.run is not None
 
-        cwd = repo / step.working_directory if step.working_directory else repo
+        cwd = runner.step_cwd(step.working_directory, repo)
+        if not cwd.is_dir():
+            # GitHub fails the step before it starts ("An error occurred trying
+            # to start process … with working directory"). Handed to Popen, it
+            # raised FileNotFoundError and the whole run died with a traceback.
+            why = (f"working-directory {step.working_directory} does not exist ({cwd}); "
+                   "GitHub fails the step the same way")
+            if echo:
+                say(f"    · {step.display} … FAILED (no working-directory {step.working_directory})")
+            result.steps.append(StepResult(step.display, "fail", 0.0, 1, reason=why,
+                                           command=step.run))
+            result.status = "fail"
+            break
         env = dict(os.environ)
         if home:
             # A hosted runner has no ~/.claude, no installed skills, no agents,

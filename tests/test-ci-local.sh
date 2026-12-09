@@ -397,14 +397,14 @@ on: [push]
 
 defaults:
   run:
-    working-directory: app
+    shell: pwsh
 
 jobs:
   build:
     name: Defaults Build
     runs-on: ubuntu-latest
     steps:
-      - name: Build in app/
+      - name: Build in pwsh
         run: touch .defaults-ran
 YAML
 
@@ -661,9 +661,9 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: app
+        shell: sh
     steps:
-      - name: In app/
+      - name: In sh
         run: touch .job-defaults-ran
 YAML
 cat > "$EDGES/.github/workflows/inherit.yml" <<'YAML'
@@ -801,7 +801,7 @@ assert_contains "$(eafter '] Reusable')" "UNPROVEN — uses a reusable workflow"
   "a reusable workflow is UNPROVEN, not a setup-only job"
 assert_contains "$(eafter '] Flow Steps')" "UNPROVEN — uses a steps: block it could not parse" \
   "a steps: block that parses to nothing is UNPROVEN, not a setup-only job"
-assert_contains "$(eafter '] Job Defaults')" "UNPROVEN — uses defaults" "a job-level working-directory default is UNPROVEN"
+assert_contains "$(eafter '] Job Defaults')" "UNPROVEN — uses defaults" "a job-level non-bash shell default is UNPROVEN"
 assert_contains "$OUT" "[run ] Bash Defaults" "defaults: run: shell: bash alone is modelled, not unproven"
 assert_contains "$(eafter '] build')" "1/1 runnable" "the GitHub starter template's step parses"
 
@@ -1178,6 +1178,9 @@ assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 # 8l. A run: > block runs as YAML folds it, not as the redirect `>-`.
 # shellcheck source=lib/ci-local-folded.sh
 . "$REPO_ROOT/tests/lib/ci-local-folded.sh"
+# 8m. working-directory: own, else job default, else workflow default.
+# shellcheck source=lib/ci-local-workdir.sh
+. "$REPO_ROOT/tests/lib/ci-local-workdir.sh"
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
@@ -1342,14 +1345,14 @@ mutation red "a steps: block that parsed to nothing being unproven" \
 mutation red "a reusable workflow being unproven" \
   'current.unmodelled.append(f"a reusable workflow ({_scalar(value)[:60]})")' 'pass'
 mutation red "an env block scalar being unproven" \
-  'return bool(_BLOCK_SCALAR.fullmatch(_scalar(value)))' 'return False'
+  'return bool(_BLOCK_SCALAR.fullmatch(scalar(value)))' 'return False'
 mutation red "only a step's env: children being env" \
   'if step_block == "env":' 'if True:'
 mutation red "env: # comment being a plain mapping" \
   'bare = not _scalar(value)' 'bare = not value'
-mutation red "defaults: run: shell: bash alone being modelled" \
+mutation red "defaults: run: shell: bash being modelled" \
   '    pairs = []
-    for ln in lines:' '    return False
+    for ln in lines:' '    return None
     pairs = []
     for ln in lines:'
 mutation red "job-level defaults being unproven" \
@@ -1453,6 +1456,7 @@ ci_local_record_mutations          # tests/lib/ci-local-record.sh
 ci_local_strict_mutations          # tests/lib/ci-local-strict.sh
 ci_local_failure_lines_mutations   # tests/lib/ci-local-failure-lines.sh
 ci_local_folded_mutations          # tests/lib/ci-local-folded.sh
+ci_local_workdir_mutations         # tests/lib/ci-local-workdir.sh
 
 # A shared host and a 4-core hosted runner both run this: at most 4 at once.
 CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
