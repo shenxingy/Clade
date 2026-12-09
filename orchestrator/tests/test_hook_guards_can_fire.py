@@ -74,15 +74,6 @@ REPO = Path(__file__).resolve().parents[2]
 # other up, so those cases read the reason and not only the verdict: a deny
 # that fell back to the fixed refusal is still a BLOCK.
 #
-# Its shell-trap warnings, run as GUARDIAN_TRAPS_ONLY=1 under a fifth key (the
-# cases are in tests/lib/guardian-trap-cases.sh, the checks in
-# lib/bash-tool-traps.sh). Each fast-path arm is mutated too: unlike the wait
-# rule's, an arm that skipped the awk would drop that family's warnings, not
-# only change latency. Not mutated, on purpose: the depth cap of 6 nested
-# scripts, the cap of 6 lines per warning, and the quote handling the
-# tokenizer shares with every check (a single-quoted string is never read as
-# an expansion), which no one-line edit removes without breaking the rest.
-#
 # Every anchor must occur exactly once across the hook and its libs: the edit
 # replaces the first match, and the hook and lib/force-push-walk.sh carry two
 # awk programs whose option-parsing lines are alike, so a duplicated anchor
@@ -872,6 +863,93 @@ HOOK_SUITES: dict[str, dict] = {
              [('if (Z[d] && TV[d, j] == "path" && !TQ[d, j])', "if (0)")]),
             ("path: an assignment",
              [('  if (Z[d] && v == "path" && TV[d, k] ~ /=/)', "  if (0)")]),
+        ],
+    },
+    # lib/ephemeral-path.sh, both consumers, through tests/test-ephemeral-path.sh (EPH_SIDE runs one
+    # half). Not mutated, on purpose: the fast string gates before the awk in eph_edit_finding and
+    # gd_ephemeral_check (removing one changes latency, not a verdict: the awk finds nothing either),
+    # the cap of 10 listed findings, and the option skip before docker's subcommand (no case runs
+    # docker with a global option, and it reads one more word, never a different verdict).
+    "configs/hooks/post-edit-check.sh (ephemeral paths)": {
+        "hook": "configs/hooks/post-edit-check.sh",
+        "libs": ["configs/hooks/lib/ephemeral-path.sh"],
+        "suite": "tests/test-ephemeral-path.sh",
+        "hook_var": "EPH_POST_EDIT_HOOK",
+        "env": {"EPH_SIDE": "post"},
+        "fail_fast_env": {"EPH_FAIL_FAST": "1"},
+        "mutations": [
+            ("the hook adds the finding", [('[[ -n "$_eph" ]] && add_finding "$_eph"', ":")]),
+            ("a file outside the project still delivers it",
+             [('  "$_proj_real"/*) : ;;\n  *) pe_done ;;', '  "$_proj_real"/*) : ;;\n  *) exit 0 ;;')]),
+            ("memory files are records", [("    */memory/*.md|*/.claude/blockers.md", "    */.claude/blockers.md")]),
+            (".claude/blockers.md is a record", [("*/memory/*.md|*/.claude/blockers.md|", "*/memory/*.md|")]),
+            (".claude/skipped.md is a record", [("|*/.claude/skipped.md|", "|")]),
+            ("decisions.md is a record", [("|*/decisions.md) echo record", ") echo record")]),
+            ("handoff files are records", [("    handoff-*.md|STATUS*.md|STATUS*.txt)", "    STATUS*.md|STATUS*.txt)")]),
+            ("STATUS.txt is a record", [("|STATUS*.md|STATUS*.txt)", "|STATUS*.md)")]),
+            ("unit files are read for bindings", [("    *.service|*.container|", "    *.container|")]),
+            ("quadlet files are read for bindings", [("*.service|*.container|", "*.service|")]),
+            ("compose files are read for bindings",
+             [("|docker-compose*.yml|docker-compose*.yaml|compose*.yml|compose*.yaml|", "|")]),
+            ("an Edit's new_string is read", [(".tool_input.content, .tool_input.new_string,", ".tool_input.content,")]),
+            ("a MultiEdit's edits are read", [(", (.tool_input.edits[]?.new_string)]", "]")]),
+            ("the new text, never the old",
+             [(".tool_input.content, .tool_input.new_string,", ".tool_input.content, .tool_input.old_string,")]),
+            ("a line that marks the path is skipped", [("  if (tolower($0) ~ MARK) next", "  if (0) next")]),
+            ("the mark is matched in any case", [("  if (tolower($0) ~ MARK) next", "  if ($0 ~ MARK) next")]),
+            ("lost, temporary, wipe and purge mark a line too",
+             [('MARK = "ephemeral|temporar|lost|not durable|wipe|purge"', 'MARK = "ephemeral"')]),
+            ("a path starts a word: a URL path is not one",
+             [('  B = "(^|[ \\t\\"" Q "`(=,<>{[*])"', '  B = "(^|.)"')]),
+            ("a path names something below the root",
+             [('TOK = "(/private)?(/var)?/tmp/" PC "+|', 'TOK = "(/private)?(/var)?/tmp/?" PC "*|')]),
+            ("/var/tmp is ephemeral", [('TOK = "(/private)?(/var)?/tmp/"', 'TOK = "(/private)?/tmp/"')]),
+            ("/var/folders is ephemeral", [('|(/private)?/var/folders/" PC "+|', "|")]),
+            ("~/Library/Caches is ephemeral",
+             [('|(~|[$][{]?HOME[}]?|/Users/" PN "+|/var/root)/Library/Caches(/" PC "*)?"', '"')]),
+            ("the boundary character is not part of the path",
+             [("  if (substr(m, 1, 1) !~ /[\\/~$]/) m = substr(m, 2)", "  :")]),
+            ("a full stop is not part of the path", [('  sub(/[.*]+$/, "", m)', "  :")]),
+            ("a scratchpad is labelled as one", [('  if (p ~ /\\/scratchpad(\\/|$)/) return "a session scratchpad"', "")]),
+            ("a unit's directives are read", [("    directives(L[l])", "    :")]),
+            ("an Exec or EnvironmentFile prefix is not the path", [('sub(/^[-@:+!]+/, "", rest); ', "")]),
+            ("compose volumes are read", [("    compose_line(L[l])", "    :")]),
+            ("a short-syntax volume's host side is the part before ':'",
+             [('match(v, "^(" TOK "):/")', 'match(v, "(" TOK ")")')]),
+            ("a long-syntax volume may be a list item",
+             [('sub("^[ \\t]*(-[ \\t]+)?(source|src):', 'sub("^[ \\t]*(source|src):')]),
+        ],
+    },
+    "configs/hooks/pre-tool-guardian.sh (ephemeral paths)": {
+        "hook": "configs/hooks/pre-tool-guardian.sh",
+        "libs": ["configs/hooks/lib/ephemeral-path.sh"],
+        "suite": "tests/test-ephemeral-path.sh",
+        "hook_var": "EPH_GUARDIAN_HOOK",
+        "env": {"EPH_SIDE": "guard"},
+        "fail_fast_env": {"EPH_FAIL_FAST": "1"},
+        "mutations": [
+            ("the guardian runs the check",
+             [('source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check', ":")]),
+            ("the warning is added to a pending wait warning, not put in its place",
+             [('GD_WAIT_WARN="${GD_WAIT_WARN:+$GD_WAIT_WARN\n}pre-tool-guardian (warn only',
+               'GD_WAIT_WARN="pre-tool-guardian (warn only')]),
+            ("a --rm container is skipped", [("      if (rm) return", "      if (0) return")]),
+            ("docker's host side is the part before ':'", [('if (v != "") { sub(/:.*/, "", v); ', 'if (v != "") { ')]),
+            ("--volume=… is read", [('else if (W[k] ~ /^--volume=/) v = substr(W[k], 10)', "")]),
+            ("--mount's source is read", [("if (F[f] ~ /^(source|src)=/)", "if (0)")]),
+            ("`container run/create` is read", [('      if (W[j] == "container") j++', "")]),
+            ("docker after a prefix (sudo) is found",
+             [("  for (i = 1; i <= n; i++) {\n    b = W[i]", "  for (i = 1; i <= 1; i++) {\n    b = W[i]")]),
+            ("a line continuation joins a statement", [('  gsub(/\\\\\\n/, " ", text)', "")]),
+            ("docker compose is read", [('      if (W[j] == "compose") { compose(W, j, n); return }', "")]),
+            ("docker-compose is read", [('    if (b ~ /-compose$/) { compose(W, i, n); return }', "")]),
+            ("compose warns only when it brings something up", [("  if (!up) return", "")]),
+            ("systemctl link/enable is read", [('if (W[k] == "link" || W[k] == "enable") up = 1', "if (0) up = 1")]),
+            ("a unit's directives are read", [("    directives(L[l])", "    :")]),
+            ("compose volumes are read", [("    compose_line(L[l])", "    :")]),
+            ("a short-syntax volume needs an absolute container side (not a markdown list)",
+             [('match(v, "^(" TOK "):/")', 'match(v, "^(" TOK "):")'),
+              ("v = substr(v, 1, RLENGTH - 2)", "v = substr(v, 1, RLENGTH - 1)")]),
         ],
     },
     "plugins/clade/hooks/pre_tool_guardian.py": {

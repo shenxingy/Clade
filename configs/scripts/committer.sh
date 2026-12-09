@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # committer — Safe commit script for multi-agent parallel development
 #
-# Usage: committer "feat: message" file1 file2 ... [--no-push]
+# Usage: committer "feat: message" file1 file2 ... [--no-push] [--push-default]
 #
 # Why: When running 3-4 parallel Claude Code sessions on the same repo,
 # `git add .` stages ALL files and causes agents to interfere with each other.
@@ -12,18 +12,35 @@
 #   holds its result, so committer keeps it and adds the named files to it;
 #   git refuses the commit while a path is still unmerged.
 # Push: on by default, and ONLY to the remote branch with the same name as the
-#   local branch (see "Push" at the bottom for the four cases). A branch that
+#   local branch (see "Push" at the bottom for the cases). A branch that
 #   tracks a differently named branch — `git worktree add -b X <path>
 #   origin/main` gives X the upstream origin/main — is committed and NOT
-#   pushed. Autonomous workers (CLADE_WORKER_TASK_ID set — serial and parallel
-#   batch workers, loop and orchestrator workers) never push; their runner
-#   merges or pushes, or leaves the commit for the caller. Pass --no-push to
-#   skip pushing anywhere else.
+#   pushed. Nor is the remote's DEFAULT branch (main on origin, usually) unless
+#   --push-default is passed or `git config clade.pushDefault true` is set: it
+#   is committed, and one line says how to push it. Autonomous workers
+#   (CLADE_WORKER_TASK_ID set — serial and parallel batch workers, loop and
+#   orchestrator workers) never push; their runner merges or pushes, or leaves
+#   the commit for the caller. Pass --no-push to skip pushing anywhere else.
+# Output: a closed stdout or stderr (`committer ... | head -1`) changes nothing
+#   it does — SIGPIPE is ignored and every write tolerates a dead reader.
 # Exit: 0 committed (pushed, or the push skipped with a message saying why);
 #   3 committed, but the push itself failed; 1 a refusal before the commit, or
 #   the FATAL attribution check on the new HEAD.
 
 set -euo pipefail
+
+# ─── A closed stdout must not split stage from commit ────────────────
+# `committer ... | head -1` closes the pipe after one line. With SIGPIPE at its
+# default the next write killed committer between `git add` and `git commit`,
+# leaving the named files staged and nothing committed (2026-11-30). Ignore it
+# for the whole run — children inherit the ignore — and route this script's own
+# output through say/say_err, which drop a failed write instead of letting
+# `set -e` turn it into an exit. Output a child prints straight to stdout is
+# captured first and replayed through say, because git re-raises SIGPIPE on its
+# own write error and python exits 120 when it cannot flush.
+trap '' PIPE
+say() { printf '%s\n' "$*" 2>/dev/null || true; }
+say_err() { printf '%s\n' "$*" >&2 2>/dev/null || true; }
 
 # Resolve shared checks.sh (staged-secret scan, shellcheck, commit-msg regex) —
 # sibling copy first (repo checkouts / CI), then the deployed copy. Missing on
@@ -64,20 +81,26 @@ if [[ -z "$MSG" ]]; then
   echo "    committer \"chore: update deps\" package.json pnpm-lock.yaml" >&2
   echo "" >&2
   echo "  Prefixes: feat fix refactor test chore docs perf style ci build" >&2
-  echo "  Flags:    --no-push  skip the push after the commit" >&2
+  echo "  Flags:    --no-push       skip the push after the commit" >&2
+  echo "            --push-default  allow a push to the remote's default branch" >&2
   echo "  Push:     only to the remote branch named like the local one; a branch" >&2
-  echo "            tracking another name (e.g. origin/main) is not pushed, and" >&2
-  echo "            nor is a worker commit (CLADE_WORKER_TASK_ID set)" >&2
+  echo "            tracking another name (e.g. origin/main) is not pushed, nor" >&2
+  echo "            is the remote's default branch (unless --push-default or" >&2
+  echo "            git config clade.pushDefault true), nor a worker commit" >&2
+  echo "            (CLADE_WORKER_TASK_ID set)" >&2
   exit 1
 fi
 shift
 
-# Parse --no-push flag from remaining args
+# Parse --no-push / --push-default from the remaining args (anywhere after MSG)
 DO_PUSH=true
+PUSH_DEFAULT=false
 FILTERED_ARGS=()
 for arg in "$@"; do
   if [[ "$arg" == "--no-push" ]]; then
     DO_PUSH=false
+  elif [[ "$arg" == "--push-default" ]]; then
+    PUSH_DEFAULT=true
   else
     FILTERED_ARGS+=("$arg")
   fi
@@ -117,9 +140,10 @@ if [[ -z "$GIT_IDENTITY_PY" || -z "$PYTHON_BIN" ]]; then
   echo "Error: Clade Git identity guard is unavailable; refusing to commit." >&2
   exit 1
 fi
-if ! "$PYTHON_BIN" "$GIT_IDENTITY_PY" check --repo .; then
+if ! IDENTITY_OK="$("$PYTHON_BIN" "$GIT_IDENTITY_PY" check --repo .)"; then
   exit 1
 fi
+say "$IDENTITY_OK"
 IDENTITY_TSV=$("$PYTHON_BIN" "$GIT_IDENTITY_PY" show --format tsv)
 IFS=$'\t' read -r PINNED_GIT_NAME PINNED_GIT_EMAIL <<< "$IDENTITY_TSV"
 export GIT_AUTHOR_NAME="$PINNED_GIT_NAME"
@@ -160,17 +184,17 @@ if [[ -n "$CHECKS_SH" ]] && ! bash "$CHECKS_SH" staged "$MSG"; then
   if [[ -z "$IN_PROGRESS" ]]; then
     git restore --staged :/ 2>/dev/null || true
   fi
-  echo "Aborted: pre-commit checks failed — nothing committed." >&2
+  say_err "Aborted: pre-commit checks failed — nothing committed."
   exit 1
 fi
 
 # Show exactly what will be committed
 if [[ -n "$IN_PROGRESS" ]]; then
-  echo "$IN_PROGRESS: committing the index the operation staged, with the named files added."
+  say "$IN_PROGRESS: committing the index the operation staged, with the named files added."
 fi
-echo "Staged changes:"
-git --no-pager diff --cached --stat
-echo ""
+say "Staged changes:"
+say "$(git --no-pager diff --cached --stat)"
+say ""
 
 # Commit — autonomous workers (orchestrator, loop-runner, run-tasks.sh and
 # run-tasks-parallel.sh export CLADE_WORKER_TASK_ID) get traceability trailers
@@ -186,12 +210,18 @@ if [[ -n "${CLADE_WORKER_TASK_ID:-}" ]]; then
   COMMIT_ARGS+=(-m "X-Clade-Task: ${CLADE_WORKER_TASK_ID}
 Agent-Signature: ${CLADE_WORKER_MODEL:-unknown-model}")
 fi
-git --no-pager commit "${COMMIT_ARGS[@]}"
-if ! "$PYTHON_BIN" "$GIT_IDENTITY_PY" verify-head --repo .; then
-  echo "FATAL: commit was created with unexpected attribution; stop delivery and inspect HEAD." >&2
+# Replayed before a failure exits too: git explains a refused commit ("nothing
+# to commit", an unmerged path) on stdout.
+COMMIT_RC=0
+COMMIT_OUT="$(git --no-pager commit "${COMMIT_ARGS[@]}")" || COMMIT_RC=$?
+say "$COMMIT_OUT"
+[[ "$COMMIT_RC" -eq 0 ]] || exit "$COMMIT_RC"
+if ! VERIFY_OUT="$("$PYTHON_BIN" "$GIT_IDENTITY_PY" verify-head --repo .)"; then
+  say_err "FATAL: commit was created with unexpected attribution; stop delivery and inspect HEAD."
   exit 1
 fi
-echo "Committed: $MSG"
+say "$VERIFY_OUT"
+say "Committed: $MSG"
 
 # ─── Push ─────────────────────────────────────────────────────────────
 # Publish only to the remote branch with the SAME name as the local branch.
@@ -208,6 +238,9 @@ echo "Committed: $MSG"
 #   autonomous worker      → skip with a message, exit 0 (see below)
 #   detached HEAD          → skip with a message, exit 0
 #   upstream, other name   → skip, print how to push it explicitly, exit 0
+#   the remote's default   → skip, print how to push it, exit 0 — unless
+#     branch                 --push-default or `git config clade.pushDefault
+#                            true` (decided 2026-12-08, see below)
 #   upstream, same name    → push to it
 #   no upstream            → push -u to <remote>/<branch>, where <remote> is
 #                            the branch's configured push remote, else origin;
@@ -222,21 +255,44 @@ echo "Committed: $MSG"
 # and undoes the commit on failure. A worker branch has no upstream, so the `-u`
 # path below would otherwise publish every unreviewed task branch and leave it
 # on the remote; a serial worker's would go straight to the current upstream.
+#
+# The remote's default branch is never pushed by surprise. The same-name rule
+# alone let a session sitting on main publish straight to origin/main — past
+# branch protection when the pusher's credentials may bypass it, onto a public
+# repository before the change was built, and into a host that deploys every
+# push to main. "Ask before git push to shared/protected branches" is the
+# standing rule; this makes committer obey it instead of leaving it to memory.
+# Default branch = refs/remotes/<remote>/HEAD (written by `git clone`, refreshed
+# by `git remote set-head <remote> --auto`). Without that ref a branch named
+# main or master counts as the default: no network call, and an unknown answer
+# falls on the side of not pushing.
+remote_default_branch() {
+  local remote="$1" head
+  head=$(git symbolic-ref --quiet "refs/remotes/$remote/HEAD" 2>/dev/null || true)
+  if [[ "$head" == "refs/remotes/$remote/"* ]]; then
+    printf '%s\n' "${head#"refs/remotes/$remote/"}"
+  fi
+}
+push_default_allowed() {
+  [[ "$PUSH_DEFAULT" == true ]] && return 0
+  [[ "$(git config --bool --get clade.pushDefault 2>/dev/null || true)" == true ]]
+}
+
 push_same_name_branch() {
-  local ref branch merge upstream_branch remote shown
+  local ref branch merge upstream_branch remote shown default_branch
   if [[ -n "${CLADE_WORKER_TASK_ID:-}" ]]; then
-    echo "Not pushed: autonomous worker commit (CLADE_WORKER_TASK_ID is set); the runner that launched it integrates or pushes it, or leaves it on this branch for its caller. The commit is kept." >&2
+    say_err "Not pushed: autonomous worker commit (CLADE_WORKER_TASK_ID is set); the runner that launched it integrates or pushes it, or leaves it on this branch for its caller. The commit is kept."
     return 0
   fi
   # The full ref, not `--short`: when a tag or another ref shares the branch's
   # name, `--short` answers `heads/<name>`, and every lookup below would miss
   # the real branch's config and push to refs/heads/heads/<name>.
   if ! ref=$(git symbolic-ref --quiet HEAD 2>/dev/null); then
-    echo "Not pushed: detached HEAD, so there is no branch to push. The commit is kept." >&2
+    say_err "Not pushed: detached HEAD, so there is no branch to push. The commit is kept."
     return 0
   fi
   if [[ "$ref" != refs/heads/* ]]; then
-    echo "Not pushed: HEAD points at '$ref', which is not a local branch. The commit is kept." >&2
+    say_err "Not pushed: HEAD points at '$ref', which is not a local branch. The commit is kept."
     return 0
   fi
   branch="${ref#refs/heads/}"
@@ -264,20 +320,35 @@ push_same_name_branch() {
     else
       shown="'$shown/$upstream_branch'"
     fi
-    echo "Not pushed: '$branch' tracks $shown, not a branch named '$branch'. The commit is kept." >&2
-    echo "  To publish it under its own name: git push -u ${remote:-<remote>} HEAD:refs/heads/$branch" >&2
+    say_err "Not pushed: '$branch' tracks $shown, not a branch named '$branch'. The commit is kept."
+    say_err "  To publish it under its own name: git push -u ${remote:-<remote>} HEAD:refs/heads/$branch"
     return 0
   fi
 
   if [[ -z "$remote" ]]; then
-    echo "Not pushed: '$branch' has no push remote configured and the repository has no 'origin' remote. The commit is kept." >&2
+    say_err "Not pushed: '$branch' has no push remote configured and the repository has no 'origin' remote. The commit is kept."
     return 0
   fi
-  if [[ -n "$merge" ]]; then
-    git push "$remote" "HEAD:refs/heads/$branch" || return 3
-  else
-    git push -u "$remote" "HEAD:refs/heads/$branch" || return 3
+  default_branch=$(remote_default_branch "$remote")
+  if { [[ -n "$default_branch" && "$branch" == "$default_branch" ]] ||
+       [[ -z "$default_branch" && ( "$branch" == main || "$branch" == master ) ]]; } &&
+     ! push_default_allowed; then
+    say_err "Not pushed: '$branch' is the default branch of '$remote', which committer pushes only when asked. The commit is kept."
+    say_err "  To push it: git push $remote HEAD:refs/heads/$branch (or rerun with --push-default; git config clade.pushDefault true allows it in this repository)"
+    return 0
   fi
+  # Captured, both streams, and replayed on stderr: git reports the pushed ref
+  # on stderr and the new upstream on stdout, and a write to a dead reader made
+  # it exit non-zero AFTER the push had landed — before `-u` recorded the
+  # upstream. Captured, git always has a live reader.
+  local push_out push_rc=0
+  if [[ -n "$merge" ]]; then
+    push_out="$(git push "$remote" "HEAD:refs/heads/$branch" 2>&1)" || push_rc=$?
+  else
+    push_out="$(git push -u "$remote" "HEAD:refs/heads/$branch" 2>&1)" || push_rc=$?
+  fi
+  [[ -z "$push_out" ]] || say_err "$push_out"
+  [[ "$push_rc" -eq 0 ]] || return 3
   return 0
 }
 
@@ -285,7 +356,7 @@ if [[ "$DO_PUSH" == true ]]; then
   PUSH_RC=0
   push_same_name_branch || PUSH_RC=$?
   if [[ "$PUSH_RC" -ne 0 ]]; then
-    echo "Push FAILED (the commit above is kept locally; nothing was forced)." >&2
+    say_err "Push FAILED (the commit above is kept locally; nothing was forced)."
     exit "$PUSH_RC"
   fi
 fi

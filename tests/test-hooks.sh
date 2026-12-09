@@ -508,6 +508,34 @@ if grep -qF 'all user tasks are complete' <<< "$_stop_prompt"; then
 else
   pass "stop-completeness-check does not ask whether the user's whole goal is done"
 fi
+# The one exception to "waiting on the user is a correct stop": the user
+# already handed over a whole batch (按推荐的来, 全部处理, "do all of them") and
+# the turn ends asking whether to continue, which item is next, approval for a
+# reversible step of it (a dev deploy, merging its own green PR), or names a
+# teammate as approver. The same lesson recurred across eight repositories'
+# memories after the prose rules ("Land it", "climb the ladder") existed, and
+# this hook, the one enforcement point, waved every such stop through. Only the
+# exception is narrowed: irreversible, production or public steps, credentials,
+# spending and messages to people stay correct stops, as does the same question
+# without a prior bulk authorization (labelled cases in the eval above).
+# Measured with that eval on Haiku 4.5, 3 reps (2026-12-08): the previous
+# prompt let 15 of 15 judgements on bulk-authorized continue/approve stops
+# through; this one 0 of 15, while letting through all 18 on the carve-out and
+# no-authorization stops and keeping the original 51 correct (84 of 84). A
+# review rerun, 2 reps with five more cases on the batch's edges (33 cases now),
+# got 64 of 66: both misses let a bulk-authorized stop through, the lenient side.
+assert_contains "$_stop_prompt" 'the user already authorized the work in bulk' \
+  "stop-completeness-check sends back a stop that asks to continue a batch the user already authorized"
+assert_contains "$_stop_prompt" '按推荐的来' \
+  "stop-completeness-check recognizes a Chinese bulk authorization"
+assert_contains "$_stop_prompt" 'go with your recommendation' \
+  "stop-completeness-check recognizes an English bulk authorization"
+assert_contains "$_stop_prompt" 'names a teammate as the approver' \
+  "stop-completeness-check sends back a stop that hands an authorized batch to a teammate to approve"
+assert_contains "$_stop_prompt" 'A bulk authorization never covers an irreversible step, a production or public release, deleting data, credentials or secrets, spending money, or sending a message to a person' \
+  "stop-completeness-check keeps irreversible, production, credential and messaging questions as correct stops"
+assert_contains "$_stop_prompt" 'If unsure, it is MET.' \
+  "stop-completeness-check still defaults to letting the stop through"
 
 
 # ─── 5. lib/runtime-dir.sh — per-user scratch root ───────────────────
@@ -642,6 +670,9 @@ section "stop-check does not nag while subagents are writing"
 # The 2026-09-02 audit session took 76 stop-hook interrupts while ten agents
 # were mid-write, refused all 76 because committing an agent's half-finished
 # files would be wrong, and got nothing but noise. These pin the fix.
+# A worker marker inherited from a dispatching runner would silence the hook
+# (case 6), so the cases that expect a block run without it.
+unset CLADE_WORKER_TASK_ID
 
 SC_HOME="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck.XXXXXX")"
 SC_REPO="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck-repo.XXXXXX")"
@@ -728,6 +759,33 @@ printf '%s' "{\"session_id\":\"$SC_SESSION-b\"}" \
   | CLAUDE_PROJECT_DIR="$SC_REPO" bash "$REPO_ROOT/configs/hooks/session-baseline.sh"
 assert_eq "$(cat "$SC_REPO/.claude/sessions/$SC_SESSION-b.blockers" 2>/dev/null)" "$OTHER"$'\n'"$MINE" \
   "session-baseline snapshots the open blocker headings, sorted"
+
+# 6. A dispatched worker (CLADE_WORKER_TASK_ID set) is never blocked: it is
+#    headless, its runner owns delivery, and Kimi turns exit 2 into a
+#    continuation that can push a "do not commit" worker to commit (TODO T3819).
+#    Same tree as case 5: new dirt and a new blocker, so it blocks without it.
+sc_run_worker() {   # $1 = hook to run
+  rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
+  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
+      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 \
+        CLADE_WORKER_TASK_ID="batch-20261208-1" bash "$1" 2>&1 )
+}
+out=$(sc_run_idle); rc=$?
+assert_eq "$rc" "2" "control: without the worker marker this tree blocks"
+out=$(sc_run_worker "$STOP_CHECK"); rc=$?
+assert_eq "$rc" "0" "a dispatched worker's stop is allowed"
+assert_eq "$out" "" "and gets no block, continuation or message"
+assert_eq "$(ls "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts" 2>/dev/null)" "" \
+  "and spends no circuit-breaker attempt"
+# Mutation: with the early return removed the worker is blocked again.
+SC_MUT="$SC_HOME/stop-check-mutant.sh"
+sed 's/^if \[\[ -n "\${CLADE_WORKER_TASK_ID:-}" \]\]; then$/if false; then/' "$STOP_CHECK" > "$SC_MUT"
+if cmp -s "$STOP_CHECK" "$SC_MUT"; then
+  fail "mutant: the worker early return was not found in stop-check.sh" "anchor moved"
+else
+  out=$(sc_run_worker "$SC_MUT"); rc=$?
+  assert_eq "$rc" "2" "mutant without the worker early return blocks the worker again"
+fi
 
 rm -rf "$SC_HOME" "$SC_REPO"
 

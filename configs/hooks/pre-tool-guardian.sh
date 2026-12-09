@@ -708,6 +708,11 @@ if declare -F gd_rm_check >/dev/null; then
 elif printf '%s\n' "$COMMAND" | grep -qE '\brm\b'; then
   gd_deny "pre-tool-guardian cannot check this delete: $GD_LIB/rm-guard.sh is missing or incomplete, so a command with an rm word is refused. Reinstall Clade (./install.sh) to restore it. Command: $GD_CMD"
 fi
+# ─── A gate's exit status lost before a commit, push or merge ─────────
+# lib/guard-gate-exit.sh; it fails open, and says why.
+# shellcheck source=SCRIPTDIR/lib/guard-gate-exit.sh
+source "$GD_LIB/guard-gate-exit.sh" 2>/dev/null
+declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
 
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
@@ -764,6 +769,12 @@ fi
 
 # Shell traps (lib/bash-tool-traps.sh): warn only, so a missing lib is no refusal.
 source "$GD_LIB/bash-tool-traps.sh" 2>/dev/null && declare -F gd_traps_check >/dev/null && gd_traps_check
+# Warn only: a container, compose project or unit bound to /tmp, a scratchpad or an OS cache.
+source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check
+# ─── Shared primary checkout (lib/guard-shared-checkout.sh) ───────────
+# Last, since its warning exits; without the lib only this rule is lost (see it).
+# shellcheck source=SCRIPTDIR/lib/guard-shared-checkout.sh
+source "$GD_LIB/guard-shared-checkout.sh" 2>/dev/null && declare -F gsc_check >/dev/null && gsc_check
 
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.
