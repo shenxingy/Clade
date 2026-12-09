@@ -13,8 +13,10 @@ Stdlib only.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from functools import partial
 from pathlib import Path
 
@@ -123,3 +125,53 @@ def abandon_releases_a_stopped_runs_files(root: Path) -> None:
     seen = len(events(run_dir))
     check(st.CLI.run_daemon(run_dir) == 0 and len(events(run_dir)) == seen, "a dispatcher ran an abandoned run")
     w.start(second, ledger="beads")
+
+
+@scenario
+def abandon_unlocks_for_a_forked_child(root: Path) -> None:
+    """A child forked while abandon_run holds the run's lock does not keep the run "live".
+
+    The self-test's threads start processes all the time, and a child holds a copy of every
+    open file between its fork and its exec. abandon_run used to close its lock without
+    unlocking, so such a copy kept the lock and the next `abandon` read a live daemon: the
+    abandon scenario failed that way on a loaded host (2026-12-08). Here the child is made to
+    keep the copy, so the race is not needed to see it.
+    """
+    w = World(root, "abandon-fork")
+    run_dir = w.start(w.plan([{"key": "a"}], plan_id="st-abandon-fork"))
+    lock_path = os.path.realpath(run_dir / "daemon.lock")
+    real = ledgers.mark_run_abandoned
+    children: list[int] = []
+
+    def forking(target: Path, record: dict) -> tuple[dict, bool]:
+        if target.name == "st-abandon-fork" and not children:
+            pid = os.fork()
+            if pid == 0:                      # the child: keep only the lock's copy, then wait
+                try:
+                    for name in os.listdir("/proc/self/fd"):
+                        fd = int(name)
+                        try:
+                            if fd > 2 and os.path.realpath(f"/proc/self/fd/{fd}") != lock_path:
+                                os.close(fd)
+                        except OSError:
+                            pass
+                except OSError:
+                    pass                      # no /proc (macOS): keep every copy, for less time
+                time.sleep(20 if os.path.isdir("/proc/self/fd") else 2)
+                os._exit(0)
+            children.append(pid)
+        return real(target, record)
+
+    ledgers.mark_run_abandoned = forking
+    try:
+        _, wrote = st.CLI.abandon_run(run_dir)
+        check(wrote and children, "the fixture did not fork while abandon_run held the lock")
+        check(not st.CLI.daemon_alive(run_dir), "a child forked while abandon held the lock keeps the run live")
+    finally:
+        ledgers.mark_run_abandoned = real
+        for pid in children:
+            try:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
