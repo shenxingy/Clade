@@ -818,6 +818,14 @@ jobs:
       - name: Run workflow-preflight hook tests
         run: bash tests/test-workflow-preflight.sh
 
+      # PreToolUse(Monitor|Bash) watcher preflight, end to end through the
+      # hook: each warn names its finding and carries the delivery line, the
+      # non-watchers (foreground Bash, a background job with no poll loop)
+      # stay silent, a foreground Bash call spawns no jq, and each guard of
+      # the hook is removed in turn and must turn the cases red.
+      - name: Run monitor-preflight hook tests
+        run: bash tests/test-monitor-preflight.sh
+
       # wf-reader's Bash is read-only by CONTROL, not instruction: a hook in
       # the agent's frontmatter denies every call off a read allowlist. Both
       # directions are asserted (reads that must run, and each real write,

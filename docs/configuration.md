@@ -684,6 +684,20 @@ content local, whichever writer slips:
   `sync-link-projects.sh --dry-run` lists what would move, including the links
   and link conflicts its own planned adoptions and migrations would cause, also
   through a profile link that chains to `~/.claude/projects`.
+- **Session-start health check.** `sync-health.sh` also prints, once per
+  session, the newest `sync-push privacy` notice that
+  `corrections/history.jsonl` is already tracked in the store, with the
+  `git rm --cached` command that untracks it, until the store no longer tracks
+  the file. Its knobs, all environment variables:
+
+  | Variable | Default | What it bounds |
+  |---|---|---|
+  | `CLADE_SYNC_HEALTH_BUDGET` | `3` | Seconds for all of the hook's git probes together. No probe starts after it; a cut-short run names this variable. |
+  | `CLADE_SYNC_GIT_TIMEOUT` | `2` | Seconds for any one git probe, lowered to what is left of the budget. A probe it stops names this variable. |
+  | `CLADE_SYNC_STALE_DAYS` | `7` | Days after which this host's last sync commit, or its oldest unpushed commit, is reported as stale. |
+  | `CLADE_SYNC_MEMORY_LINE_CAP` | `200` | Lines of a `MEMORY.md` index Claude Code loads. |
+  | `CLADE_SYNC_MEMORY_BYTE_CAP` | `25000` | Size of that index Claude Code loads (counted in bytes, so never late). |
+  | `CLADE_SYNC_MEMORY_WARN_PERCENT` | `80` | Percent of either cap at which an index is reported. |
 - **Private sessions.** A personal-mode skill can mark a session wherever it was
   started: `touch ~/.claude/private-sessions/$CLAUDE_CODE_SESSION_ID`. The
   correction hook then treats it like a conversation-mode project.
