@@ -75,7 +75,10 @@ For each rule in RULES_FILE:
 - Recent rule (< 14 days) or context-specific
 
 #### CROSS-PROJECT — Rule recurs across 2+ projects
-- Check `cross-project-rules.jsonl` for rules with same hash in different projects
+- Check `cross-project-rules.jsonl` for rules with same hash in different projects. A project is a
+  repository: compare `repo` (written since 2026-12), and for an older record without it, the
+  repository its `project` directory belongs to. Two worktrees or a subdirectory of one repository
+  are one project, not two.
 - These are strong candidates for global CLAUDE.md promotion
 
 ### Step 3b: Check the instruction budget

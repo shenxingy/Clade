@@ -269,6 +269,59 @@ assert_contains "$OUT" "spec compliance checker" \
   "withheld excerpts are named, not just counted"
 rm -rf "$H"
 
+# ─── A project is a repository, not a directory ──────────────────────
+# One repository was many keys in cross-project-rules.jsonl (its main
+# checkout, a subdirectory, each linked worktree), so one repository's repeat
+# passed the 2-distinct-projects bar. Records now carry `repo`; an older one's
+# `project` is mapped through git at read time and the file is not rewritten.
+echo ""
+echo "Cross-project count keys on the repository:"
+
+# xrepo_home [auto-audit.sh] — a cross home whose h7 (legacy: project only) and
+# h8 (with repo) each appear in two checkouts of ONE repository. Echoes the
+# CLAUDE.md the audit leaves.
+xrepo_run() {
+  local hook="${1:-$AUTO_AUDIT}" h r rp xf
+  h="$(make_cross_home)"; r="$h/repo"
+  mkdir -p "$r/sub"; : > "$r/sub/f"
+  git init -q "$r"; git -C "$r" add -A
+  git -C "$r" -c user.email=t@example.invalid -c user.name=t commit -qm init
+  git -C "$r" worktree add -q "$h/repo-wt" 2>/dev/null
+  rp="$(cd "$r" && pwd -P)"
+  xf="$h/.claude/corrections/cross-project-rules.jsonl"
+  jq -nc --arg p "$r" '{rule_hash:"h7", project:$p, domain:"d",
+    rule_text:"[2026-08-04] one-repo-legacy (edge-case): seen only in one repository"}' >> "$xf"
+  jq -nc --arg p "$h/repo-wt" '{rule_hash:"h7", project:$p, domain:"d",
+    rule_text:"[2026-08-04] one-repo-legacy (edge-case): seen only in one repository"}' >> "$xf"
+  jq -nc --arg p "$r/sub" --arg rp "$rp" '{rule_hash:"h8", project:$p, repo:$rp, domain:"d",
+    rule_text:"[2026-08-04] one-repo-keyed (edge-case): seen only in one repository"}' >> "$xf"
+  jq -nc --arg p "$h/repo-wt" --arg rp "$rp" '{rule_hash:"h8", project:$p, repo:$rp, domain:"d",
+    rule_text:"[2026-08-04] one-repo-keyed (edge-case): seen only in one repository"}' >> "$xf"
+  cksum < "$xf" > "$h/xf.sum"
+  AUTO_AUDIT="$hook" run_audit "$h" >/dev/null
+  cat "$h/.claude/CLAUDE.md"
+  cksum < "$xf" | cmp -s - "$h/xf.sum" && echo "XF-UNCHANGED"
+  rm -rf "$h"
+}
+CM="$(xrepo_run)"
+assert_not_contains "$CM" "one-repo-keyed" "two records with the same repo are one project, whatever their directories"
+assert_not_contains "$CM" "one-repo-legacy" "two legacy records from one repository's worktrees are one project"
+assert_contains "$CM" "real-lesson (deploy-gap)" "control: two different projects still promote"
+assert_contains "$CM" "XF-UNCHANGED" "the cross-project log is read, never rewritten"
+# Mutation: without the read-time map, a legacy record keeps its directory.
+XM="$(mktemp -d /tmp/clade-test-xmut.XXXXXX)"
+ln -s "$(dirname "$AUTO_AUDIT")/lib" "$XM/lib"
+_xa='| sort -u | cp_repo_map 20)'
+if [[ "$(grep -cF -- "$_xa" "$AUTO_AUDIT")" == 1 ]]; then
+  awk -v a="$_xa" '{ i = index($0, a); if (i) $0 = substr($0, 1, i - 1) "| sort -u >/dev/null)" substr($0, i + length(a)); print }' \
+    "$AUTO_AUDIT" > "$XM/auto-audit.sh"
+  assert_contains "$(xrepo_run "$XM/auto-audit.sh")" "one-repo-legacy" \
+    "mutant without the read-time map: a legacy repeat in one repository promotes"
+else
+  TESTS_RUN=$((TESTS_RUN + 1)); fail "mutation anchor for the read-time map no longer matches auto-audit.sh once"
+fi
+rm -rf "$XM"
+
 # The same re-append on the cross-project path: the jsonl keeps the excerpt
 # after /audit archives the promoted line, so the global promoted-archive.md
 # must count as "already there" too.
