@@ -189,7 +189,7 @@ gd_rm_unresolved() {
       [[ "$_SHELL_OWNED" == *" $_var "* ]] && continue
       # Assigned in this same command, so this shell will have it. Once
       # found, the name joins the list above: one grep per name, not per word.
-      if printf '%s\n' "$COMMAND" | grep -qE "(^|[[:space:];&|(])(export[[:space:]]+)?${_var}="; then
+      if grep -qE "(^|[[:space:];&|(])(export[[:space:]]+)?${_var}=" <<< "$COMMAND"; then
         _SHELL_OWNED="$_SHELL_OWNED$_var "
         continue
       fi

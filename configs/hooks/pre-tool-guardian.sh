@@ -686,7 +686,7 @@ MIGRATION_PATTERNS=(
 )
 
 for pattern in "${MIGRATION_PATTERNS[@]}"; do
-  if printf '%s\n' "$SCANNABLE" | grep -qF "$pattern"; then
+  if grep -qF "$pattern" <<< "$SCANNABLE"; then
     gd_deny "Database migration detected: '$pattern' cannot run inside Claude Code (interactive prompts / timeouts). Run manually in your terminal: $GD_CMD"
   fi
 done
@@ -705,7 +705,7 @@ GD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 source "$GD_LIB/rm-guard.sh" 2>/dev/null
 if declare -F gd_rm_check >/dev/null; then
   gd_rm_check
-elif printf '%s\n' "$COMMAND" | grep -qE '\brm\b'; then
+elif grep -qE '\brm\b' <<< "$COMMAND"; then
   gd_deny "pre-tool-guardian cannot check this delete: $GD_LIB/rm-guard.sh is missing or incomplete, so a command with an rm word is refused. Reinstall Clade (./install.sh) to restore it. Command: $GD_CMD"
 fi
 # ─── A gate's exit status lost before a commit, push or merge ─────────
@@ -736,7 +736,7 @@ fi
 
 # ─── SQL DROP DATABASE / DROP TABLE ──────────────────────────────────
 # These are irreversible. Redirect to manual execution.
-if printf '%s\n' "$COMMAND" | grep -qiE '\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\b'; then
+if grep -qiE '\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\b' <<< "$COMMAND"; then
   gd_deny "SQL DROP statement blocked. Irreversible operation must be run manually in your terminal after review. Command: $GD_CMD"
 fi
 
@@ -751,7 +751,7 @@ fi
 # `pkill -f name`, a `|| true` tail and a `[n]ame` pattern pass: a guard that
 # fires on those is one you learn to ignore. `pkill` must sit at a command
 # position: matching it anywhere refused this guard's own commit message.
-if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'"'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)'; then
+if grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'"'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)' <<< "$COMMAND"; then
   _PK_PAT=$(printf '%s\n' "$COMMAND" \
     | sed -nE "s/.*(^|[;&|('\"]|[[:space:]])pkill[[:space:]]+(-[a-zA-Z]*f|--full)[[:space:]]+['\"]?([^'\"[:space:]]+).*/\3/p" \
     | head -1 || true)
@@ -762,13 +762,14 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     # However often a [n]ame pattern is written, it cannot match its own text.
     [[ "$_PK_PAT" == *'['* ]] && _PK_TWICE=false
     _PK_WRAPPED=false
-    printf '%s\n' "$COMMAND" | grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' \
+    grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' <<< "$COMMAND" \
       && _PK_WRAPPED=true
     # What follows the last pkill, quoted text and a `|| true` tail removed.
-    # Cut as "all before the last pkill" and the rest: ${COMMAND##*pkill} is
-    # quadratic in what follows it, 40 s on 286 KB, past the hook's 5 s timeout.
-    _PK_PRE=${COMMAND%pkill*}
-    _PK_AFTER=$(printf '%s' "${COMMAND:${#_PK_PRE}+5}" | tr '\n' ';' | sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/[|][|][[:space:]]*(true|:)[[:space:];]*\$//")
+    # Cut by sed: `.*pkill` is greedy, so it ends at the last pkill. bash cuts
+    # are quadratic in what follows: ${COMMAND##*pkill} the last pkill (40 s
+    # on 286 KB), ${COMMAND%pkill*} the first (7.6 s on 668 KB with pkill on
+    # the first line, 2026-12-08). LC_ALL=C: a byte no locale reads is text.
+    _PK_AFTER=$(printf '%s' "$COMMAND" | tr '\n' ';' | LC_ALL=C sed -E "s/.*pkill//; s/\"[^\"]*\"//g; s/'[^']*'//g; s/[|][|][[:space:]]*(true|:)[[:space:];]*\$//")
     _PK_RE='(;|&&|[|][|])[[:space:]]*[^[:space:];&|]'
     [[ "$_PK_PAT" != *'['* && "$_PK_AFTER" =~ $_PK_RE ]] && _PK_WRAPPED=true
     if [[ "$_PK_TWICE" == true || "$_PK_WRAPPED" == true ]]; then

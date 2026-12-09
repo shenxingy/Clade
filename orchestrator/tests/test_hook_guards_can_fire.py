@@ -706,7 +706,7 @@ HOOK_SUITES: dict[str, dict] = {
         "fail_fast_env": {"GUARDIAN_FAIL_FAST": "1"},
         "mutations": [
             ("a hook without lib/rm-guard.sh refuses a command with an rm word",
-             [("elif printf '%s\\n' \"$COMMAND\" | grep -qE '\\brm\\b'; then", "elif false; then")]),
+             [("elif grep -qE '\\brm\\b' <<< \"$COMMAND\"; then", "elif false; then")]),
             ("an rm lib that defines no gd_rm_check is a missing one",
              [("if declare -F gd_rm_check >/dev/null; then", 'if [[ -f "$GD_LIB/rm-guard.sh" ]]; then')]),
             ("a hook without lib/force-push-walk.sh refuses a command that may push",
@@ -757,8 +757,8 @@ HOOK_SUITES: dict[str, dict] = {
              [('    [[ "$COMMAND" == *"$_PK_PAT"*"$_PK_PAT"* ]] && _PK_TWICE=true',
                '    [[ $(printf "%s\\n" "$COMMAND" | grep -oF -- "$_PK_PAT" | wc -l) -ge 2 ]] && _PK_TWICE=true')]),
             ("the text after the last pkill is cut in linear time",
-             [("    _PK_PRE=${COMMAND%pkill*}\n    _PK_AFTER=$(printf '%s' \"${COMMAND:${#_PK_PRE}+5}\"",
-               "    _PK_AFTER=$(printf '%s' \"${COMMAND##*pkill}\"")]),
+             [("    _PK_AFTER=$(printf '%s' \"$COMMAND\" | tr '\\n' ';' | LC_ALL=C sed -E \"s/.*pkill//; ",
+               "    _PK_AFTER=$(printf '%s' \"${COMMAND##*pkill}\" | tr '\\n' ';' | LC_ALL=C sed -E \"")]),
         ],
     },
     # Commands that once outlasted the 15 s timeout, run as
@@ -798,6 +798,20 @@ HOOK_SUITES: dict[str, dict] = {
              [('        _SHELL_OWNED="$_SHELL_OWNED$_var "', "        :")]),
             ("an operand longer than PATH_MAX is unproven, not cut by ${t##*/}",
              [("  (( ${#t} <= RM_OPERAND_MAX )) || return 1", "  :")]),
+            # Under pipefail, `printf … | grep -q` reads a match on an early
+            # line of a long command as none: printf dies of SIGPIPE.
+            ("a DROP on the first of many lines is read whole, not through a pipe",
+             [("if grep -qiE '\\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\\b' <<< \"$COMMAND\"; then",
+               "if printf '%s\\n' \"$COMMAND\" | grep -qiE '\\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\\b'; then")]),
+            ("a pkill -f on the first of many lines is read whole",
+             [('if grep -qE \'(^|[;&|(]|[[:space:]]&&[[:space:]]|["\'"\'"\'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)\' <<< "$COMMAND"; then',
+               'if printf \'%s\\n\' "$COMMAND" | grep -qE \'(^|[;&|(]|[[:space:]]&&[[:space:]]|["\'"\'"\'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)\'; then')]),
+            ("a variable assigned on the first of many lines is found",
+             [('      if grep -qE "(^|[[:space:];&|(])(export[[:space:]]+)?${_var}=" <<< "$COMMAND"; then',
+               '      if printf \'%s\\n\' "$COMMAND" | grep -qE "(^|[[:space:];&|(])(export[[:space:]]+)?${_var}="; then')]),
+            ("the text after the last pkill is cut by sed, not ${COMMAND%pkill*}",
+             [("    _PK_AFTER=$(printf '%s' \"$COMMAND\" | tr '\\n' ';' | LC_ALL=C sed -E \"s/.*pkill//; ",
+               "    _PK_PRE=${COMMAND%pkill*}\n    _PK_AFTER=$(printf '%s' \"${COMMAND:${#_PK_PRE}+5}\" | tr '\\n' ';' | LC_ALL=C sed -E \"")]),
         ],
     },
     # The Codex mirror's half of scale_cases. Its other speedups did not need

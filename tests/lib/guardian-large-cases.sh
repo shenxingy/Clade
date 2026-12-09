@@ -120,6 +120,21 @@ scale_cases() {
   lg_in_time "8,000 deletes under one variable the command assigns" "X=/tmp/q; ${x}echo done" ALLOW
   x=$(lg_word 300000)
   lg_in_time "one delete operand of 300,000 characters under a home directory" "rm -rf ~/a/$x" BLOCK
+  # A match on the first of many lines. `printf … | grep -q` under pipefail:
+  # grep exits at the match, printf dies of SIGPIPE once the pipe is full, and
+  # the pipeline reads as no match. Past ~160 KB the shell guardian let a DROP
+  # or a self-killing pkill through, and rewrote a variable the command
+  # assigns (2026-12-08); a one-line command was safe, grep reading the line.
+  x=$(lg_repeat 20000 "echo line of some text here"$'\n')
+  lg_in_time "a DROP TABLE on the first of 20,000 lines" "psql -c 'DROP TABLE users'"$'\n'"${x}echo done" BLOCK
+  lg_in_time "pkill -f on the first of 20,000 lines" "pkill -f node"$'\n'"${x}echo done" BLOCK
+  # shellcheck disable=SC2016  # the command under test, unexpanded
+  x=$(awk 'BEGIN { for (i = 0; i < 12000; i++) printf "rm -rf $X/c%d\n", i }')
+  lg_in_time "12,000 delete lines under a variable the first line assigns" "X=/tmp/q"$'\n'"${x}echo done" ALLOW
+  # ${COMMAND%pkill*} cut the text after the last pkill in time quadratic in
+  # it: 6.7 s on 600 KB with the pkill first, past 15 s near 1 MB.
+  x=$(lg_repeat 600000 "a ")
+  lg_in_time "pkill -f \"[n]ame\" first, then 1.2 MB" "pkill -f \"[n]ode\" || true; echo $x" ALLOW
 }
 # lg_jq_failing <text> — a directory holding a jq that exits 5 when one of its
 # arguments contains <text> and is the real jq otherwise
