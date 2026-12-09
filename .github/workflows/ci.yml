@@ -81,7 +81,7 @@ jobs:
       - name: Shellcheck gate (shared checks.sh)
         run: |
           command -v shellcheck >/dev/null || { echo "shellcheck is not installed"; exit 1; }
-          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
+          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
       - name: Install test (dry run)
         run: |
@@ -714,6 +714,13 @@ jobs:
       - name: Run post-edit-check tests
         run: bash tests/test-post-edit-check.sh
 
+      # lib/ephemeral-path.sh through both hooks: a memory/handoff/STATUS record citing a /tmp, scratchpad,
+      # /var/tmp, /var/folders or ~/Library/Caches path wakes Claude; a long-lived container, compose
+      # project or unit bound to one gets a guardian warning; marked lines, other files and container-side
+      # paths stay silent, and a deny still wins
+      - name: Run ephemeral-path tests
+        run: bash tests/test-ephemeral-path.sh
+
       # SessionStart context budget: rules tail, whole lines, drop notice,
       # file caps, ceiling warning, conversation-mode projects
       # (split out of test-hooks.sh when it crossed the 1500-line rule)
@@ -756,6 +763,14 @@ jobs:
       # never added here — 27 real test cases silently not running in CI.
       - name: Run scan-health tests
         run: bash tests/test-scan-health.sh
+
+      # compute skill's identity-preflight.sh refuses an unattended unit whose
+      # credentials are a person's: a gcloud user account, ADC of type
+      # authorized_user, SSH_AUTH_SOCK in the job's environment or a socket
+      # scavenged from /tmp/ssh-*/agent.*; a personal gh token warns. Fake
+      # gcloud/gh/systemctl on a PATH the suite builds, and a mutation per guard.
+      - name: Run identity-preflight tests
+        run: bash tests/test-identity-preflight.sh
 
       # ask-while-live refuses AskUserQuestion while a background task is
       # live, because the question parks the session and the task's completion

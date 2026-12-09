@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # post-edit-check.sh — Auto type-check / lint after file edits.
-# exists-for: no incident recorded (added 2026-02-18 in 5e9103b); need: type-check or lint the edited file in the background and wake Claude only on findings · retire-when: an ablation shows sessions leave no more type or lint errors without it
+# exists-for: no incident recorded (added 2026-02-18 in 5e9103b); need: type-check or lint the edited file in the background and wake Claude only on findings; since 2026-12-08 also gate scripts, evidence and templates recorded only under /tmp, a scratchpad or ~/Library/Caches and lost at a reboot, in at least 14 mined agent memories · retire-when: an ablation shows sessions leave no more type or lint errors, and no memory or handoff cites an ephemeral path, without it
 # Triggered by PostToolUse on Edit|Write, wired asyncRewake (which implies async).
 #
 # Supported: TypeScript, Python, Rust, Go, Swift, Kotlin/Java, LaTeX
+# Also, for any file: a memory, handoff, STATUS or .claude/ record that cites a
+# path a reboot or an OS cleanup deletes, and a unit or compose file that binds
+# one (lib/ephemeral-path.sh). Warn only, like everything here.
 #
 # Delivery contract (asyncRewake, Claude Code >=2.1): the check can take up to
 # 180s so it must not block the turn, but a background hook has no channel back
@@ -24,8 +27,36 @@ if [[ -z "$FILE_PATH" ]]; then
   exit 0
 fi
 
+# Every finding accumulates into one message: asyncRewake fires a single wake per
+# run, so emitting them separately would silently drop whichever came second.
+FINDINGS=""
+
+add_finding() {
+  FINDINGS="${FINDINGS:+$FINDINGS
+
+}$1"
+}
+
+# pe_done — the one way out: silent exit 0 when clean, so asyncRewake does not
+# wake Claude, or the findings on stderr and exit 2.
+pe_done() {
+  [[ -z "$FINDINGS" ]] && exit 0
+  printf '%s\n' "$FINDINGS" >&2
+  exit 2
+}
+
+# ─── A record that cites a path a reboot deletes ──────────────────────
+# Before the project check below, on purpose: a memory file lives under
+# ~/.claude, outside every project, and is the file this is for. It reads the
+# text the tool wrote, never the file, so it needs no containment.
+source "$LIBDIR/ephemeral-path.sh" 2>/dev/null
+if declare -F eph_edit_finding >/dev/null; then
+  _eph=$(eph_edit_finding "$FILE_PATH" "$INPUT")
+  [[ -n "$_eph" ]] && add_finding "$_eph"
+fi
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
-cd "$PROJECT_DIR" 2>/dev/null || exit 0
+cd "$PROJECT_DIR" 2>/dev/null || pe_done
 
 # ─── The edit has to be one this project owns ─────────────────────────
 # The hook used to type-check whatever `file_path` named, with the PROJECT as
@@ -44,12 +75,12 @@ case "$FILE_PATH" in
   /*) _abs="$FILE_PATH" ;;
   *)  _abs="$PROJECT_DIR/$FILE_PATH" ;;
 esac
-[[ -f "$_abs" ]] || exit 0
-_proj_real=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || exit 0
-_file_dir=$(cd "$(dirname "$_abs")" 2>/dev/null && pwd -P) || exit 0
+[[ -f "$_abs" ]] || pe_done
+_proj_real=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || pe_done
+_file_dir=$(cd "$(dirname "$_abs")" 2>/dev/null && pwd -P) || pe_done
 case "$_file_dir/" in
   "$_proj_real"/*) : ;;
-  *) exit 0 ;;
+  *) pe_done ;;
 esac
 
 # ─── Check the file from its own checkout ─────────────────────────────
@@ -65,20 +96,10 @@ _file_top=$(git -C "$_file_dir" rev-parse --show-toplevel 2>/dev/null) || _file_
 if [[ -n "$_file_top" ]]; then
   _file_top_real=$(cd "$_file_top" 2>/dev/null && pwd -P) || _file_top_real=""
   if [[ -n "$_file_top_real" && "$_file_top_real" != "$_proj_real" ]]; then
-    cd "$_file_top_real" 2>/dev/null || exit 0
+    cd "$_file_top_real" 2>/dev/null || pe_done
     FILE_PATH="$_abs"
   fi
 fi
-
-# Both findings accumulate into one message: asyncRewake fires a single wake per
-# run, so emitting them separately would silently drop whichever came second.
-FINDINGS=""
-
-add_finding() {
-  FINDINGS="${FINDINGS:+$FINDINGS
-
-}$1"
-}
 
 # ─── Type check ───
 RESULT=$(run_typecheck_for_file "$FILE_PATH" 2>&1)
@@ -107,8 +128,4 @@ if [[ "$UNCOMMITTED_COUNT" -ge "$COMMIT_REMINDER_THRESHOLD" ]] && [[ "$UNCOMMITT
   add_finding "⚠ $UNCOMMITTED_COUNT files edited without commit — run: committer \"type: desc\" file1 file2"
 fi
 
-# Clean check: stay silent and exit 0 so asyncRewake does not wake Claude.
-[[ -z "$FINDINGS" ]] && exit 0
-
-printf '%s\n' "$FINDINGS" >&2
-exit 2
+pe_done
