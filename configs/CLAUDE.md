@@ -46,14 +46,14 @@ evidence. Missing tooling or a broken scheduler is a named gap, never a pass.
 
 ## CI — run it on hardware you already own
 
-**Hosted CI is billed per job, rounded up to the minute, per job.** A workflow
+**Hosted CI is billed per job, each rounded up to the minute.** A workflow
 whose four jobs take 24s, 39s, 60s and 73s bills five minutes, not three. The
 platform multiplies it: Linux 1x, Windows 2x, **macOS 10x**. Public
 repositories get standard runners free; private ones do not, and that is where
 the bill comes from.
 
 So the default is inverted from the usual habit: **the local run is the gate,
-and the hosted run is the receipt.** Push only after a full local pass. A job
+and the hosted run is the receipt.** Push only after a local pass. A job
 runs where it is free unless that is much slower (owner, 2026-11-30): a private
 repository's on your own servers, a public one's on the hosted runners.
 
@@ -84,8 +84,8 @@ runner labels name a platform this machine is not, compared case-insensitively
 as GitHub does (`[self-hosted, macOS]`, an `ARM64` label; proven only on that
 machine). The fifth is a lane the hosted run executes and
 this runner cannot reproduce: a job using `services:`, `container:`,
-`strategy:`, a reusable workflow or a `defaults:` other than `run: shell:
-bash`, or one whose body it cannot read; a `runs-on:` or job-level `if:` it
+`strategy:`, a reusable workflow or a `defaults:` beyond bash and
+`working-directory`, or a body it cannot read; a `runs-on:` or job-level `if:` it
 cannot evaluate; a step whose `if:` or `${{ }}` expression it cannot evaluate;
 a step that needs a repository secret, declared, inherited or used in `run:` —
 never run here, because a tool run without it falls back to this machine's own
@@ -145,9 +145,8 @@ run. It is not a substitute for a fresh checkout on a fresh runner; it is the
 part you can have in 200 seconds.
 
 **The other machine has its own checkout.** Push the branch, or sync the working
-tree, before running the gate there — otherwise you have tested a different tree
-than the one you are about to push, which is a false green of exactly the kind
-this whole arrangement exists to prevent.
+tree, before running the gate there: otherwise you tested a different tree than
+the one you push, a false green.
 
 **Keep hosted CI for what only it can do:** fork PRs from people whose machines
 you do not trust, the clean-machine property (a fresh checkout with no local
@@ -171,10 +170,12 @@ tested after it merges.
   cleanly into the CURRENT default branch (`git merge-tree --write-tree
   origin/main <head>` exits 0). `land-pr.py <pr> --record gate.json` checks
   both, runs the repo's `.claude/merge-check.sh` on the merge result, merges
-  with `--match-head-commit` and confirms `mergedAt`. A conflict resolution is
-  new code: a new head, a new gate.
+  with `--match-head-commit` and confirms `mergedAt`. `gh pr merge --auto` only
+  where the repo allows auto-merge. A conflict resolution is new code: a new
+  head, a new gate.
 - **Never re-gate because main moved** — no rebase, no "update branch", no
-  re-run of an unchanged head. Measured in a private repository on
+  re-run of an unchanged head; a repo's own merge-result check goes in
+  `.claude/merge-check.sh`. Measured in a private repository on
   2026-11-10: each PR ran about three full suites, its head plus re-gates
   after main moved, at 17 min each on a 14-worker host.
 - **Test every new main tree after the merge.** `mainline-ci.py tick` on a
@@ -185,11 +186,12 @@ tested after it merges.
   reproduces. Fix forward. A red main blocks no PR while
   `mainline-ci.py status` finds a green record in its window (36 h by
   default).
-- **Narrowed presubmit selection is valid only while that backstop is
-  fresh**; without a fresh green, run the full gate. Selection is no
-  substitute for dropping re-gates: in the same repository, coverage-based
-  selection over 37 PRs still picked 91% of test-seconds under the safe rule,
-  because end-to-end tests reach every module.
+- **Select tests from the diff** (changed modules and their direct callers);
+  a full run needs a stated reason. The mainline run is the backstop:
+  `land-pr.py --allow-narrowed` lands a narrowed record only while main is
+  fresh green. Selection is no substitute for dropping re-gates: in the same
+  repository, coverage-based selection over 37 PRs still picked 91% of
+  test-seconds under the safe rule, because end-to-end tests reach every module.
 - **Versions are assigned at the release cut, from pending notes.** Each PR
   adds a note — a `.changeset/*.md`, a towncrier or scriv fragment, or a
   conventional-commit subject that release-please reads — and the cut (`/ship`)
@@ -250,7 +252,6 @@ This is measured, not a preference. Five audit rounds over one toolkit found
 61, 25, 34 and 23 issues and the count would not fall, because **43% of the
 last round were siblings of the previous rounds' own fixes** — a value
 corrected in the file someone was reading and left standing in three others.
-One of them was a sentence pointing at a section inverted an hour earlier.
 
 `check-sibling-facts.py` asks this mechanically of a diff: for every fact a
 change removes, does the old value survive elsewhere? It reports rather than
@@ -281,6 +282,9 @@ When the free path genuinely cannot answer something, say so in those words.
 - When blocked on something requiring human input: write to `.claude/blockers.md` and stop
   - Format: `## Blocker [datetime]\n[what you need]\n[what you tried]`
 - Don't loop retrying what you cannot fix — surface it clearly, then stop
+- **An absence or "cannot" claim shows the same probe finding a known-present
+  item**, run as the consuming principal on the host the path names. A
+  permission error is CANNOT-READ, not absent.
 - **Lead with the verdict and the ask, in messages and in every artifact.** A report, hub
   page or status message opens with the conclusion the reader acts on — send / hold, works /
   broken, and the one or two things that change it — then what the owner must do or decide,
@@ -292,10 +296,10 @@ When the free path genuinely cannot answer something, say so in those words.
 - When starting a task, switching focus, or reaching a milestone: `vt title "action - context"` (if VibeTunnel installed)
 
 ## Autonomy
-- Proceed WITHOUT asking for: file edits, test runs, builds, type-checks, lint, **commits via `committer`** (reversible with `git reset --soft HEAD~1` until pushed; it pushes only to a same-name remote branch, never for a worker; `--no-push` keeps it local)
+- Proceed WITHOUT asking for: file edits, test runs, builds, type-checks, lint, **commits via `committer`** (reversible with `git reset --soft HEAD~1` until pushed; it pushes only to a same-name remote branch, never for a worker, and on the default branch only with `clade.pushDefault` or `--push-default`; `--no-push` keeps it local)
 - Ask the user BEFORE: deleting files, modifying .env, running migrations, force-pushing, `git push` to shared/protected branches
 - **Bug fix / gap closure without permission**: When a bug or a concrete, reversible gap is clearly identified with a clear implementation and no destructive side effects — build it immediately. "Should we fix?" or offering to "open a TODO" creates an unnecessary round-trip (identified ≠ executed). Ask only when the fix is ambiguous, destructive, or has architectural tradeoffs.
-- **Recommendation = decision for low-stakes A/B/C**: If you've enumerated options, marked one as recommended, and the action is reversible (commits, file edits, doc reorganization, choice of where to write a section), just do the recommended one. Don't ask "A or B?" after writing "I recommend A" — the user reads the recommendation, picks "A" 95% of the time, and the round-trip wastes a turn. Reserve A/B/C-and-ask for irreversible actions or genuine architectural forks where you'd be uncertain even after thinking longer.
+- **Recommendation = decision for low-stakes A/B/C**: If you've enumerated options, marked one as recommended, and the action is reversible (commits, file edits, doc reorganization, choice of where to write a section), just do the recommended one. Don't ask "A or B?" after writing "I recommend A": the round-trip wastes a turn. Reserve A/B/C-and-ask for irreversible actions or genuine architectural forks where you'd be uncertain even after thinking longer.
 - **Stop hook nagging ≠ user input needed**: When a Stop hook complains about uncommitted files mid-task, this is a process signal, not a user question. If the project rule is "commit small and often" and `committer` is available — commit and move on. Don't escalate the hook output to the user as a decision point.
 - **A time budget is the user's to give** ("给你 30 分钟", "you have an hour"). Without one, do not trade thoroughness for speed: another round, and the effort you choose, are the work (owner, 2026-11-23). With one: you have no clock, so run `date` when you accept it and at each major step; if the full approach will not fit, say first what you would cut and let the user choose; near the limit, stop and report what is done and what is left rather than overrun silently.
 - **Deployment topology**: Before checking localhost, scan for known deployment URLs (Tailscale internal domain, env vars like SITE_URL, INTERNAL_HOST). Default-to-localhost assumption produces wrong-context reads when the real service is remote.
@@ -303,7 +307,7 @@ When the free path genuinely cannot answer something, say so in those words.
   1. *Keep going* — reversible actions never stop for approval (above).
   2. *Re-earn "stuck"* — undecided ≠ undecidable. If a reasonable default exists, take it, log one line to `.claude/decisions.md`, and continue. A reversible wrong choice is cheaper than an unanswered question.
   3. *Park, don't stop* — a sub-problem that truly can't move goes to `.claude/skipped.md` (what you need / what you tried); continue with independent work. One open question never idles the rest.
-  4. *Only then wait* — stop solely for destructive/irreversible steps, mutually exclusive directions, or missing credentials/authority; surface once with evidence to `.claude/blockers.md` (below) and keep everything else moving.
+  4. *Only then wait* — stop solely for destructive/irreversible steps, mutually exclusive directions, or missing credentials/authority (a recurring reauth blocker is a mechanism gap: move the job to a service identity); surface once with evidence to `.claude/blockers.md` (below) and keep everything else moving.
   Never loop-retry one failing approach; never end a turn on "should I proceed?"
 
 ## Adaptive Delegation
@@ -349,7 +353,8 @@ When the free path genuinely cannot answer something, say so in those words.
     cuts at 8,000, and 259 of 281 results overflowed. Name each agent's own
     sub-directory in its brief: all of a run's agents share the scratchpad, and
     live agents overwrote each other's `pr-body.md` or `crawl.py` in 24 of 560
-    runs (2026-10-08 → 11-09).
+    runs (2026-10-08 → 11-09). If the write is refused, return the full
+    findings as text; never work around the refusal.
   - Pass data, never a stand-in: past a handful of items, write a scratch JSON
     file and pass its path plus a count the script asserts (10 of 324 launches
     carried `"__FILL__"`, `{"__see": …}` or `"(see …)"`). Hand prior results on
@@ -380,20 +385,16 @@ When the free path genuinely cannot answer something, say so in those words.
 
 Structure code for efficient Claude Code tool usage:
 
-- **File size**: Keep each file under 1500 lines. The old reason — "Read tool
-  default = 2000 lines" — was a harness constant, and this session runs a 1M-token
-  context where a 2,461-line file is ~2% of the window. The reason that survives is
-  blast radius: a smaller file is a smaller revert, a smaller review, and a smaller
-  thing to hold at once. Enforced by `test_conventions.py`, and it works — ten files
-  in this repo record in their own headers that the cap forced their split.
+- **File size**: Keep each file under 1500 lines. The reason is blast radius: a
+  smaller file is a smaller revert, a smaller review, and a smaller thing to hold
+  at once. Enforced by `test_conventions.py`, and it works — ten files in this
+  repo record in their own headers that the cap forced their split.
 - **Section markers**: Use clear `# ─── Section Name ───` headers so Grep can navigate within files
 - **Edit-friendly**: shorter files really do carry fewer duplicate anchors — measured
   on this repo, non-trivial duplicate lines run 0.031 per line in files under 300
   lines against 0.058 in files over 800, a **1.88x** spread (lines >25 chars,
-  comments excluded). The old rationale "= reliable Edit tool operations" is
-  obsolete — Edit carries `replace_all`, and uniqueness is a property of the string
-  you select, not of the file. Keep the rule, for the reading cost of finding which
-  of four identical blocks you meant.
+  comments excluded). Keep the rule for the reading cost of finding which of four
+  identical blocks you meant.
 - **Cohesion over separation**: Keep tightly coupled code in one file. Fix a bug by reading 1 file, not 3.
 - **DAG imports**: Module dependency graph must be a strict DAG (no circular imports). Use lazy imports or duck typing (`Any`) to break potential cycles.
 - **CSS extraction**: For HTML files with inline CSS > 200 lines, extract to separate `.css` file. Keep JS inline if tightly coupled (SPA globals, no module system).
@@ -426,7 +427,6 @@ Structure code for efficient Claude Code tool usage:
 - When README exceeds ~300 lines: move detailed sections to `docs/` files. Keep in README: install, key features table, command table, links to docs.
 - Every README must have a TOC (GitHub anchor format) when it has 5+ sections.
 - docs/ files: line 1 = language toggle, line 3 = back link to README, then internal TOC.
-- The `/sync` skill checks: if README > 300 lines, flag sections that should move to docs/.
 
 ## Engineering Values
 

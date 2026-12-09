@@ -578,6 +578,19 @@ jobs:
       - name: Run pre-tool-guardian tests
         run: bash tests/test-pre-tool-guardian.sh
 
+      # The guardian's shared-checkout rule: a branch switch, stash, hard reset
+      # or rebase is refused in a primary checkout another live agent session
+      # works in, git pull and npm ci are warned, against a fake process tree,
+      # and each guard is mutated out to prove the suite notices.
+      - name: Run shared-checkout guard tests
+        run: bash tests/test-guard-shared-checkout.sh
+      # The guardian's gate-exit rule (lib/guard-gate-exit.sh): a commit, push
+      # or merge refused when the gate before it lost its exit status through a
+      # pipe or a `;`, and the ways that keep it allowed. Its own mutation
+      # suite removes each guard and requires a red run.
+      - name: Run guardian gate-exit tests
+        run: bash tests/test-guard-gate-exit.sh
+
   # Split from Shell Tests (hosted CI run 46194147859, 2026-11-28): the
   # sync-store/sync-link-projects/sync-health/memory suites, about 9.1 min
   # together, run in parallel with the rest instead of serially inside one job.
@@ -804,6 +817,14 @@ jobs:
       # gate, and every way the hook must fail open. A no-op hook fails it.
       - name: Run workflow-preflight hook tests
         run: bash tests/test-workflow-preflight.sh
+
+      # PreToolUse(Monitor|Bash) watcher preflight, end to end through the
+      # hook: each warn names its finding and carries the delivery line, the
+      # non-watchers (foreground Bash, a background job with no poll loop)
+      # stay silent, a foreground Bash call spawns no jq, and each guard of
+      # the hook is removed in turn and must turn the cases red.
+      - name: Run monitor-preflight hook tests
+        run: bash tests/test-monitor-preflight.sh
 
       # wf-reader's Bash is read-only by CONTROL, not instruction: a hook in
       # the agent's frontmatter denies every call off a read allowlist. Both

@@ -95,15 +95,22 @@ job's time (`job_seconds`); its `seconds` is the run's wall clock, no longer
 the sum of the jobs. `tests/test-ci-local-parallel.sh` pins all of it.
 
 A lane it cannot reproduce — `services:`, `container:`, `strategy:`, a
-reusable workflow, a `defaults:` other than `run: shell: bash`, a job body it
-cannot read, a `runs-on:` or job-level `if:` it cannot evaluate, a step whose
-`if:` or `${{ }}` expression it cannot evaluate, a step that needs a repository
+reusable workflow, a `defaults:` setting more than `run:` `shell: bash` and
+`working-directory`, a job body it cannot read, a `runs-on:` or job-level `if:`
+it cannot evaluate, a step whose `if:` or `${{ }}` expression it cannot
+evaluate (a `working-directory: ${{ runner.temp }}` among them), a step that needs a repository
 secret (declared, inherited or in `run:` — never run here, since a tool run
 without it falls back to this machine's own credentials), an action step other
 than checkout, cache, artifacts or `setup-*` (a lint action, a local
 composite), or a step run without a non-secret `${{ }}` env value it inherits —
 is reported **unproven** and the summary reads `PARTIAL`; a run where no job ran
-reads `NOTHING RAN`. A step written for a throwaway runner that would change the
+reads `NOTHING RAN`. A run step starts where GitHub starts it: its own
+`working-directory`, else the job's `defaults: run: working-directory`, else the
+workflow's, each relative to the checkout (`${{ github.workspace }}` is the
+checkout); one that does not exist fails the step, as it does there. Until
+2026-12 such a default made its whole job unproven, and a missing or `${{ }}`
+step directory ended the run with a traceback (`tests/lib/ci-local-workdir.sh`).
+A step written for a throwaway runner that would change the
 host — `sudo`, `docker image/system/builder/volume prune`, a `docker rmi` of
 every image, `rm` outside the checkout and `$RUNNER_TEMP`, `apt-get
 remove/purge/autoremove` — is **skipped-unsafe** and never run (on 2026-11-25 a
@@ -462,16 +469,17 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 44, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 48, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
 #     steps, 38.8 min): `shell-tests-ci-local` runs test-ci-local.sh alone;
 #     `shell-tests-compat` runs the Kimi/Codex hook-compat, hook-delivery,
-#     hook-provenance, worker-checkpoint and pre-tool-guardian suites;
+#     hook-provenance, worker-checkpoint, pre-tool-guardian and
+#     guard-shared-checkout and guard-gate-exit suites;
 #     `shell-tests-sync` runs the sync-store/sync-link-projects/sync-health/
 #     memory-sync/memory-staleness/memory-watchdog suites; `shell-tests` (same
-#     name as before the split) runs every other suite below. The eight that
+#     name as before the split) runs every other suite below. The nine that
 #     rerun themselves once per mutant share tests/lib/mutant-dispatch.sh,
 #     which starts the next mutant as soon as any one ends;
 #     tests/test-mutant-dispatch.sh pins it. Three suites test a lock where
@@ -485,10 +493,10 @@ for t in loop checks commit-archeology skill-routing pr-scope-policy audit workt
          post-edit-check ephemeral-path session-context session-scorecard post-compact-reinject \
          memory-staleness \
          context-warning-drain ensure-dev-server tmux-dispatch quiet-run scan-health \
-         pre-tool-guardian ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
+         pre-tool-guardian guard-shared-checkout guard-gate-exit ask-while-live loop-args memory-watchdog ci-local ci-local-parallel \
          mutant-dispatch \
          identity-preflight \
-         seo-geo radar-cron workflow-preflight \
+         seo-geo radar-cron workflow-preflight monitor-preflight \
          wf-reader-guard; do
   bash "tests/test-$t.sh" >/dev/null || echo "FAILED: $t"
 done
@@ -538,9 +546,12 @@ have it installed system-wide, which is exactly how the settings-reference gate
 failed its first CI run after a clean local sweep. Parse what you need
 (`ast.literal_eval`) rather than importing the module.
 
-`tests/test-loop.sh` additionally asserts that the deployed
-`~/.claude/scripts/loop-runner.sh` matches source. A stale local install fails
-it with no repository defect — the fix is `./install.sh`, not a code change.
+`tests/test-loop.sh` can additionally assert that the deployed
+`~/.claude/scripts` loop and run-tasks scripts match source. That is an install
+check, not a tree check, so it runs only under `CLADE_TEST_DEPLOYED_PARITY=1` or
+when `~/.claude/.kit-source-dir` names the checkout under test; otherwise it
+prints SKIP and a separate skip count. When it runs, a stale install fails it
+with no repository defect — the fix is `./install.sh`, not a code change.
 
 This checklist drifted twice before anything watched it: 4 of 7 gates until
 2026-08-22 (`df802c3`), then 7 of 11 `syntax-check` gates and 0 of 17 shell
@@ -562,7 +573,7 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests`
   (tests/test_self_tests_can_fire.py); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (44 suites total across the four); `install-test`.
+  `shell-tests-sync` (48 suites total across the four); `install-test`.
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted
