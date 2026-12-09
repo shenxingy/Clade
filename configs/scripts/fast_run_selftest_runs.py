@@ -19,6 +19,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import fast_run_selftest as st  # noqa: E402
 from fast_run_selftest import (HERE, World, check, daemon_lock_held, events,  # noqa: E402
@@ -143,8 +144,8 @@ def abandon_unlocks_for_a_forked_child(root: Path) -> None:
     real = ledgers.mark_run_abandoned
     children: list[int] = []
 
-    def forking(target: Path, record: dict) -> tuple[dict, bool]:
-        if target.name == "st-abandon-fork" and not children:
+    def forking(run_dir: Path, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        if run_dir.name == "st-abandon-fork" and not children:
             pid = os.fork()
             if pid == 0:                      # the child: keep only the lock's copy, then wait
                 try:
@@ -160,7 +161,7 @@ def abandon_unlocks_for_a_forked_child(root: Path) -> None:
                 time.sleep(20 if os.path.isdir("/proc/self/fd") else 2)
                 os._exit(0)
             children.append(pid)
-        return real(target, record)
+        return real(run_dir, record)
 
     ledgers.mark_run_abandoned = forking
     try:
