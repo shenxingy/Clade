@@ -122,7 +122,7 @@ assert_exit_code() {
 }
 
 should_run() {
-  [[ -z "$FILTER" ]] || echo "$1" | grep -qi "$FILTER"
+  [[ -z "$FILTER" ]] || grep -qi "$FILTER" <<<"$1"
 }
 
 section() {

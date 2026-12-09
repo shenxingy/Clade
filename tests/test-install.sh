@@ -752,8 +752,11 @@ done
 section "Smoke-run installed scripts"
 
 if command -v python3 &>/dev/null; then
-  if python3 "$CLAUDE_DIR/scripts/skill_frontmatter.py" catalog "$CLAUDE_DIR/skills" \
-      | grep -q '^## commit$'; then
+  # Captured, not piped: `| grep -q` exits at its first match and the catalog
+  # writer then dies of a broken pipe, which pipefail reports as a failure
+  # (a branch whose catalog outgrew the pipe buffer failed here every run).
+  _catalog=$(python3 "$CLAUDE_DIR/scripts/skill_frontmatter.py" catalog "$CLAUDE_DIR/skills"); _catalog_rc=$?
+  if [[ $_catalog_rc -eq 0 ]] && grep -q '^## commit$' <<<"$_catalog"; then
     pass "installed skill_frontmatter.py catalog runs"
   else
     fail "installed skill_frontmatter.py catalog runs"
@@ -770,8 +773,9 @@ if command -v python3 &>/dev/null; then
   # from beside itself, so the *.py sweep must have installed both, and the
   # run must leave no bytecode for them in the installed scripts directory.
   printf '.x { padding: 13px; }\n' > "$SANDBOX/design-lint-probe.css"
-  if env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/design-lint.py" source \
-      "$SANDBOX/design-lint-probe.css" --json 2>&1 | grep -q '"check": "source.spacing.grid"'; then
+  _dl_out=$(env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/design-lint.py" source \
+      "$SANDBOX/design-lint-probe.css" --json 2>&1); _dl_rc=$?
+  if [[ $_dl_rc -eq 0 ]] && grep -q '"check": "source.spacing.grid"' <<<"$_dl_out"; then
     pass "installed design-lint.py runs its source lane"
   else
     fail "installed design-lint.py runs its source lane"

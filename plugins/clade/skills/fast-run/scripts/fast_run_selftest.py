@@ -712,6 +712,56 @@ def merge_seen_late_still_starts_its_dependents(root: Path) -> None:
           f"b never ran after a merged: phases {phases(e)}")
 
 
+GH_502 = "gh pr view failed: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+
+
+@scenario
+def transient_forge_error_waits_like_a_refusal(root: Path) -> None:
+    # A forge answering 502 for a few minutes made land-pr exit 20 (git or gh failed) three times,
+    # and three tries 30 and 60 s apart blocked the task: the run ended with b waiting on a. An
+    # exit 19 or 20 that names a 5xx, a timeout or a dropped connection now waits like a refusal.
+    w = World(root, "transient")
+    w.script({"land": {"a": [f"exit:20:{GH_502}"] * 3 + ["merge"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
+    e = w.run(run_dir)
+    seen = [x for x in events(run_dir) if x["task"] == "a" and x["event"] == "land-refused"]
+    check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
+          f"phases {phases(e)}; a: {e.state['tasks']['a']['reason']}")
+    check(len(seen) == 3 and all(x.get("transient") and x.get("retry") for x in seen),
+          f"a's 502s were not retried as transient: {seen}")
+    # The 502 must be named: a plain gh failure keeps its three tries, and PR #502 is not a 502.
+    t = e.state["tasks"]["a"]
+    log = w.dir / "land-20.log"
+    for said, retried in (("gh failed", False), ("PR #502 is not mergeable", False), (GH_502, True)):
+        log.write_text(f"land: {said}\n")
+        probe = dict(t, phase="landing", land_tries=3, land_refused_tries=0, not_before=0.0, waiting_for=None)
+        e.after_land(probe, {"log": str(log)}, "exited", 20, time.time())
+        check((probe["phase"] == "landing") == retried, f"exit 20 {said!r} on the third land: {probe['phase']}")
+
+
+@scenario
+def merge_after_a_blocked_land_still_starts_its_dependents(root: Path) -> None:
+    # The forge merged behind a 502 later than every land read it: the land blocked, and the run
+    # ended with b waiting on a merged a. Before the run ends it reads each blocked land once more.
+    w = World(root, "merged-after-block")
+    w.script({"land": {"a": [f"merge-then-exit:18:{BAD_GATEWAY}"]}})
+    run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}], land_refused_minutes=0))
+    e = w.run(run_dir)
+    seen = [x["event"] for x in events(run_dir) if x["task"] == "a"]
+    lands = [c for c in w.jsonl("land-calls") if c["key"] == "a"]
+    check("blocked" in seen and seen[-1] == "merged" and len(lands) == 1,
+          f"a's merge was not read after its land blocked: {seen[-4:]}")
+    check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
+          f"b never ran after a merged behind a blocked land: phases {phases(e)}")
+    # Only a land's block, and only the gated head: a task blocked before landing was never gated,
+    # and a head someone else pushed is not what fast-run checked.
+    t = e.state["tasks"]["a"]
+    for resume, head in (("gating", t["head"]), ("landing", "0" * 40)):
+        e.state["tasks"]["a"] = probe = dict(t, phase="blocked", resume_phase=resume, head=head)
+        check(not e.merged_after_block() and probe["phase"] == "blocked",
+              f"a merged PR was accepted for a task blocked in {resume} at head {head[:12]}")
+
+
 @scenario
 def blocked_task_strands_only_its_dependents(root: Path) -> None:
     w = World(root, "blocked")
@@ -850,49 +900,6 @@ def attempts_run_out(root: Path) -> None:
     check((run_dir / "attempts" / "a" / "a1.log").read_bytes() == first_log, "the first attempt's log was overwritten")
     ids = [c["task_id"] for c in w.jsonl("agent-calls")]
     check(len(set(ids)) == 3, f"worker task ids repeat across the unblock: {ids}")
-
-
-@scenario
-def overlapping_runs_and_bad_starts_are_refused(root: Path) -> None:
-    w = World(root, "overlap")
-    first = w.start(w.plan([{"key": "a"}], plan_id="st-overlap-1"))
-    refused(lambda: w.start(w.plan([{"key": "x", "owns": ["a.txt"]}], plan_id="st-overlap-2")),
-            "st-overlap-1", "a.txt", kind=CLI.Refused)
-    check(not (first.parent / "st-overlap-2").exists(), "a refused start left a run directory")
-    w.start(w.plan([{"key": "y", "owns": ["b.txt"]}], plan_id="st-overlap-3"))
-    # A path an `unblock --own` added is held as the plan's own paths are, until the task merges.
-    (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "blocked", "owns_added": ["more.txt"]}}}))
-    refused(lambda: w.start(w.plan([{"key": "m", "owns": ["more.txt"]}], plan_id="st-overlap-7")),
-            "st-overlap-1", "more.txt", kind=CLI.Refused)
-    (first / "state.json").write_text(json.dumps({"tasks": {"a": {"phase": "merged"}}}))
-    w.start(w.plan([{"key": "x", "owns": ["a.txt"]}], plan_id="st-overlap-4"))
-    refused(lambda: w.start(w.plan([{"key": "a"}], plan_id="st-overlap-1")), "already exists", kind=CLI.Refused)
-    refused(lambda: w.start(w.plan([{"key": "z", "owns": ["z.txt"], "title": "add z"}], plan_id="st-overlap-5")),
-            "not valid", "Conventional Commit", kind=CLI.Refused)
-    failing = [sys.executable, "-c", "import json,sys; sys.stderr.write(json.dumps({'error': 'no such workspace'}));"
-               " sys.exit(2)"]
-    refused(lambda: w.start(w.plan([{"key": "q", "owns": ["q.txt"]}], plan_id="st-overlap-6",
-                                   commands={**w.settings()["commands"], "tasks_helper": failing}), ledger="beads"),
-            "ledger refused", "no such workspace", kind=CLI.Refused)
-    check(not (first.parent / "st-overlap-6").exists(), "a start the ledger refused left a run directory")
-    # A second dispatcher on the same run refuses to start while the first holds the lock. The
-    # holder is another process, as a real dispatcher is: a lock taken in this one would be
-    # copied into every child another scenario's thread forks, until that child execs.
-    third = first.parent / "st-overlap-3"
-    holder = subprocess.Popen([sys.executable, "-S", "-c",
-                               "import fcntl, sys; f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
-                               "print('held', flush=True); sys.stdin.read()", str(third / "daemon.lock")],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert holder.stdout is not None and holder.stdin is not None  # both are PIPE above
-    try:
-        check(holder.stdout.readline().strip() == "held", "the lock-holder fixture did not take the lock")
-        check(CLI.daemon_alive(third), "a held daemon lock reads as no daemon")
-        check(CLI.run_daemon(third) == 0 and not (third / "state.json").exists(),
-              "a second dispatcher ran the run while the first held its lock")
-    finally:
-        holder.stdin.close()
-        holder.wait(timeout=30)
-    check(not CLI.daemon_alive(third), "a released lock still reads as a live daemon")
 
 
 @scenario
@@ -1359,6 +1366,7 @@ def main(argv: list[str]) -> int:
         only = set(argv[argv.index("--only") + 1].split(","))
     keep = "--keep" in argv
     import fast_run_selftest_base  # noqa: F401,E402  (the base check's scenarios register on import)
+    import fast_run_selftest_runs  # noqa: F401,E402  (the run-overlap and abandon scenarios, likewise)
     selected = [fn for fn in SCENARIOS if not only or fn.__name__ in only]
     unknown = only - {fn.__name__ for fn in SCENARIOS}
     if unknown:

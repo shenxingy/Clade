@@ -158,6 +158,12 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/green/scripts/ci-local.py",
         ),
     ),
+    "create-pr": (
+        (
+            "~/.claude/scripts/publish-check.py",
+            "<plugin-root>/skills/create-pr/scripts/publish-check.py",
+        ),
+    ),
     "fast-run": (
         (
             "~/.claude/scripts/fast-run.py",
@@ -243,6 +249,12 @@ DECLARED_RESOURCES = {
             Path("scripts/ci_local_runner.py"),
         ),
     ),
+    "create-pr": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "publish-check.py",
+            Path("scripts/publish-check.py"),
+        ),
+    ),
     # The dispatcher and everything it runs from beside itself: its modules,
     # the self-test and its fakes, and the gate and land helpers it calls by
     # path (fast_run_engine.py). tasks.py comes from the plugin's own tasks
@@ -261,6 +273,7 @@ DECLARED_RESOURCES = {
             "fast_run_procs.py",
             "fast_run_selftest.py",
             "fast_run_selftest_base.py",
+            "fast_run_selftest_runs.py",
             "ci-local.py",
             "ci_local_runner.py",
             "land-pr.py",
