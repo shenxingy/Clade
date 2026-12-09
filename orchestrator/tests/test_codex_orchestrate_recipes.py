@@ -4,20 +4,29 @@ The orchestrating agent copies these ```bash blocks out of the shipped
 configs/skills/codex-orchestrate/prompt.md and fills in the placeholders. No
 other check runs them, so this one does: it takes each block from prompt.md,
 substitutes the placeholders and runs it against a fake `codex` on PATH. The
-fake copies what codex-cli 0.167.0 was seen to do on 2026-11-06:
+fake copies what codex-cli 0.167.0 (2026-11-06) and 0.172.0 (2026-12-08) were
+seen to do, taking the stricter of the two where they differ:
 
 - its log header names the session (`session id: <uuid>`);
-- it works in the directory after `-C`, else in its cwd, also for `resume`;
+- it works in the directory after `-C`, else in its cwd, also for `resume`
+  (0.167.0; 0.172.0 returns to the session's recorded directory instead, so a
+  recipe that works on the fake works on both);
 - it rejects `-C` after `resume` and exits 2, as clap does: `-C` is an option
-  of `exec`, and `codex exec resume --help` lists none;
+  of `exec`, and `codex exec resume --help` lists none (both versions);
 - it starts a child in a process group of its OWN inside the worker's session
-  (an MCP server, in the observed run). `kill -- -PGID` misses that child.
+  (an MCP server, in the observed runs). `kill -- -PGID` misses that child;
+- it starts a second child in a session of its OWN (0.172.0 ran the model's
+  shell command that way). Signalling the wrapper's session misses it, and on
+  0.172.0 its `sleep` outlived the cancel, reparented to init.
 
 What each test pins, as the consumer sees it:
 
 - dispatch records the wrapper's pid, which leads its own session and group;
 - cancel reaches every process in the session, including that child, which the
   fake also makes ignore SIGTERM, and writes the flag the tracked poll waits for;
+- cancel also reaches the shell-tool child in its own session, and never a
+  session whose leader is outside the wrapper's tree (a reused pid that
+  names <worktree> but leads no session: that session is the caller's);
 - cancel reads the wrapper's whole command line even with a terminal-width
   $COLUMNS, signals nothing that is not this worker's wrapper, leaves a
   finished worker's flag alone, and keeps an rc the worker wrote while being
@@ -124,8 +133,9 @@ def _read_int(path: Path) -> int | None:
 
 FAKE_CODEX = r"""#!/usr/bin/env bash
 # Records what it was given, prints the 0.167.0 log header, and copies the
-# observed process tree: a child in its own process group, same session. The
-# child also ignores SIGTERM, so cancel has to escalate to SIGKILL.
+# observed process tree: a child in its own process group, same session (an MCP
+# server), and a child in a session of its own (0.172.0's shell-tool command).
+# Both ignore SIGTERM, so cancel has to escalate to SIGKILL.
 d=$FAKE_CODEX_DIR
 workdir=$PWD; out=""; prev=""; resumed=""
 for a in "$@"; do
@@ -157,12 +167,16 @@ printf 'OpenAI Codex v0.167.0\n--------\nworkdir: %s\nsession id: %s\n--------\n
   "$workdir" "$FAKE_SESSION" >&2
 set -m; bash -c 'trap "" TERM; sleep 300' & child=$!; set +m   # ignores TERM, too
 echo "$child" > "$d/child.$$"
+# The shell-tool command. Job control is off here, so the job leads no group
+# and setsid(1) calls setsid() in place: $! is the new session's leader.
+setsid bash -c 'trap "" TERM; sleep 300; :' & tool=$!
+echo "$tool" > "$d/tool.$$"
 echo "$$" > "$d/codex.$$"
 if [ "$FAKE_CODEX_MODE" = hang ]; then
   sleep 300
 else
   [ -n "$out" ] && echo "worker done" > "$out"
-  kill -KILL -- "-$child"
+  kill -KILL -- "-$child" "-$tool"
 fi
 """
 
@@ -351,6 +365,27 @@ def test_cancel_reaches_a_child_outside_the_process_group(worker):
     )
 
 
+def test_cancel_reaches_a_shell_command_in_a_session_of_its_own(worker):
+    p = worker.dispatch(mode="hang")
+    assert _wait(lambda: bool(worker.pids("tool")))
+    (tool,) = worker.pids("tool")
+    # The case this test exists for: a child of codex that leads a session of
+    # its own, so `pkill -s <wrapper's session>` cannot see it.
+    assert _wait(lambda: _stat(tool) is not None and os.getsid(tool) == tool)
+    assert os.getsid(tool) != p
+    assert _session_members(tool), "the shell-tool session is empty before cancel"
+
+    worker.run(_block(CANCEL))
+
+    assert _wait(lambda: not _session_members(tool)), (
+        "cancel left the worker's shell-tool command running in its own session "
+        f"{tool}: {_session_members(tool)}. Codex 0.172.0 starts each shell "
+        "command that way, and it outlives a kill of the wrapper's session"
+    )
+    assert _wait(lambda: not _session_members(p))
+    assert worker.done.read_text().strip() == "rc=cancelled"
+
+
 def test_cancel_signals_nothing_that_is_not_this_worker(worker):
     stranger = worker.stranger("sleep", "300")
     worker.pgid_file.write_text(f"{stranger.pid}\n")
@@ -364,6 +399,34 @@ def test_cancel_signals_nothing_that_is_not_this_worker(worker):
     assert "nothing killed" in result.stdout
     assert not worker.done.exists(), (
         "cancel invented a flag for a worker it did not stop"
+    )
+
+
+def test_cancel_never_signals_the_session_around_a_reused_pid(worker):
+    # The wrapper died without writing a flag, and its pid now belongs to a
+    # process that names <worktree> but leads no session: the orchestrator's
+    # own `cd <worktree> && …` shell, say. Its session is the orchestrator's.
+    # The old block's `pkill -s "$P"` matched nothing there; a block that
+    # signals "the session of every process under $P" would take the
+    # orchestrator's whole session down with it.
+    holder = worker.state / "inner.pid"
+    outer = worker.stranger(
+        "bash", "-c", 'bash -c "sleep 300; :" "$1" & echo $! > "$2"; wait',
+        "outer", str(worker.worktree), str(holder),
+    )
+    assert _wait(lambda: _read_int(holder) is not None)
+    inner = _read_int(holder)
+    assert inner is not None
+    assert _wait(lambda: _stat(inner) is not None and os.getsid(inner) == outer.pid)
+    assert inner != outer.pid
+    worker.pgid_file.write_text(f"{inner}\n")
+
+    worker.run(_block(CANCEL))
+
+    time.sleep(0.3)
+    assert _alive(outer.pid) and _alive(inner), (
+        "cancel signalled the session around a pid that leads none: on a reused "
+        "pid that session is the orchestrator's own"
     )
 
 
