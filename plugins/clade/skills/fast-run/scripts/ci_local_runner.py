@@ -35,7 +35,8 @@ repositories that moved their CI to owned hardware (scamai, 2026-11-21):
    into the developer's (2026-11-17, the first gate of #251): two gates at
    once raced there and one failed with npm `ENOTEMPTY`, and a gate replaced
    the user's own installed CLI. A step that uses nvm is the exception (5).
-6. **The shell a step runs in.** `bash -eo pipefail -c`, with no stdin and a
+6. **The shell a step runs in.** In its working-directory (its own, else a
+   `defaults: run:` one), `bash -eo pipefail -c`, with no stdin and a
    timeout whose default follows the host's load, all its output kept:
    the tail is what a report shows, and nvm's refusal of the prefix (5) can
    sit anywhere in it, which runs the step again without the prefix. Moved
@@ -128,6 +129,82 @@ def block_text(lines: list[str], folded: bool = False) -> str:
             out += (gap or " ") if plain else "\n" + gap
         out, gap, last = out + line, "", line
     return out
+
+
+# `NAME: |` or `NAME: >-`: the value is the indented block below, which this
+# parser does not fold. Read as the indicator itself it set OPTS='>-' and the
+# run still reported pass, so such an env makes the job unproven instead.
+_BLOCK_SCALAR = re.compile(r"[|>][1-9]?[+-]?|[|>][+-]?[1-9]?")
+
+
+def scalar(value: str) -> str:
+    """A one-line YAML scalar as the runner sees it: surrounding quotes removed,
+    a trailing comment dropped. `CI: '1'` is the string 1, not '1' with quotes —
+    which is what every env value here was until 2026-11."""
+    v = value.strip()
+    if v[:1] == "'":
+        out, i = [], 1
+        while i < len(v):
+            if v[i] == "'":
+                if v[i + 1:i + 2] == "'":       # '' is an escaped quote
+                    out.append("'")
+                    i += 2
+                    continue
+                return "".join(out)
+            out.append(v[i])
+            i += 1
+        return v                                # unterminated: leave it alone
+    if v[:1] == '"':
+        out, i = [], 1
+        while i < len(v):
+            if v[i] == "\\" and i + 1 < len(v):
+                out.append(v[i + 1])
+                i += 2
+                continue
+            if v[i] == '"':
+                return "".join(out)
+            out.append(v[i])
+            i += 1
+        return v
+    return re.sub(r"(^|\s)#.*$", "", v).strip()
+
+
+def is_block_scalar(value: str) -> bool:
+    return bool(_BLOCK_SCALAR.fullmatch(scalar(value)))
+
+
+# What a `defaults: run:` block may set, at workflow or job level.
+_RUN_DEFAULT_KEYS = frozenset({"shell", "working-directory"})
+
+
+def run_defaults(lines: list[str]) -> dict[str, str] | None:
+    """The settings a `defaults:` block gives every run step, or None when it
+    says something this runner does not reproduce. `shell: bash` is what it
+    already does (`bash -eo pipefail`, GitHub's own bash flags), and a
+    `working-directory` ci-local.py applies per step (step_cwd). Anything else —
+    another shell, another key, flow style, a block scalar — moves or
+    reinterprets every step, and dropping it silently runs them in the wrong
+    place or shell, so ci-local.py reports that job unproven.
+
+    Until 2026-12 a working-directory default made its whole job unproven,
+    and repositories were rewriting their workflows (`run: cd app && …`) so
+    that a local run would execute them."""
+    pairs = []
+    for ln in lines:
+        key, _, value = ln.strip().partition(":")
+        pairs.append((len(ln) - len(ln.lstrip()), key.strip(), value))
+    if len(pairs) < 2 or pairs[0][1] != "run" or scalar(pairs[0][2]):
+        return None
+    child = pairs[1][0]
+    settings: dict[str, str] = {}
+    for indent, key, value in pairs[1:]:
+        if (indent != child or indent <= pairs[0][0] or key not in _RUN_DEFAULT_KEYS
+                or key in settings or is_block_scalar(value) or not scalar(value)):
+            return None
+        settings[key] = scalar(value)
+    if settings.get("shell", "bash") != "bash":
+        return None
+    return settings
 
 
 # ─── 1. Runner labels ────────────────────────────────────────────────────────
@@ -724,6 +801,26 @@ def isolate_npm_global(env: dict[str, str], prefix: Path, workflow_keys: list[st
 
 
 # ─── 6. The shell a step runs in ─────────────────────────────────────────────
+# The one expression a working-directory commonly holds, and the one this
+# runner can evaluate: the workspace is the checkout it runs in.
+_WORKSPACE_EXPR = re.compile(r"\$\{\{\s*github\.workspace\s*\}\}")
+
+
+def workdir_unknowable(working_directory: str) -> bool:
+    """True when a working-directory names runner context other than the
+    workspace (`${{ runner.temp }}`, `${{ matrix.dir }}`): a directory this
+    runner cannot know. Joined to the checkout as text, it crashed the run."""
+    return "${{" in _WORKSPACE_EXPR.sub("", working_directory)
+
+
+def step_cwd(working_directory: str | None, repo: Path) -> Path:
+    """Where a run step starts: its working-directory relative to the checkout
+    (an absolute one stands alone, as on GitHub), or the checkout itself."""
+    if not working_directory:
+        return repo
+    return repo / _WORKSPACE_EXPR.sub(lambda _: str(repo), working_directory)
+
+
 def attempt(script: str, cwd: Path, env: dict[str, str],
             timeout: StepLimit) -> tuple[int, float, str, bool]:
     """Run one step once: (exit code, seconds, all its output, timed out). A
