@@ -881,6 +881,10 @@ if [[ -n "${GUARDIAN_LIBS_ONLY:-}" ]]; then
   lib_cases
   finish
 fi
+# The word rm glued to a hyphen (lib/guardian-rm-word-cases.sh): rm_word_cases.
+# shellcheck source=lib/guardian-rm-word-cases.sh
+source "$REPO_ROOT/tests/lib/guardian-rm-word-cases.sh"
+[[ -z "${GUARDIAN_RM_WORD_ONLY:-}" ]] || { rm_word_cases; finish; }
 # Commands over 128 KiB, which no exec argument can carry: large_cases.
 # shellcheck source=lib/guardian-large-cases.sh
 source "$REPO_ROOT/tests/lib/guardian-large-cases.sh"
@@ -888,6 +892,7 @@ if [[ -n "${GUARDIAN_LARGE_ONLY:-}" ]]; then
   large_cases
   finish
 fi
+[[ -z "${GUARDIAN_SCALE_ONLY:-}" ]] || { scale_cases; finish; }
 # Shell-trap warnings (lib/bash-tool-traps.sh): trap_cases.
 # shellcheck source=lib/guardian-trap-cases.sh
 source "$REPO_ROOT/tests/lib/guardian-trap-cases.sh"
@@ -934,6 +939,7 @@ assert_verdict "no rm at all"              'cp -rf /home/alexshen /tmp/backup'  
 # The tilde anchor must mean "home reference", not "the character ~".
 assert_verdict "trailing-tilde backup file" 'rm -rf /tmp/file~'                   ALLOW
 assert_verdict "tilde mid-path, not home"  'rm -rf /tmp/a~b/c'                    ALLOW
+rm_word_cases
 
 # ─── Delete targets an agent actually writes ─────────────────────────
 #
@@ -1482,6 +1488,7 @@ assert_parity "malformed -f-with-lease"       'git push -q -f-with-lease origin 
 push_walk_cases
 wait_cases
 large_cases
+scale_cases
 trap_cases
 
 # ─── Summary ─────────────────────────────────────────────────────────

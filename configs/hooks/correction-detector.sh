@@ -293,6 +293,17 @@ PROJECT="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # truncated the history for every reader.
 source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
 
+# `repo` — the main worktree of the repository PROJECT is in — written beside
+# `project`, so a reader can count one repository once however many checkouts
+# and subdirectories it was corrected from (lib/repo-key.sh). Additive: a
+# reader of `project` sees what it always did. One git call, and only here,
+# past the gate: a prompt that is not a correction never reaches this line.
+REPO="$PROJECT"
+if source "$LIBDIR/repo-key.sh" 2>/dev/null && declare -f cp_repo_key >/dev/null 2>&1; then
+  REPO=$(cp_repo_key "$PROJECT")
+  REPO="${REPO:-$PROJECT}"
+fi
+
 # ─── Domain, computed BEFORE the record is written ────────────────────
 # This used to run after the append, so `domain` was never a field of a history
 # record — 0 of 983. session-scorecard.sh selects `.domain` from this file to
@@ -351,7 +362,7 @@ DOMAIN="${DOMAIN:-unknown}"
 # jq filter, not a shell string — the $-names are jq variables bound by the
 # --arg flags below. One filter for both write paths, so they cannot drift.
 # shellcheck disable=SC2016
-CD_RECORD='{timestamp: $ts, prompt: $prompt, project: $project, domain: $domain, type: $type,
+CD_RECORD='{timestamp: $ts, prompt: $prompt, project: $project, repo: $repo, domain: $domain, type: $type,
             session_id: ($sid | if . == "" then null else . end),
             transcript_path: ($tp | if . == "" then null else . end)}'
 
@@ -360,6 +371,7 @@ if declare -f cp_append_history >/dev/null 2>&1; then
     --arg ts "$TIMESTAMP" \
     --arg prompt "$(cp_bound_prompt "$PROMPT_SAFE")" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg domain "$DOMAIN" \
     --arg type "explicit" \
     --arg sid "$_CD_SID" \
@@ -370,6 +382,7 @@ else
     --arg ts "$TIMESTAMP" \
     --arg prompt "$PROMPT_SAFE" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg domain "$DOMAIN" \
     --arg type "explicit" \
     --arg sid "$_CD_SID" \
@@ -628,8 +641,9 @@ if [[ -n "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
     --arg domain "$DOMAIN" \
     --arg text "$RULE_TEXT_PREVIEW" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg hash "$CROSS_HASH" \
-    '{timestamp:$ts, domain:$domain, rule_text:$text, project:$project, rule_hash:$hash}' >> "$CROSS_FILE" 2>/dev/null
+    '{timestamp:$ts, domain:$domain, rule_text:$text, project:$project, repo:$repo, rule_hash:$hash}' >> "$CROSS_FILE" 2>/dev/null
 fi
 
 jq -n --arg ctx "$CONTEXT" \

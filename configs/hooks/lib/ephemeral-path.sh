@@ -164,6 +164,9 @@ BEGIN {
   DIR = "(Exec[A-Za-z]*|WorkingDirectory|EnvironmentFile|BindPaths|BindReadOnlyPaths|RootDirectory|ReadWritePaths|Volume)"
   MARK = "ephemeral|temporar|lost|not durable|wipe|purge"
   mode = ENVIRON["EPH_MODE"]
+  # bind reads its input whole: text = text "\n" $0 per line copied it each
+  # time, 2.8 s on a heredoc of 524 KB (2026-12-08). One record, no copies.
+  if (mode == "bind") RS = "\001"
 }
 mode == "record" {
   if (tolower($0) ~ MARK) next
@@ -171,9 +174,10 @@ mode == "record" {
   for (i = 1; i <= n; i++) if (!SEEN[FOUND[i]]++) printf "%s\t%s\t%s\n", FOUND[i], label(FOUND[i]), $0
   next
 }
-{ text = (NR == 1) ? $0 : text "\n" $0 }
+{ text = (NR == 1) ? $0 : text RS $0 }
 END {
   if (mode != "bind") exit
+  sub(/\n$/, "", text)
   gsub(/\\\n/, " ", text)
   nl = split(text, L, "\n")
   for (l = 1; l <= nl; l++) {
