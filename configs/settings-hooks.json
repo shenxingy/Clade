@@ -106,6 +106,13 @@
             "if": "Bash(git *)",
             "async": true,
             "timeout": 5
+          },
+          {
+            "id": "edit-shadow-snapshot",
+            "description": "Save the repository's dirty state (git status plus a blob id per dirty file of at most 1 MiB) before a Bash command runs, so the PostToolUse edit-shadow-detector entry can record which files the command wrote. Sync on purpose: an async snapshot could be taken after the command already wrote. Fails open: no git repository, more than 500 dirty paths or any error writes no snapshot and the command runs unchanged",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "timeout": 5
           }
         ]
       },
@@ -262,6 +269,14 @@
             "command": "~/.claude/hooks/worker-checkpoint.sh",
             "timeout": 10,
             "async": true
+          },
+          {
+            "id": "edit-shadow-detector",
+            "description": "Log files a Bash command wrote (sed -i, cat > f, a heredoc script) to the session shadow for correction pairing: the paths whose git status or blob id differs from the edit-shadow-snapshot taken before the command. Async, data only; a command that changed more than 20 paths records none",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "async": true,
+            "timeout": 5
           }
         ]
       },
@@ -409,6 +424,19 @@
             "description": "Inject tool-specific diagnostic hints after tool call failures",
             "type": "command",
             "command": "~/.claude/hooks/post-tool-use-failure.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "id": "edit-shadow-detector",
+            "description": "The PostToolUse Bash edit-shadow-detector entry, for a command that exited non-zero: Claude Code fires PostToolUseFailure, not PostToolUse, for that call, so a write followed by a failing step (sed -i f && make test) would otherwise never reach the shadow. Async, data only",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "async": true,
             "timeout": 5
           }
         ]
