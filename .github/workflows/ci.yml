@@ -818,6 +818,14 @@ jobs:
       - name: Run ensure-dev-server tests
         run: bash tests/test-ensure-dev-server.sh
 
+      # verify-live.sh reads what a running process loaded (cwd, HEAD, start
+      # time against the checkout and the build, environment, container image,
+      # a served marker). Against a real throwaway process and a local HTTP
+      # server, with systemctl/pm2/docker shims; its last suite removes each
+      # guard from a copy of the script and requires red.
+      - name: Run verify-live tests
+        run: bash tests/test-verify-live.sh
+
       # tmux-dispatch.sh's workers claim tasks from one counter under a lock:
       # four workers at once run each task exactly once, with flock and
       # without it (its fallback), under a mkdir that loses races the way the
@@ -904,7 +912,7 @@ jobs:
       - name: Run local-CI parallel-jobs tests
         run: bash tests/test-ci-local-parallel.sh
 
-      # The dispatcher the twelve self-mutating suites share: a free slot takes
+      # The dispatcher the thirteen self-mutating suites share: a free slot takes
       # the next mutant as soon as any one ends (each suite used to wait for
       # the oldest), each mutant's own exit status is kept, at most JOBS run
       # at once, and a killed mutant cannot hang the run. Its last section
