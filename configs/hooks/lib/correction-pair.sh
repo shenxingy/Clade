@@ -30,6 +30,10 @@
 _CP_LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$_CP_LIBDIR/runtime-dir.sh" 2>/dev/null || true
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 if [[ -z "${CP_SHADOW_DIR:-}" ]]; then
   if declare -f clade_state_dir >/dev/null 2>&1; then
     CP_SHADOW_DIR=$(clade_state_dir claude-edit-shadows 2>/dev/null) || CP_SHADOW_DIR=""
@@ -162,7 +166,7 @@ cp_dirty_state() {
     xy[${#xy[@]}]="${e:0:2}"
     e="${e:3}"
     paths[${#paths[@]}]="$top/${e%/}"
-  done < <(git -C "$top" --no-optional-locks -c core.quotePath=false status \
+  done < <(clade_git -C "$top" --no-optional-locks -c core.quotePath=false status \
              --porcelain=v1 -z --untracked-files=all --no-renames \
              --ignore-submodules=all 2>/dev/null)
   [[ $n -gt 0 ]] || return 0
@@ -172,7 +176,7 @@ cp_dirty_state() {
     | xargs -0 sh -c 'find "$@" -prune -type f -size -"$0" -print 2>/dev/null' "$((blocks + 1))")
   if [[ -n "$small_out" ]]; then
     hash_out=$(printf '%s\n' "$small_out" \
-      | git -C "$top" hash-object --no-filters --stdin-paths 2>/dev/null) || return 1
+      | clade_git -C "$top" hash-object --no-filters --stdin-paths 2>/dev/null) || return 1
     while IFS= read -r e; do small[${#small[@]}]="$e"; done <<< "$small_out"
     while IFS= read -r e; do hashes[${#hashes[@]}]="$e"; done <<< "$hash_out"
     [[ ${#small[@]} -eq ${#hashes[@]} ]] || return 1

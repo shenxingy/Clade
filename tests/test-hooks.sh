@@ -690,8 +690,8 @@ SC_AGENTS="$SC_HOME/.claude/projects/slug/$SC_SESSION/subagents/workflows/wf_x"
 mkdir -p "$SC_AGENTS"
 
 sc_run() {
-  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" bash "$STOP_CHECK" 2>&1 )
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 }
 
 # 1. A freshly-written agent transcript means work is in flight.
@@ -712,8 +712,8 @@ assert_contains "$out" "uncommitted change" "names the dirt it found"
 # 3. The escape hatch really disables it.
 echo '{}' > "$SC_AGENTS/agent-abc.jsonl"   # fresh again: only the flag should matter
 rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-out=$( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+out=$( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 rc=$?
 assert_eq "$rc" "2" "STOP_CHECK_AGENT_IDLE_S=0 restores the unconditional check"
 
@@ -725,8 +725,8 @@ touch -d '1 hour ago' "$SC_REPO/.claude/sessions/$SC_SESSION.baseline" 2>/dev/nu
   || touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || echo 200001010000)" "$SC_REPO/.claude/sessions/$SC_SESSION.baseline"
 printf '## RESOLVED 2026-10-22 — nothing open\n' > "$SC_REPO/.claude/blockers.md"
 rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-out=$( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+out=$( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 assert_not_contains "$out" "integer expression expected" "a blockers file with no open blocker counts as zero"
 assert_not_contains "$out" "blocker(s) recorded" "and is not reported as a blocker"
 
@@ -740,8 +740,8 @@ printf '%s\n' "$OTHER" > "$SC_REPO/.claude/blockers.md"
 printf '%s\n' "$OTHER" > "$SC_REPO/.claude/sessions/$SC_SESSION.blockers"   # open at session start
 sc_run_idle() {
   rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 }
 out=$(sc_run_idle)
 assert_not_contains "$out" "blocker(s) recorded" "another session's open blocker is not reported as this session's"
@@ -764,11 +764,16 @@ assert_eq "$(cat "$SC_REPO/.claude/sessions/$SC_SESSION-b.blockers" 2>/dev/null)
 #    headless, its runner owns delivery, and Kimi turns exit 2 into a
 #    continuation that can push a "do not commit" worker to commit (TODO T3819).
 #    Same tree as case 5: new dirt and a new blocker, so it blocks without it.
+# The payload goes in as a here-string, never `printf | hook`: the worker
+# return exits before reading stdin, so printf could write into a closed pipe,
+# take SIGPIPE, and under pipefail rc read 141 instead of the hook's 0 (3 of 48
+# suite runs and 134 of 2,000 isolated runs on a loaded 32-core host,
+# 2026-12-08; here-string: 0 of 2,000). Every stop-check runner above does the same.
 sc_run_worker() {   # $1 = hook to run
   rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 \
-        CLADE_WORKER_TASK_ID="batch-20261208-1" bash "$1" 2>&1 )
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 \
+        CLADE_WORKER_TASK_ID="batch-20261208-1" bash "$1" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 }
 out=$(sc_run_idle); rc=$?
 assert_eq "$rc" "2" "control: without the worker marker this tree blocks"
@@ -929,6 +934,12 @@ assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a path with a quote in it still pro
 LCG_JSON=$(python3 -c 'import json;print(json.dumps({"tool_name":"Write","tool_input":{"file_path":"/tmp/pyproject.toml","content":"[tool.ruff]\nignore=[\"ALL\"]"}}))')
 LCG_OUT=$(printf '%s' "$LCG_JSON" | bash "$LCG" 2>/dev/null)
 assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a [tool.ruff] section in pyproject.toml is denied"
+# The section at the top of a file past the 64 KiB pipe buffer: `echo
+# "$NEW_CONTENT" | grep -q` under pipefail took SIGPIPE on the lines after the
+# match and allowed the write (the two-line case above could too, rarely).
+LCG_JSON=$(python3 -c 'import json;print(json.dumps({"tool_name":"Write","tool_input":{"file_path":"/tmp/pyproject.toml","content":"[tool.ruff]\n" + "x = 1\n" * 20000}}))')
+LCG_OUT=$(bash "$LCG" <<<"$LCG_JSON" 2>/dev/null)
+assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a [tool.ruff] section atop a 120 KB pyproject.toml is denied"
 
 LCG_OUT=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/app.py"}}' | bash "$LCG" 2>/dev/null)
 if [[ -z "$LCG_OUT" ]]; then
@@ -1163,7 +1174,7 @@ if grep -q 'private row' "$PV_DIR/corrections/cross-project-rules.jsonl"; then
 else
   pass "privacy: the row is gone from the log's working copy too"
 fi
-if (cd "$PV_DIR" && git show HEAD:CLAUDE.md 2>/dev/null) | grep -q 'PERSONA-NAME'; then
+if grep -q 'PERSONA-NAME' <<<"$(cd "$PV_DIR" && git show HEAD:CLAUDE.md 2>/dev/null)"; then
   fail "privacy: a file carrying a private keyword is withheld from the commit" "it was committed"
 else
   pass "privacy: a file carrying a private keyword is withheld from the commit"
@@ -1173,7 +1184,7 @@ if grep -q 'PERSONA-NAME' "$PV_DIR/CLAUDE.md"; then
 else
   fail "privacy: the withheld file is left in place, not discarded" "its change is gone"
 fi
-if (cd "$PV_DIR" && git show HEAD:memory/note.md 2>/dev/null) | grep -q 'ordinary note'; then
+if grep -q 'ordinary note' <<<"$(cd "$PV_DIR" && git show HEAD:memory/note.md 2>/dev/null)"; then
   pass "privacy: unrelated files in the same sync still commit"
 else
   fail "privacy: unrelated files in the same sync still commit" "memory/note.md missing"
@@ -1190,7 +1201,7 @@ rm -f "$PV_HOME/.claude/private-projects" "$PV_HOME/.claude/private-keywords"
 printf '{"project":"/Users/u/Code/_local/persona","rule_text":"private row 2"}\n' \
   >> "$PV_DIR/corrections/cross-project-rules.jsonl"
 HOME="$PV_HOME" bash "$REPO_ROOT/configs/scripts/sync-push.sh" >/dev/null 2>&1 || true
-if (cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null) | grep -q 'private row 2'; then
+if grep -q 'private row 2' <<<"$(cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null)"; then
   pass "privacy control: without a registry the row would have been pushed"
 else
   fail "privacy control: without a registry the row would have been pushed" "the control did not commit it"
@@ -1217,7 +1228,7 @@ fi
 RI_BAD=""
 for f in "$REPO_ROOT"/configs/rules/*.md; do
   [ -f "$f" ] || continue
-  head -12 "$f" | grep -qE '^paths:' || RI_BAD="$RI_BAD $(basename "$f")"
+  grep -qE '^paths:' <<<"$(head -12 "$f")" || RI_BAD="$RI_BAD $(basename "$f")"
 done
 if [[ -z "$RI_BAD" ]]; then
   pass "every rule file declares paths: (without it the hook ignores the file)"
@@ -1244,11 +1255,17 @@ cp "$REPO_ROOT/configs/rules/shell-scripts.md" "$RI_PROJ/.claude/rules/"
 RI_OUT=$(printf '{"tool_input":{"file_path":"%s/tests/test-probe.sh"},"session_id":"ri-%s"}' \
   "$RI_PROJ" "$RANDOM$$" \
   | CLAUDE_PROJECT_DIR="$RI_PROJ" bash "$REPO_ROOT/configs/hooks/rule-injector.sh" 2>&1)
-if grep -q "additionalContext" <<<"$RI_OUT"; then
+RI_RC=$?
+# Matched in the shell, not by a grep child: a gate on 2026-12-08 failed here
+# with len=1553, the exact length of the correct output, so the hook had
+# answered and only the check failed. Not reproduced since (0 of 4,800 isolated
+# probes, 0 of 96 suite runs); the failure line now carries the rc and the
+# output on one line, since the old one showed only "out=[{".
+if [[ "$RI_OUT" == *'"additionalContext"'* ]]; then
   pass "a shipped rule file injects when its paths: glob matches"
 else
   fail "a shipped rule file injects when its paths: glob matches" \
-       "len=${#RI_OUT} out=[${RI_OUT:0:160}]"
+       "rc=$RI_RC len=${#RI_OUT} out=[$(tr '\n' ' ' <<<"${RI_OUT:0:240}")]"
 fi
 # Dedup: the same session must not be injected twice.
 RI_SESS="ri-dedup-$RANDOM$$"
@@ -1313,6 +1330,12 @@ assert_not_contains "$ms_err" "unbound variable" "and does not die on an unset F
 assert_eq "$(ms_pushed wait)" "yes" "and triggers sync-push"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"mv ~/.claude/projects/-x/memory/a.md /tmp/"}}'
 assert_eq "$(ms_pushed wait)" "yes" "a Bash call into a project memory dir triggers sync-push"
+# A heredoc that names the synced dir on its first line and runs past the 64 KiB
+# pipe buffer: the old `echo "$COMMAND" | grep -q` took SIGPIPE on the later
+# lines, pipefail made the match a miss, and nothing was pushed.
+MS_LONG="rm ~/.claude/memory/old-note.md"$'\n'"$(printf 'echo line %s\n' $(seq 1 12000))"
+ms_run "$MS_HOOK" "$(jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}' <<<"$MS_LONG")"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Bash command over 64 KiB into ~/.claude/memory pushes"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"ls ~/projects"}}'
 assert_eq "$ms_rc" "0" "a Bash call outside the synced dirs exits 0"
 assert_eq "$(ms_pushed)" "no" "and does not push"
@@ -1352,10 +1375,11 @@ ms_note "$MS_PROF/-x/memory/profile-note.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/memory/profile-note.md")"
 assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into ~/.claude-profiles/<p>/projects/<slug>/memory pushes"
 ms_note "$MS_HOME/cfg/projects/-y/memory/config-note.md"
-rm -f "$MS_HOME/pushed"
-ms_err=$(ms_write "$MS_HOME/cfg/projects/-y/memory/config-note.md" \
-  | HOME="$MS_HOME" CLAUDE_CONFIG_DIR="$MS_HOME/cfg" bash "$MS_HOOK" 2>&1 >/dev/null); ms_rc=$?
-for _i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
+# Through ms_run, so the call gets its own marker. It used to pipe into the hook
+# by hand and wait on a bare "pushed" file: that left MS_CALL unchanged, so
+# ms_pushed found the previous case's marker and this case passed with
+# CLAUDE_CONFIG_DIR removed from the hook (2026-12-08).
+CLAUDE_CONFIG_DIR="$MS_HOME/cfg" ms_run "$MS_HOOK" "$(ms_write "$MS_HOME/cfg/projects/-y/memory/config-note.md")"
 assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into \$CLAUDE_CONFIG_DIR/projects/<slug>/memory pushes"
 ms_note "$MS_PROF/-x/notes/not-memory.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/notes/not-memory.md")"
