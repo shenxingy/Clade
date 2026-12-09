@@ -34,7 +34,7 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {"configs/scripts/context-cen
      '                if self._once(f"compact:{record[\'uuid\']}" if isinstance(record.get("uuid"), str) else None):',
      "                if True:"),
     ("an API call a forked session repeats is counted once",
-     '            if not self._once(f"call:{msg_id}" if msg_id else None):',
+     '            if msg_id and not self._once(f"call:{msg_id}"):   # _once(None) is always True',
      "            if False:"),
     ("a call's blocks are one call — each content-block record counted as its own call",
      "        call = calls.get(key) if key else None\n",

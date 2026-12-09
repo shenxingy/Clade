@@ -208,7 +208,7 @@ class Census:
                     self.bump("outside_window")
                     continue
                 if kind == "system":
-                    meta = record.get("compactMetadata") if isinstance(record.get("compactMetadata"), dict) else {}
+                    meta: dict[str, Any] = record["compactMetadata"] if isinstance(record.get("compactMetadata"), dict) else {}
                     if self._once(f"compact:{record['uuid']}" if isinstance(record.get("uuid"), str) else None):
                         compactions.append({
                             "scope": scope, "session": session, "trigger": str(meta.get("trigger") or "unknown"),
@@ -240,7 +240,7 @@ class Census:
 
     def _assistant(self, record: dict[str, Any], calls: dict[str, dict[str, Any] | None], scope: str,
                    session: str) -> None:
-        message = record.get("message") if isinstance(record.get("message"), dict) else {}
+        message: dict[str, Any] = record["message"] if isinstance(record.get("message"), dict) else {}
         msg_id = message.get("id") if isinstance(message.get("id"), str) else None
         key = msg_id or (record.get("uuid") if isinstance(record.get("uuid"), str) else None)
         if key in calls and calls[key] is None:     # a call another file already holds
@@ -251,8 +251,8 @@ class Census:
             if not isinstance(usage, dict):
                 self.bump("no_usage")
                 return
-            if not self._once(f"call:{msg_id}" if msg_id else None):
-                calls[key] = None
+            if msg_id and not self._once(f"call:{msg_id}"):   # _once(None) is always True
+                calls[msg_id] = None
                 return
             details = usage.get("output_tokens_details")
             thinking = details.get("thinking_tokens") if isinstance(details, dict) else None
@@ -512,7 +512,7 @@ def _call(msg_id: str, when: str, context: int, thinking: int | None, blocks: li
                          "cache_read_input_tokens": context - 100, "output_tokens": 50}
     if thinking is not None:
         u["output_tokens_details"] = {"thinking_tokens": thinking}
-    out = []
+    out: list[dict[str, Any]] = []
     for block in [{"type": "thinking", "thinking": "", "signature": "s"}] + (blocks or []):
         message: dict[str, Any] = {"id": msg_id, "role": "assistant", "content": [block]}
         if usage:
