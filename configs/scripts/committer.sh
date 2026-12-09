@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # committer — Safe commit script for multi-agent parallel development
 #
-# Usage: committer "feat: message" file1 file2 ... [--no-push] [--push-default]
+# Usage: committer "feat: message" file1 file2 ... [--no-push] [--push-default] [--push-ungated]
 #
 # Why: When running 3-4 parallel Claude Code sessions on the same repo,
 # `git add .` stages ALL files and causes agents to interfere with each other.
@@ -21,9 +21,13 @@
 #   (CLADE_WORKER_TASK_ID set — serial and parallel batch workers, loop and
 #   orchestrator workers) never push; their runner merges or pushes, or leaves
 #   the commit for the caller. Pass --no-push to skip pushing anywhere else.
+#   A branch with an OPEN pull request is pushed only when HEAD has a green
+#   ci-local record (gate_record.py push-check): that push starts the PR's
+#   hosted CI, and the local run is the gate. --push-ungated or
+#   CLADE_PUSH_UNGATED=1 pushes it anyway.
 # Output: a closed stdout or stderr (`committer ... | head -1`) changes nothing
 #   it does — SIGPIPE is ignored and every write tolerates a dead reader.
-# Exit: 0 committed (pushed, or the push skipped with a message saying why);
+# Exit: 0 committed (pushed, or the push skipped or held with a message saying why);
 #   3 committed, but the push itself failed; 1 a refusal before the commit, or
 #   the FATAL attribution check on the new HEAD.
 
@@ -63,6 +67,14 @@ if [[ -f "$SELF_DIR/git_identity.py" ]]; then
 elif [[ -f "$HOME/.claude/scripts/git_identity.py" ]]; then
   GIT_IDENTITY_PY="$HOME/.claude/scripts/git_identity.py"
 fi
+# The gate-record store ci-local.py writes; the push asks it before it starts
+# an open pull request's hosted CI. Missing → pushes as before (bootstrap).
+GATE_RECORD_PY=""
+if [[ -f "$SELF_DIR/gate_record.py" ]]; then
+  GATE_RECORD_PY="$SELF_DIR/gate_record.py"
+elif [[ -f "$HOME/.claude/scripts/gate_record.py" ]]; then
+  GATE_RECORD_PY="$HOME/.claude/scripts/gate_record.py"
+fi
 PYTHON_BIN=""
 if command -v python3 &>/dev/null; then
   PYTHON_BIN="python3"
@@ -83,6 +95,8 @@ if [[ -z "$MSG" ]]; then
   echo "  Prefixes: feat fix refactor test chore docs perf style ci build" >&2
   echo "  Flags:    --no-push       skip the push after the commit" >&2
   echo "            --push-default  allow a push to the remote's default branch" >&2
+  echo "            --push-ungated  push to a branch with an open PR although HEAD" >&2
+  echo "                            has no green ci-local record (CLADE_PUSH_UNGATED=1)" >&2
   echo "  Push:     only to the remote branch named like the local one; a branch" >&2
   echo "            tracking another name (e.g. origin/main) is not pushed, nor" >&2
   echo "            is the remote's default branch (unless --push-default or" >&2
@@ -92,15 +106,19 @@ if [[ -z "$MSG" ]]; then
 fi
 shift
 
-# Parse --no-push / --push-default from the remaining args (anywhere after MSG)
+# Parse --no-push / --push-default / --push-ungated from the remaining args (anywhere after MSG)
 DO_PUSH=true
 PUSH_DEFAULT=false
+PUSH_UNGATED=false
+[[ "${CLADE_PUSH_UNGATED:-}" != 1 ]] || PUSH_UNGATED=true
 FILTERED_ARGS=()
 for arg in "$@"; do
   if [[ "$arg" == "--no-push" ]]; then
     DO_PUSH=false
   elif [[ "$arg" == "--push-default" ]]; then
     PUSH_DEFAULT=true
+  elif [[ "$arg" == "--push-ungated" ]]; then
+    PUSH_UNGATED=true
   else
     FILTERED_ARGS+=("$arg")
   fi
@@ -241,6 +259,8 @@ say "Committed: $MSG"
 #   the remote's default   → skip, print how to push it, exit 0 — unless
 #     branch                 --push-default or `git config clade.pushDefault
 #                            true` (decided 2026-12-08, see below)
+#   open PR, ungated HEAD  → hold, print how to gate and how to push anyway,
+#                            exit 0 — unless --push-ungated (see below)
 #   upstream, same name    → push to it
 #   no upstream            → push -u to <remote>/<branch>, where <remote> is
 #                            the branch's configured push remote, else origin;
@@ -276,6 +296,22 @@ remote_default_branch() {
 push_default_allowed() {
   [[ "$PUSH_DEFAULT" == true ]] && return 0
   [[ "$(git config --bool --get clade.pushDefault 2>/dev/null || true)" == true ]]
+}
+
+# An open pull request's hosted CI runs on every push to its branch. On
+# 2026-12-08 seven such runs failed because agents pushed (and opened PRs)
+# before the local gate ran, and each red run is an email to the owner. So a
+# branch with an open PR gets only a head whose ci-local record is green;
+# gate_record.py push-check answers (exit 4 = hold) and prints why, how to
+# gate, and the escape hatch. A branch with no PR, a remote not on GitHub, or a
+# gh that cannot answer is pushed as before.
+push_gate_allows() {  # REMOTE BRANCH
+  local out rc=0
+  [[ "$PUSH_UNGATED" != true ]] || return 0
+  [[ -n "$GATE_RECORD_PY" ]] || return 0
+  out="$("$PYTHON_BIN" "$GATE_RECORD_PY" push-check --repo . --remote "$1" --branch "$2" 2>&1)" || rc=$?
+  [[ -z "$out" ]] || say_err "$out"
+  [[ "$rc" -ne 4 ]]
 }
 
 push_same_name_branch() {
@@ -337,6 +373,7 @@ push_same_name_branch() {
     say_err "  To push it: git push $remote HEAD:refs/heads/$branch (or rerun with --push-default; git config clade.pushDefault true allows it in this repository)"
     return 0
   fi
+  push_gate_allows "$remote" "$branch" || return 0
   # Captured, both streams, and replayed on stderr: git reports the pushed ref
   # on stderr and the new upstream on stdout, and a write to a dead reader made
   # it exit non-zero AFTER the push had landed — before `-u` recorded the
