@@ -301,7 +301,7 @@ rm -f "$calls_log"
 prose_status=0
 output=$(
   cd "$REPO" || exit
-  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" timeout --kill-after=5s 60s \
+  PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/prose-goal.md --max-iter 2 --max-workers 1 \
     --state .claude/prose-state.json --log-dir logs/prose-loop 2>&1
 ) || prose_status=$?
@@ -324,7 +324,7 @@ rm -f "$calls_log"
 output=$(
   cd "$REPO" || exit
   PATH="$TEST_ROOT/bin:$PATH" MOCK_CALL_LOG="$calls_log" \
-    MOCK_PROMPT_LOG="$TEST_ROOT/prompts-freeform.log" timeout --kill-after=5s 60s \
+    MOCK_PROMPT_LOG="$TEST_ROOT/prompts-freeform.log" with_timeout --kill-after=5s 60s \
     bash "$RUNNER" .claude/prose-goal.md --freeform --max-iter 1 --max-workers 1 \
     --state .claude/freeform-state.json --log-dir logs/freeform-loop 2>&1
 ) || true
@@ -363,7 +363,7 @@ run_start() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
-      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
   ) || true
 }
 
@@ -395,7 +395,7 @@ run_start_orchestrated() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/orch-bin:$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" STUB_KILL_PARENT=true \
-      timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 </dev/null >/dev/null 2>&1
   ) || true
 }
 mkdir -p "$TEST_ROOT/orch-bin"
