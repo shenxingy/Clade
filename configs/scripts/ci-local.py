@@ -146,6 +146,10 @@ a PR whose head it names with a pass verdict and no dirt. A --job run is not
 that record: `left_out` names each job a plain run would run, or report
 unproven, that it did not, and land-pr.py refuses such a record unless
 --allow-narrowed finds main fresh green (mainline-ci.py status).
+Every run, --json or not, saves that record as <git common dir>/clade-gate/
+<head>.json (gate_record.py): the path land-pr.py reads by default, and what
+create-pr and committer ask before a pull request's hosted CI sees the head. A
+dirty or --job run never replaces a record already there.
 
 Stdlib only — the syntax-check job installs no dependencies.
 """
@@ -172,6 +176,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_local_runner as runner  # noqa: E402
+try:  # the record store; an install that predates it still gates
+    import gate_record  # noqa: E402
+except ImportError:
+    gate_record = None
 
 # ─── Workflow parsing ────────────────────────────────────────────────────────
 # Line-based, not a YAML parser: configs/scripts/ is stdlib-only and workflow
@@ -1311,89 +1319,91 @@ def main() -> int:
         verdict = "pass"
     exit_code = 1 if failed else (2 if verdict != "pass" and args.strict else 0)
 
-    if args.json:
-        json.dump(
+    record = {
+        "repo": str(repo),
+        "platform": local_platform(),
+        # pass | partial | flaky | none | fail. PARTIAL: nothing that
+        # ran failed, and each lane in `unproven` was not proven here.
+        # FLAKY: each step in `flaky` failed, then passed on its one
+        # rerun. NONE: no job ran at all. Only `pass` is green.
+        "verdict": verdict,
+        # The commit this run judged, and whether the tree held more
+        # than it: a gate record for land-pr.py (see the docstring).
+        "head": head,
+        "dirty": dirty,
+        # Jobs a plain run covers that --job left out: not a gate.
+        "left_out": left_out,
+        "exit": exit_code,
+        "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # /green's report contract asks how long the whole thing took.
+        # A stated field with no way to obtain it gets omitted or invented.
+        # The wall clock: with jobs at once it is not their sum.
+        "seconds": round(wall, 1),
+        "job_seconds": [{"job": r.job.display, "workflow": r.job.workflow,
+                         "seconds": round(r.seconds, 1)} for r in ran],
+        # How many ran at once, and where: "clone" (each its own copy)
+        # or "in place", with workspace_why saying why.
+        "jobs_at_once": spaces.at_once,
+        "workspace": spaces.kind,
+        "workspace_why": spaces.why,
+        # Each step's limit: --timeout, or the load-scaled default.
+        "step_timeout": step_timeout,
+        # Jobs that ran with no step failing — as before. Those that
+        # also skipped an unproven step are named again in `partial`.
+        "passed": [r.job.display for r in ran if r.status == "pass"],
+        "partial": [r.job.display for r in ran
+                    if r.status == "pass" and r.unproven_steps],
+        "unproven": [
+            {"job": ln.job.display, "workflow": ln.job.workflow,
+             "step": ln.step, "reason": ln.reason}
+            for ln in lanes
+        ],
+        "skipped": [{"job": r.job.display, "reason": r.reason, "unproven": r.unproven}
+                    for r in skipped],
+        # Steps not run because they change the host; a gate among them
+        # is in `unproven` too. --allow-host-mutation runs them.
+        "skipped_unsafe": [{"job": r.job.display, "workflow": r.job.workflow,
+                            "step": s.name, "reason": s.reason, "unproven": s.unproven}
+                           for r in ran for s in r.steps if s.unsafe],
+        # Its job still counts as passed above, and the run is not
+        # green. The first attempt's output is the flake's evidence.
+        "flaky": [
+            {"job": r.job.display, "workflow": r.job.workflow, "step": s.name,
+             "first_exit": s.first_exit, "first_output_tail": s.first_output_tail}
+            for r, s in flaky
+        ],
+        # Jobs whose setup-python names a Python this host lacks: they
+        # ran on this one, which can fail or pass for that alone.
+        "other_python": [{"job": r.job.display, "workflow": r.job.workflow, "why": r.python_note}
+                         for r in ran if r.python_note],
+        # Steps that ran without the job's npm prefix: they use nvm.
+        "no_npm_prefix": [{"job": r.job.display, "workflow": r.job.workflow,
+                           "step": s.name, "why": s.npm_note}
+                          for r in ran for s in r.steps if s.npm_note],
+        "failed": [
             {
-                "repo": str(repo),
-                "platform": local_platform(),
-                # pass | partial | flaky | none | fail. PARTIAL: nothing that
-                # ran failed, and each lane in `unproven` was not proven here.
-                # FLAKY: each step in `flaky` failed, then passed on its one
-                # rerun. NONE: no job ran at all. Only `pass` is green.
-                "verdict": verdict,
-                # The commit this run judged, and whether the tree held more
-                # than it: a gate record for land-pr.py (see the docstring).
-                "head": head,
-                "dirty": dirty,
-                # Jobs a plain run covers that --job left out: not a gate.
-                "left_out": left_out,
-                "exit": exit_code,
-                "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                # /green's report contract asks how long the whole thing took.
-                # A stated field with no way to obtain it gets omitted or invented.
-                # The wall clock: with jobs at once it is not their sum.
-                "seconds": round(wall, 1),
-                "job_seconds": [{"job": r.job.display, "workflow": r.job.workflow,
-                                 "seconds": round(r.seconds, 1)} for r in ran],
-                # How many ran at once, and where: "clone" (each its own copy)
-                # or "in place", with workspace_why saying why.
-                "jobs_at_once": spaces.at_once,
-                "workspace": spaces.kind,
-                "workspace_why": spaces.why,
-                # Each step's limit: --timeout, or the load-scaled default.
-                "step_timeout": step_timeout,
-                # Jobs that ran with no step failing — as before. Those that
-                # also skipped an unproven step are named again in `partial`.
-                "passed": [r.job.display for r in ran if r.status == "pass"],
-                "partial": [r.job.display for r in ran
-                            if r.status == "pass" and r.unproven_steps],
-                "unproven": [
-                    {"job": ln.job.display, "workflow": ln.job.workflow,
-                     "step": ln.step, "reason": ln.reason}
-                    for ln in lanes
-                ],
-                "skipped": [{"job": r.job.display, "reason": r.reason, "unproven": r.unproven}
-                            for r in skipped],
-                # Steps not run because they change the host; a gate among them
-                # is in `unproven` too. --allow-host-mutation runs them.
-                "skipped_unsafe": [{"job": r.job.display, "workflow": r.job.workflow,
-                                    "step": s.name, "reason": s.reason, "unproven": s.unproven}
-                                   for r in ran for s in r.steps if s.unsafe],
-                # Its job still counts as passed above, and the run is not
-                # green. The first attempt's output is the flake's evidence.
-                "flaky": [
-                    {"job": r.job.display, "workflow": r.job.workflow, "step": s.name,
-                     "first_exit": s.first_exit, "first_output_tail": s.first_output_tail}
-                    for r, s in flaky
-                ],
-                # Jobs whose setup-python names a Python this host lacks: they
-                # ran on this one, which can fail or pass for that alone.
-                "other_python": [{"job": r.job.display, "workflow": r.job.workflow, "why": r.python_note}
-                                 for r in ran if r.python_note],
-                # Steps that ran without the job's npm prefix: they use nvm.
-                "no_npm_prefix": [{"job": r.job.display, "workflow": r.job.workflow,
-                                   "step": s.name, "why": s.npm_note}
-                                  for r in ran for s in r.steps if s.npm_note],
-                "failed": [
-                    {
-                        "job": r.job.display,
-                        "workflow": r.job.workflow,
-                        "step": (r.failed_step.name if r.failed_step else ""),
-                        # The rerun's exit code when there was one; first_exit
-                        # is the first attempt's, null when it was not rerun
-                        # (a timeout, or --no-rerun).
-                        "exit_code": (r.failed_step.exit_code if r.failed_step else 0),
-                        "first_exit": (r.failed_step.first_exit if r.failed_step else None),
-                        # e.g. a timeout, or env the step ran without.
-                        "reason": (r.failed_step.reason if r.failed_step else ""),
-                        "command": (r.failed_step.command if r.failed_step else ""),
-                        "output_tail": (r.failed_step.output_tail if r.failed_step else ""),
-                    }
-                    for r in failed
-                ],
-            },
-            sys.stdout, indent=2,
-        )
+                "job": r.job.display,
+                "workflow": r.job.workflow,
+                "step": (r.failed_step.name if r.failed_step else ""),
+                # The rerun's exit code when there was one; first_exit
+                # is the first attempt's, null when it was not rerun
+                # (a timeout, or --no-rerun).
+                "exit_code": (r.failed_step.exit_code if r.failed_step else 0),
+                "first_exit": (r.failed_step.first_exit if r.failed_step else None),
+                # e.g. a timeout, or env the step ran without.
+                "reason": (r.failed_step.reason if r.failed_step else ""),
+                "command": (r.failed_step.command if r.failed_step else ""),
+                "output_tail": (r.failed_step.output_tail if r.failed_step else ""),
+            }
+            for r in failed
+        ],
+    }
+    # Saved for its head under <git common dir>/clade-gate/, where land-pr.py,
+    # create-pr and committer look (gate_record.py). It never fails the run.
+    saved = gate_record.save(repo, record) if gate_record else "no gate record saved: gate_record.py is missing"
+    if args.json:
+        print(f"ci-local: {saved}", file=sys.stderr)
+        json.dump(record, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return exit_code
 
@@ -1437,6 +1447,7 @@ def main() -> int:
         summary += f", {len(flaky)} step(s) flaky"
     prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: "}.get(verdict, "")
     print(f"ci-local: {prefix}{summary}")
+    print(f"  {saved}")
     if left_out:
         print(f"  left out by --job: {len(left_out)} job(s) a plain run covers ({', '.join(left_out)}). Not the "
               "gate: land-pr.py refuses this record unless --allow-narrowed finds main fresh green")

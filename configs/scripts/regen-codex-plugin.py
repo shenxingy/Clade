@@ -163,6 +163,10 @@ SKILL_TEXT_REPLACEMENTS = {
             "~/.claude/scripts/publish-check.py",
             "<plugin-root>/skills/create-pr/scripts/publish-check.py",
         ),
+        (
+            "~/.claude/scripts/gate_record.py",
+            "<plugin-root>/skills/create-pr/scripts/gate_record.py",
+        ),
     ),
     "fast-run": (
         (
@@ -247,11 +251,26 @@ DECLARED_RESOURCES = {
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
         ),
+        # ci-local.py saves its gate record through it, from beside it.
+        (
+            REPO_ROOT / "configs" / "scripts" / "gate_record.py",
+            Path("scripts/gate_record.py"),
+        ),
     ),
     "create-pr": (
         (
             REPO_ROOT / "configs" / "scripts" / "publish-check.py",
             Path("scripts/publish-check.py"),
+        ),
+        # `gate_record.py check` before the push; it reads records with
+        # land-pr.py's read_record, loaded from beside it.
+        (
+            REPO_ROOT / "configs" / "scripts" / "gate_record.py",
+            Path("scripts/gate_record.py"),
+        ),
+        (
+            REPO_ROOT / "configs" / "scripts" / "land-pr.py",
+            Path("scripts/land-pr.py"),
         ),
     ),
     # The dispatcher and everything it runs from beside itself: its modules,
@@ -274,6 +293,7 @@ DECLARED_RESOURCES = {
             "fast_run_selftest_base.py",
             "ci-local.py",
             "ci_local_runner.py",
+            "gate_record.py",
             "land-pr.py",
         )
     ),

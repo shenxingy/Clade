@@ -28,7 +28,8 @@ JSON `ci-local.py --json` prints, which carries `head`, `dirty` and `verdict`:
 
     python3 ci-local.py --json > gate.json     # on a clean checkout of the PR head
 
-Without --record it reads <git common dir>/clade-gate/<head sha>.json.
+Without --record it reads <git common dir>/clade-gate/<head sha>.json, where
+ci-local.py saves every run's record (gate_record.py).
 
 Checks, in order, each with its own exit code:
 
