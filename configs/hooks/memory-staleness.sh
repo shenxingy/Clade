@@ -5,6 +5,11 @@
 # deliberately read-only: it lives in the multi-host sync store.
 
 set -u
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 
 INPUT=$(cat 2>/dev/null || true)
 
@@ -27,9 +32,9 @@ IFS=$'\037' read -r TRANSCRIPT_PATH CWD <<< "$PARSED"
 # the git root of DIR, with a linked worktree mapped to its main checkout.
 canonical_root() {
   local top common
-  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  top=$(clade_git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
   [ -n "$top" ] || return 0
-  common=$(CDPATH= cd "$1" 2>/dev/null && CDPATH= cd "$(git rev-parse --git-common-dir 2>/dev/null)" \
+  common=$(CDPATH= cd "$1" 2>/dev/null && CDPATH= cd "$(clade_git rev-parse --git-common-dir 2>/dev/null)" \
     2>/dev/null && pwd -P) || common=""
   case "$common" in
     */.git) printf '%s' "${common%/.git}" ;;

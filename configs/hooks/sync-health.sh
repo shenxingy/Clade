@@ -72,6 +72,8 @@ notice() {
 # The store can be on NFS. Every probe is lock-free and bounded by both its own
 # timeout and the whole-hook deadline. Stock macOS has neither timeout nor
 # gtimeout, so its fallback is a background watchdog, never an unbounded git.
+# timeout runs a program, not a function, so each branch spells out what
+# lib/clade-git.sh's clade_git adds: -c core.fsmonitor=false.
 _sync_git() {
   local limit now remaining pid watchdog rc
   now=$(date +%s)
@@ -81,11 +83,11 @@ _sync_git() {
   [[ "$limit" -le "$remaining" ]] || limit="$remaining"
   export GIT_OPTIONAL_LOCKS=0
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$limit" git -C "$SYNC_DIR" "$@"
+    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout "$limit" git -C "$SYNC_DIR" "$@"
+    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"
   else
-    git -C "$SYNC_DIR" "$@" &
+    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@" &
     pid=$!
     # Redirect the whole watchdog: otherwise a command substitution waits for
     # the sleeping child to close its inherited stdout, even after git exits.
