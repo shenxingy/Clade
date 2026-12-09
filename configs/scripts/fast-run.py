@@ -13,6 +13,8 @@ outside the chat then runs the graph to merged pull requests without a human:
                            send a blocked, failed or held task back to work (starts the daemon if needed)
   stop --run ID            stop the daemon and every job it started; the work stays in the worktrees
   resume --run ID          start the daemon again for a stopped or crashed run
+  abandon --run ID         give a stopped run up: its files stop blocking new runs; worktrees,
+                           branches and pull requests stay as they are
   run --run-dir DIR        the daemon itself (start and resume launch it)
   --self-test              the dispatcher's self-test, against fake agents, ledger, forge and gate
 
@@ -194,6 +196,8 @@ def other_runs_overlap(common: Path, run_id: str, owned: dict[str, list[str]]) -
         other = manifest_file.parent.name
         if other == run_id:
             continue
+        if ledgers.run_abandoned(manifest_file.parent) is not None:
+            continue   # given up with `abandon`: what it held is free
         for key, (phase, paths) in holds(manifest_file.parent).items():
             for mine, wanted in owned.items():
                 pairs = plans.overlapping(wanted, paths)
@@ -203,12 +207,22 @@ def other_runs_overlap(common: Path, run_id: str, owned: dict[str, list[str]]) -
     return found
 
 
-def ledger_overlap(snapshot: dict[str, Any], plan: plans.Plan, own_ids: set[str]) -> tuple[list[str], list[str]]:
+def abandoned_task_ids(common: Path) -> set[str]:
+    """The /tasks ids of every abandoned run: Beads still shows them claimed, since tasks.py
+    cannot release a claim, and fast-run reads them as released."""
+    ids: set[str] = set()
+    for manifest_file in sorted(runs_root(common).glob("*/manifest.json")):
+        if ledgers.run_abandoned(manifest_file.parent) is not None:
+            ids.update(json.loads(manifest_file.read_text()).get("task_ids", {}).values())
+    return ids
+
+
+def ledger_overlap(snapshot: dict[str, Any], plan: plans.Plan, skip_ids: set[str]) -> tuple[list[str], list[str]]:
     """(refusals, warnings): other tasks in /tasks whose files overlap this plan's."""
     refusals: list[str] = []
     warnings: list[str] = []
     for task in snapshot.get("tasks", []):
-        if task.get("task_id") in own_ids or task.get("state") == "accepted":
+        if task.get("task_id") in skip_ids or task.get("state") == "accepted":
             continue
         for spec in plan.tasks:
             pairs = plans.overlapping(spec.owns, task.get("owns") or [])
@@ -239,7 +253,8 @@ def prepare_run(plan_path: Path, repo: Path, *, slots: dict[str, int] | None = N
                       f"`fast-run.py status --run {plan.plan_id}`; resume it, or give the plan a new plan_id")
     overlap = other_runs_overlap(common, plan.plan_id, {spec.key: spec.owns for spec in plan.tasks})
     if overlap:
-        raise Refused("another fast-run run still holds files this plan owns:\n" + "\n".join(overlap))
+        raise Refused("another fast-run run still holds files this plan owns:\n" + "\n".join(overlap)
+                      + "\nResume that run, or give a stopped one up: `fast-run.py abandon --run <id>`")
     if ledger_kind == "auto":
         ledger_kind = "beads" if ledgers.beads_bound(common) else "local"
     run_dir.mkdir(parents=True)
@@ -259,7 +274,7 @@ def prepare_run(plan_path: Path, repo: Path, *, slots: dict[str, int] | None = N
         try:
             dispatcher = ledger.session("fast-run")["session_id"]
             if ledger_kind == "beads":
-                refusals, warns = ledger_overlap(ledger.snapshot(), plan, set())
+                refusals, warns = ledger_overlap(ledger.snapshot(), plan, abandoned_task_ids(common))
                 if refusals:
                     raise Refused("tasks in /tasks are working on files this plan owns:\n" + "\n".join(refusals))
                 warnings += [f"an open /tasks task overlaps: {w}" for w in warns]
@@ -327,6 +342,11 @@ def run_daemon(run_dir: Path) -> int:
         lock.close()
         print(f"fast-run: a dispatcher already runs {run_dir.name}", file=sys.stderr)
         return 0
+    if ledgers.run_abandoned(run_dir) is not None:
+        # A supervisor restart that was due when the run was given up ends here.
+        lock.close()
+        print(f"fast-run: run {run_dir.name} was abandoned; no dispatcher runs it again", file=sys.stderr)
+        return 0
     lock.seek(0)
     lock.truncate()
     lock.write(str(os.getpid()))
@@ -382,6 +402,9 @@ def render_status(run_dir: Path, status: dict[str, Any]) -> str:
               "no daemon running" + ("" if status.get("phase") in ("finished", "stopped")
                                      else f" (last update {age:.0f} s ago: `fast-run.py resume --run {status['run_id']}`)"))
     counts = " · ".join(f"{k} {v}" for k, v in sorted(status.get("counts", {}).items()))
+    given_up = ledgers.run_abandoned(run_dir)
+    if given_up is not None:
+        daemon = f"abandoned {given_up.get('abandoned_at', '')}".rstrip() + "; its files are free"
     lines = [f"fast-run {status['run_id']}: {status['phase']}"
              + (f" ({status['outcome']})" if status.get("outcome") else "") + f", {daemon}",
              f"{counts}  |  ledger {status['ledger']}, base {status['base']}", ""]
@@ -465,7 +488,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         counts = ", ".join(f"{k} {v}" for k, v in sorted((status.get("counts") or {}).items()))
         print(f"{run_dir.name}: {status.get('phase', 'new')}"
               f"{' (' + status['outcome'] + ')' if status.get('outcome') else ''}"
-              f"{', daemon alive' if daemon_alive(run_dir) else ''}  {counts}")
+              f"{', daemon alive' if daemon_alive(run_dir) else ''}"
+              f"{', abandoned' if ledgers.run_abandoned(run_dir) is not None else ''}  {counts}")
     return 0
 
 
@@ -492,8 +516,15 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def refuse_abandoned(run_dir: Path, verb: str) -> None:
+    if ledgers.run_abandoned(run_dir) is not None:
+        raise Refused(f"run {run_dir.name} was abandoned, and another run may hold its files now; "
+                      f"nothing can {verb} it. Start a new plan for what is left")
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     run_dir = find_run(Path(args.repo), args.run)
+    refuse_abandoned(run_dir, "resume")
     if daemon_alive(run_dir):
         print(f"fast-run {run_dir.name}: the daemon is already running")
         return 0
@@ -536,6 +567,7 @@ def owns_to_add(run_dir: Path, key: str, paths: list[str]) -> list[str]:
 def queue_unblock(run_dir: Path, key: str, *, note: str | None = None, reset_attempts: bool = False,
                   clear_runtimes: bool = False, own: list[str] | None = None) -> Path:
     """Check an unblock and leave it in the run's inbox for the daemon's next tick."""
+    refuse_abandoned(run_dir, "unblock")
     state = json.loads((run_dir / "state.json").read_text())
     task = state["tasks"].get(key)
     if task is None:
@@ -566,6 +598,80 @@ def cmd_unblock(args: argparse.Namespace) -> int:
     write_env(run_dir, dict(os.environ))
     print(f"fast-run {run_dir.name}: {args.task} unblocked; daemon started as "
           f"{launch_daemon(run_dir, systemd=not args.no_systemd)}")
+    return 0
+
+
+# ─── Giving a run up ──────────────────────────────────────────────────
+
+def live_jobs(run_dir: Path) -> list[str]:
+    """The run's jobs still running with no daemon over them (a crashed daemon leaves its scoped jobs)."""
+    state_file = run_dir / "state.json"
+    tasks = json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}
+    return [f"{key}: {t['job'].get('kind', 'job')} pid {t['job'].get('pid')}" for key, t in sorted(tasks.items())
+            if t.get("job") and procs.job_state(t["job"])[0] == "running"]
+
+
+def leftovers(run_dir: Path, released: dict[str, Any]) -> list[str]:
+    """What `abandon` leaves as it is, one line per released task: its worktree, branch and pull request."""
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    lines = []
+    for key, held in sorted(released.items()):
+        parts = []
+        if held.get("worktree") and Path(held["worktree"]).exists():
+            parts.append(f"worktree {held['worktree']}")
+        branch = held.get("branch")
+        if branch and gitops.run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+                                 cwd=Path(manifest["repo"])).returncode == 0:
+            parts.append(f"branch {branch}")
+        if held.get("pr"):
+            parts.append(f"pull request #{held['pr']} (still open unless closed by hand)")
+        lines.append(f"{key} ({held.get('phase')}): " + (", ".join(parts) or "nothing left on disk"))
+    return lines
+
+
+def abandon_run(run_dir: Path) -> tuple[dict[str, Any], bool]:
+    """Give a run up: (the record in force, whether this call wrote it). Refused while a daemon
+    or a job of the run is alive. Worktrees, branches, pull requests and the ledger's tasks are
+    left as they are; only the overlap checks stop reading the run's files as held."""
+    with open(run_dir / "daemon.lock", "a+") as lock:
+        # Held through the write, so no dispatcher starts between the check and the record.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            pid = daemon_pid(run_dir)
+            raise Refused(f"run {run_dir.name} has a live daemon{f' (pid {pid})' if pid else ''}; "
+                          f"`fast-run.py stop --run {run_dir.name}` first") from None
+        running = live_jobs(run_dir)
+        if running:
+            raise Refused(f"run {run_dir.name} has no daemon, but jobs it started still run ("
+                          + "; ".join(running) + f"). Stop them: `fast-run.py resume --run {run_dir.name}`, "
+                          f"then `stop --run {run_dir.name}`, then abandon")
+        state_file = run_dir / "state.json"
+        tasks = json.loads(state_file.read_text()).get("tasks", {}) if state_file.is_file() else {}
+        released = {key: {"phase": phase, "owns": paths, "worktree": tasks.get(key, {}).get("worktree"),
+                          "branch": tasks.get(key, {}).get("branch"), "pr": tasks.get(key, {}).get("pr")}
+                    for key, (phase, paths) in holds(run_dir).items()}
+        record = {"schema": "clade.fast-run.abandoned/v1", "run_id": run_dir.name,
+                  "abandoned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "released": released}
+        return ledgers.mark_run_abandoned(run_dir, record)
+
+
+def cmd_abandon(args: argparse.Namespace) -> int:
+    run_dir = find_run(Path(args.repo), args.run)
+    record, wrote = abandon_run(run_dir)
+    released = record.get("released") or {}
+    if wrote:
+        print(f"fast-run {run_dir.name}: abandoned; its {len(released)} unmerged task(s) no longer hold "
+              f"files against new runs, and it cannot be resumed or unblocked.")
+    else:
+        print(f"fast-run {run_dir.name}: already abandoned ({record.get('abandoned_at', 'record unreadable')}); "
+              f"nothing changed.")
+    lines = leftovers(run_dir, released)
+    if lines:
+        print("  Left as they were; remove them by hand once nothing in them is wanted:")
+        print("\n".join(f"    {line}" for line in lines))
+    if json.loads((run_dir / "manifest.json").read_text()).get("ledger") == "beads":
+        print("  /tasks keeps these tasks as it has them: other sessions still see them claimed.")
     return 0
 
 
@@ -600,6 +706,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--run", required=True)
     r.add_argument("--foreground", action="store_true")
     r.add_argument("--no-systemd", action="store_true")
+    a = common(sub.add_parser("abandon", help="give a stopped run up, so its files stop blocking new runs"))
+    a.add_argument("--run", required=True)
     u = common(sub.add_parser("unblock", help="send a blocked, failed or held task back to work"))
     u.add_argument("--run", required=True)
     u.add_argument("--task", required=True)
@@ -623,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         return fast_run_selftest.main(argv)
     args = parser().parse_args(argv)
     handlers = {"validate": cmd_validate, "start": cmd_start, "status": cmd_status, "list": cmd_list,
-                "stop": cmd_stop, "resume": cmd_resume, "unblock": cmd_unblock,
+                "stop": cmd_stop, "resume": cmd_resume, "abandon": cmd_abandon, "unblock": cmd_unblock,
                 "run": lambda a: run_daemon(Path(a.run_dir))}
     if not args.command:
         parser().print_help()

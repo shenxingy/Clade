@@ -10,6 +10,7 @@ prose, and a rule the script cannot check is not in this file.
     python3 artifact-lint.py page.html            # findings, exit 1 on FAIL
     python3 artifact-lint.py page.html --strict   # WARN also fails
     python3 artifact-lint.py page.html --json
+    python3 artifact-lint.py page.html --contrast # + design-lint's colour pairs
     python3 artifact-lint.py --survey /path/to/hub --alias jane-doe=jdoe
     python3 artifact-lint.py --self-test
 
@@ -57,9 +58,11 @@ from html.parser import HTMLParser
 from typing import Iterable, TypedDict
 
 # The eval-claim check lives in artifact_lint_eval.py beside this file, which
-# had reached 1,435 of the 1,500-line cap. No bytecode is written there.
+# had reached 1,435 of the 1,500-line cap, and --contrast in
+# artifact_lint_contrast.py. No bytecode is written there.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import artifact_lint_contrast  # noqa: E402
 import artifact_lint_eval  # noqa: E402
 
 # ─── Vocabulary ──────────────────────────────────────────────────────────────
@@ -1419,12 +1422,13 @@ def _self_test() -> int:
         expect(any(r["kind"] == "worklog" for r in rows), "worklog- slugs are linted as work-logs")
         expect("kim" in table and "jane" in table, "survey table lists every group")
 
+    failures.extend(artifact_lint_contrast.wiring_failures(main))  # --contrast through main(), and opt-in
     if failures:
         print("artifact-lint --self-test: FAIL")
         for f in failures:
             print("  -", f)
         return 1
-    print("artifact-lint --self-test: PASSED (good page clean, bad page carries 26 findings, detection rates paired, lead first under the headline within budget, heuristics fire in both languages, survey groups)")
+    print("artifact-lint --self-test: PASSED (good page clean, bad page carries 26 findings, detection rates paired, lead first under the headline within budget, heuristics fire in both languages, survey groups, --contrast wired)")
     return 0
 
 
@@ -1451,12 +1455,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--survey", metavar="DIR", help="lint every DIR/<slug>/index.html with a manifest.json and tabulate by owner")
     ap.add_argument("--alias", action="append", default=[], metavar="FROM=TO", help="merge an owner spelling into another (survey)")
     ap.add_argument("--min-n", type=int, default=5, help="survey: hide groups with fewer pages")
+    ap.add_argument("--contrast", action="store_true", help="also report the page's colour-contrast pairs, from design-lint.py beside this file")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
     if args.self_test:
         return _self_test()
     if args.survey:
+        if args.contrast:
+            ap.error("--contrast lints page paths, not a --survey")
         aliases = dict(a.split("=", 1) for a in args.alias if "=" in a)
         rows, table = survey(args.survey, aliases, args.min_n)
         if args.json:
@@ -1472,6 +1479,8 @@ def main(argv: list[str] | None = None) -> int:
         with open(path, encoding="utf-8", errors="replace") as fh:
             html = fh.read()
         findings, stats = lint_html(html, declared_type=args.type)
+        if args.contrast:
+            findings += artifact_lint_contrast.findings(path)
         if any(lvl == "FAIL" for _, lvl, _ in findings) or (args.strict and any(lvl == "WARN" for _, lvl, _ in findings)):
             worst = 1
         if args.json:

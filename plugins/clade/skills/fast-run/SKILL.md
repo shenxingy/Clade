@@ -133,7 +133,9 @@ watch it (`python3 <plugin-root>/skills/fast-run/scripts/fast-run.py status --ru
 - A blocker only the owner can clear (a login, a credential, a product
   decision): tell the owner in one line, with the exact `unblock` command.
 - `stop --run <id>` ends the daemon and keeps every worktree; `resume --run
-  <id>` continues.
+  <id>` continues. `abandon --run <id>` gives a stopped run up for good: its
+  files stop blocking new runs, and its worktrees, branches and pull requests
+  stay for you to keep or remove.
 
 ### 7. When it finishes
 
@@ -152,7 +154,8 @@ reported (the run directory's `summary.md`).
 - **validate: "overlapping ownership needs a dependency".** Two tasks that can
   run at once own the same path. Make one depend on the other, or merge them.
 - **start: "another fast-run run still holds files this plan owns".** Finish or
-  `resume` that run first, or plan around its files.
+  `resume` that run first, `abandon` it if it is stopped and not coming back, or
+  plan around its files.
 - **blockers.md: "Runtime kimi: not logged in".** Its tasks moved to another
   runtime, or blocked when none was left. Log it in (`claude`, `codex login`,
   `kimi login`), then `unblock --clear-runtimes`.
@@ -186,6 +189,9 @@ the next attempt's brief, so nothing waits on a person unless a task says
    each, and the dependencies between them.
 2. Validates the plan with `tasks.py`'s compiler and starts the dispatcher.
 3. Watches the run while this session lasts and clears the blockers it can.
+4. Gives up a stopped run that is not coming back with `fast-run.py abandon
+   --run <id>`, so its files stop blocking new runs; its worktrees, branches
+   and pull requests stay as they are.
 
 ## Usage
 
