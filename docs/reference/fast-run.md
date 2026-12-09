@@ -20,6 +20,7 @@ plan, validates it and starts it with the commands below.
 - [Effort](#effort)
 - [Settings](#settings)
 - [Where things live](#where-things-live)
+- [Giving a run up](#giving-a-run-up)
 - [What proves it works](#what-proves-it-works)
 - [Not yet](#not-yet)
 
@@ -34,6 +35,7 @@ python3 $F unblock --run ID --task KEY --note "the token is in the vault now"
 python3 $F unblock --run ID --task KEY --own docs/facts.json --note "the script count is yours too"
 python3 $F stop --run ID             # stop the daemon and its jobs; the work stays in the worktrees
 python3 $F resume --run ID           # start a stopped or crashed run again
+python3 $F abandon --run ID          # give a stopped run up: its files stop blocking new runs
 python3 $F list                      # this repository's runs
 ```
 
@@ -64,7 +66,7 @@ inside it. The extras are stripped before the graph reaches `tasks.py`, whose ow
 compiler refuses cycles, unknown dependencies and two tasks that own the same
 path without a dependency between them, so tasks running at once never share a
 file. `start` also refuses a plan that owns a file an unfinished run in the same
-repository still holds.
+repository still holds, unless that run was [given up](#giving-a-run-up).
 
 [`fast-run-plan.example.json`](fast-run-plan.example.json) is a complete plan;
 `orchestrator/tests/test_fast_run.py` validates it against `tasks.py`'s compiler.
@@ -301,10 +303,34 @@ worktree of the repository:
 | `gates/`, `land/`, `pr/` | Gate records and logs (a base commit's as `base-<sha12>.json`), land logs, pull request bodies. |
 | `env.json` | The environment captured at start (mode 600), deleted when the run finishes. |
 | `ledger.json` | The local ledger, when the repository is not bound to Beads. |
+| `abandoned.json` | Written once by `abandon`: when, and what each released task held and left behind. |
 
 With `--ledger auto` a repository bound to Beads through `/tasks` gets its
 tasks, claims, handoffs and acceptances there, so other sessions see them; any
 other repository gets the local ledger, which applies the same guards.
+
+## Giving a run up
+
+A stopped run keeps holding the files of every task it has not merged, so
+`start` refuses any plan that overlaps them, and `unblock --own` any path among
+them. `abandon --run ID` gives such a run up:
+
+- It is refused while the run's daemon is alive (`stop` it first), and while a
+  job the run started still runs with no daemon over it, as a crashed daemon's
+  scoped jobs can: `resume` the run, then `stop` it, then abandon. It holds the
+  daemon lock while it writes, so no dispatcher starts in between.
+- It writes `abandoned.json` in the run directory. From then on neither overlap
+  check reads the run: not its tasks' files, and not, in a repository bound to
+  Beads, its tasks in `/tasks`. `tasks.py` has no command that releases a
+  claim, so those stay claimed there and other sessions still see them.
+- It changes nothing else. Worktrees, branches and pull requests stay where they
+  are, and it prints each task's, to keep or remove by hand.
+- An abandoned run cannot be resumed or unblocked, and a dispatcher started on
+  it (a supervisor restart that was already due) exits at once. What is left of
+  it goes in a new plan.
+- Running it again changes nothing and prints the same report.
+
+`status` and `list` show the run as abandoned.
 
 ## What proves it works
 
@@ -330,6 +356,4 @@ those CLIs (Darwin 25.6, Python 3.14.2, 2026-11-28).
 
 ## Not yet
 
-- An `abandon` command: until then a stopped run holds its files against new
-  runs' overlap check; `resume` it, or delete its run directory.
 - Remote gate hosts, quota-aware dispatch, launchd on macOS, notifications.

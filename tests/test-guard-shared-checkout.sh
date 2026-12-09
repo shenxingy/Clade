@@ -310,11 +310,11 @@ mutation red lib "the interpreter's script name (node …/claude)" \
 # What is a switch
 mutation red lib "the path-restore exemption (--)" '--) dd=1 ;;' '--) sw=1 ;;'
 mutation red lib "the revision check" \
-  'if ! git -C "$GSC_DIR" rev-parse -q --verify "$GSC_REF^{commit}" >/dev/null 2>&1; then' 'if false; then'
+  'if ! clade_git -C "$GSC_DIR" rev-parse -q --verify "$GSC_REF^{commit}" >/dev/null 2>&1; then' 'if false; then'
 mutation red lib "the remote-branch guess" \
-  '[[ -n "$(git -C "$GSC_DIR" for-each-ref --count=1 --format=x "refs/remotes/*/$GSC_REF" 2>/dev/null)" ]] || continue' 'continue'
+  '[[ -n "$(clade_git -C "$GSC_DIR" for-each-ref --count=1 --format=x "refs/remotes/*/$GSC_REF" 2>/dev/null)" ]] || continue' 'continue'
 mutation red lib "the already-on-that-branch exemption" \
-  '[[ "$GSC_REF" == "$(git -C "$GSC_DIR" symbolic-ref -q --short HEAD 2>/dev/null)" ]] && continue' ':'
+  '[[ "$GSC_REF" == "$(clade_git -C "$GSC_DIR" symbolic-ref -q --short HEAD 2>/dev/null)" ]] && continue' ':'
 mutation red lib "checkout -b/-B/--orphan" '-b|-B|--orphan) sw=1; i=$((i + 1)) ;;' '-b|-B|--orphan) i=$((i + 1)) ;;'
 mutation red lib "checkout -" '-) sw=1 ;;' '-) : ;;'
 mutation red lib "checkout --detach" '--orphan=*|--detach) sw=1 ;;' '--orphan=*) sw=1 ;;'

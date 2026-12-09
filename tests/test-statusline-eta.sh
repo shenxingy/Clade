@@ -9,7 +9,8 @@
 # THROWAWAY $HOME under /tmp, writes SYNTHETIC transcripts only (the self-test's
 # own builders, never a real transcript), and pins:
 #
-#   install: a fresh install sets refreshInterval 10 and installs task-eta.py; a
+#   install: a fresh install sets refreshInterval 10 and installs task-eta.py
+#   with the two modules it imports from beside itself; a
 #   reinstall keeps a refreshInterval the user set and adds 10 where it is
 #   absent (the Windows/Git Bash rewrite is pinned in tests/test-install.sh);
 #   the line: a Workflow in flight after its turn reads "20m workflow", and
@@ -27,10 +28,11 @@
 #   that is not JSON and a corrupt model each print the other segments, no
 #   traceback, exit 0; a corrupt model or a missing config dir leaves --json
 #   exit 0 with no traceback; `slt eta off|on`; no python3 drops only this segment;
-#   a backslash in the segment is not read as an escape.
+#   a backslash in the segment is not read as an escape; the status line keeps
+#   its tail cache in the runtime dir ($CLADE_RUNTIME_DIR, the sandbox's here).
 #
 # The last suite removes each guard in turn from a COPY (statusline-command.sh,
-# install.sh, the installed task-eta.py) and requires this suite to go red,
+# install.sh, the installed task-eta.py and task_eta_tail.py) and requires this suite to go red,
 # beside a no-op control that must stay green. task-eta.py's own guards are
 # mutated by orchestrator/tests/can_fire/task_eta.py against its --self-test.
 #
@@ -40,6 +42,7 @@
 #   SE_INSTALL=PATH     run this install.sh (it must sit at the root of SE_SRC)
 #   SE_STATUSLINE=PATH  test this statusline-command.sh instead of the installed one
 #   SE_TASK_ETA=PATH    copy this task-eta.py over the installed one
+#   SE_TASK_ETA_TAIL=PATH  copy this task_eta_tail.py over the installed one
 #   SE_MUTANT=1         stop at the first failure; skip the mutation suite
 
 set -uo pipefail
@@ -107,6 +110,8 @@ fi
 # A profile's CLAUDE_CONFIG_DIR would send the model and its refit to the real
 # config dir; the clock and fit-delay hooks are set per case below.
 unset CLAUDE_CONFIG_DIR CLADE_TASK_ETA_NOW CLADE_TASK_ETA_FIT_DELAY
+# The status line's tail cache goes to the per-user runtime dir; keep this suite's in the sandbox.
+export CLADE_RUNTIME_DIR="$SANDBOX/runtime"
 
 cleanup() {
   # a refit this suite started must not outlive it (each holds the sandbox path in its argv)
@@ -163,6 +168,12 @@ else
 fi
 [[ -f "$ETA" ]] && pass "task-eta.py is installed to ~/.claude/scripts" \
   || fail "task-eta.py is installed to ~/.claude/scripts"
+# It imports its tail reader and its model from beside itself; without them the segment is blank.
+if [[ -f "$CLAUDE_DIR/scripts/task_eta_tail.py" && -f "$CLAUDE_DIR/scripts/task_eta_fit.py" ]]; then
+  pass "task_eta_tail.py and task_eta_fit.py are installed beside it"
+else
+  fail "task_eta_tail.py and task_eta_fit.py are installed beside it" "$(ls "$CLAUDE_DIR/scripts" | grep -i eta)"
+fi
 
 jq '.statusLine.refreshInterval = 3 | .model = "sentinel-keep"' "$SETTINGS" > "$SETTINGS.new" && mv "$SETTINGS.new" "$SETTINGS"
 run_install "$SANDBOX/install-2.log" || fail "reinstall exits 0" "see $SANDBOX/install-2.log"
@@ -181,6 +192,7 @@ else
 fi
 
 [[ -n "${SE_TASK_ETA:-}" ]] && cp "$SE_TASK_ETA" "$ETA"
+[[ -n "${SE_TASK_ETA_TAIL:-}" ]] && cp "$SE_TASK_ETA_TAIL" "$CLAUDE_DIR/scripts/task_eta_tail.py"
 SL="${SE_STATUSLINE:-$CLAUDE_DIR/statusline-command.sh}"
 
 # ─── Synthetic transcripts ───────────────────────────────────────────
@@ -264,6 +276,13 @@ if [[ $RC -eq 0 && "$OUT" == "work 20m workflow" ]]; then
   pass "the line is the same while the model is missing: '$OUT'"
 else
   fail "the line is the same while the model is missing" "rc=$RC out='$OUT' err='$ERR'"
+fi
+# The installed line keeps its tail cache in the runtime dir, so its next call reads only what was appended.
+n_cache=$(find "$SANDBOX/runtime/task-eta-tail" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$n_cache" == "1" ]]; then
+  pass "the status line writes its tail cache to the runtime dir"
+else
+  fail "the status line writes its tail cache to the runtime dir" "$n_cache cache files"
 fi
 n_running=$(refits_running)
 if [[ ! -e "$LOCK" && ! -e "$MODEL" && ! -e "$FITLOG" && "$n_running" == "0" ]]; then
@@ -544,6 +563,7 @@ mutation() {  # mutation green|red NAME FILE ANCHOR REPLACEMENT
     install.sh)               out="$SRC/install-m$NMUT.sh"; var=SE_INSTALL ;;
     statusline-command.sh)    out="$MUT_DIR/statusline-m$NMUT.sh"; var=SE_STATUSLINE ;;
     task-eta.py)              out="$MUT_DIR/task-eta-m$NMUT.py"; var=SE_TASK_ETA ;;
+    task_eta_tail.py)         out="$MUT_DIR/task_eta_tail-m$NMUT.py"; var=SE_TASK_ETA_TAIL ;;
   esac
   local src="$SRC/install.sh"
   [[ "$file" == "install.sh" ]] || src="$SRC/configs/scripts/$file"
@@ -587,9 +607,9 @@ mutation red "task-eta: a missing model starts a refit" task-eta.py \
   '                _SPAWN(cfg, token)' '                pass'
 mutation red "task-eta: O_EXCL keeps a second refit out" task-eta.py \
   'os.O_CREAT | os.O_EXCL | os.O_WRONLY' 'os.O_CREAT | os.O_WRONLY'
-mutation red "task-eta: a TaskStop ends the job it names" task-eta.py \
+mutation red "task-eta: a TaskStop ends the job it names" task_eta_tail.py \
   "                self._stop(inp.get('task_id') or inp.get('shell_id'), ts)" '                pass'
-mutation red "task-eta: a refused launch never ran" task-eta.py \
+mutation red "task-eta: a refused launch never ran" task_eta_tail.py \
   "                self._unlaunch(b.get('tool_use_id'))" '                pass'
 mutation red "task-eta: a lock error leaves the --json estimate" task-eta.py \
   '        except OSError:                  # a missing or read-only config dir' \
@@ -597,6 +617,9 @@ mutation red "task-eta: a lock error leaves the --json estimate" task-eta.py \
 mutation red "task-eta: the line loads no model" task-eta.py \
   "model_for_json(config_dir(), time.time()) if '--json' in argv else None" \
   'model_for_json(config_dir(), time.time())'
+mutation red "task-eta: the status line keeps its tail cache" task-eta.py \
+  'est = estimate(path, model, now_s() * 1000.0, cache=tail_cache_dir())' \
+  'est = estimate(path, model, now_s() * 1000.0)'
 
 # Bounded parallelism: mutants_run starts the next mutant as soon as any one ends.
 SE_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)

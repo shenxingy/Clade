@@ -4,7 +4,9 @@
 # Captures the "AI did X → it got rejected" pair across three hooks so a rule is
 # grounded in the real rejected change, not just the user's words:
 #
-#   edit-shadow-detector (PostToolUse, async) records files Claude writes
+#   edit-shadow-detector (PostToolUse, async) records files Claude writes —
+#                         through Edit|Write, or through Bash (a PreToolUse
+#                         snapshot, then a diff; see "Bash-side writes" below)
 #   revert-detector       (PreToolUse,  async) cross-refs the shadow on git
 #                                              revert/reset → records reverted_files
 #   correction-detector   (UserPromptSubmit, sync) surfaces those files when the
@@ -42,8 +44,14 @@ cp_session_key() {
   if command -v jq >/dev/null 2>&1; then
     sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)
   fi
-  if [[ -n "$sid" ]]; then
-    printf '%s' "${sid//[^A-Za-z0-9_-]/_}"   # session ids are uuids; sanitize anyway
+  cp_key_for_sid "$sid"
+}
+
+# cp_key_for_sid <session_id> — the key for an id a caller already parsed, so a
+# hook that reads several fields in one jq call does not spawn a second.
+cp_key_for_sid() {
+  if [[ -n "$1" ]]; then
+    printf '%s' "${1//[^A-Za-z0-9_-]/_}"   # session ids are uuids; sanitize anyway
   else
     printf 'pid-%s' "$PPID"
   fi
@@ -106,4 +114,91 @@ cp_bound_prompt() {
   else
     printf '%s… [clipped %d chars]' "${text:0:$max}" "$(( ${#text} - max ))"
   fi
+}
+
+# ─── Bash-side writes ────────────────────────────────────────────────
+# The shadow used to hear only Edit|Write, so a file rewritten from the shell —
+# `sed -i`, `cat > f`, `python3 - <<EOF`, `tee` — never entered it, and every
+# consumer (the concrete-signal block, reverted_files, `repeat`, the domain
+# classifier) was blind to exactly those files. A PostToolUse Bash hook is not
+# told which files a command wrote, so edit-shadow-detector.sh takes the dirty
+# state of the repository before the command (PreToolUse, sync) and again after
+# it (PostToolUse, async; PostToolUseFailure when the command exited non-zero,
+# because Claude Code fires only that event for a failed call), and records the
+# paths whose state changed.
+#
+# What this cannot see, by construction: a write outside the git repository at
+# the hook's cwd (`cd /other/repo && sed -i …`, a file under /tmp); a re-write of
+# an already-dirty file over CP_BASH_HASH_MAX_BLOCKS (fingerprinted "big", so two
+# states compare equal); and a write that ends with the file back at its index
+# content (that is a revert, which revert-detector.sh owns). It can also credit
+# the command with a change another process made to the same repository while
+# the command ran, or that the next tool call made before this async hook ran.
+
+# cp_snapshot_file <session_key> <tool_use_id> — where a Bash call's pre-state goes.
+cp_snapshot_file() {
+  [[ -n "${CP_SHADOW_DIR:-}" ]] || return 1
+  printf '%s/pre-%s-%s.snap' "$CP_SHADOW_DIR" "$1" "${2//[^A-Za-z0-9_-]/_}"
+}
+
+# cp_dirty_state <repo_top> — one "XY<TAB>fingerprint<TAB>absolute path" line per
+# path `git status` reports (untracked files included). The fingerprint is the git
+# blob id for a regular file of at most CP_BASH_HASH_MAX_BLOCKS 512-byte blocks
+# (default 2048, 1 MiB), "-" for a path that no longer exists, and "big" for
+# anything else, so a large dirty file is never read on every Bash call. Returns
+# 1 when there are more than CP_BASH_DIRTY_MAX (default 500) dirty paths or a
+# step fails: an incomplete state must not be diffed, or every path it left out
+# would read as changed. --no-optional-locks keeps status from taking index.lock
+# under the agent's own concurrent git commands.
+cp_dirty_state() {
+  local top="$1" max="${CP_BASH_DIRTY_MAX:-500}" blocks="${CP_BASH_HASH_MAX_BLOCKS:-2048}"
+  local e n=0 i j=0 fp small_out hash_out
+  local -a xy paths small hashes
+  while IFS= read -r -d '' e; do
+    # A tab or newline in a name would break the line format; skip that path.
+    case "$e" in *$'\n'*|*$'\t'*) continue ;; esac
+    n=$((n + 1))
+    [[ $n -le $max ]] || return 1
+    xy[${#xy[@]}]="${e:0:2}"
+    e="${e:3}"
+    paths[${#paths[@]}]="$top/${e%/}"
+  done < <(git -C "$top" --no-optional-locks -c core.quotePath=false status \
+             --porcelain=v1 -z --untracked-files=all --no-renames \
+             --ignore-submodules=all 2>/dev/null)
+  [[ $n -gt 0 ]] || return 0
+  # find prints each starting point at most once, in argument order, so the
+  # hashable paths come back as an ordered subset of paths[].
+  small_out=$(printf '%s\0' "${paths[@]}" \
+    | xargs -0 sh -c 'find "$@" -prune -type f -size -"$0" -print 2>/dev/null' "$((blocks + 1))")
+  if [[ -n "$small_out" ]]; then
+    hash_out=$(printf '%s\n' "$small_out" \
+      | git -C "$top" hash-object --no-filters --stdin-paths 2>/dev/null) || return 1
+    while IFS= read -r e; do small[${#small[@]}]="$e"; done <<< "$small_out"
+    while IFS= read -r e; do hashes[${#hashes[@]}]="$e"; done <<< "$hash_out"
+    [[ ${#small[@]} -eq ${#hashes[@]} ]] || return 1
+  fi
+  for ((i = 0; i < ${#paths[@]}; i++)); do
+    if [[ $j -lt ${#small[@]} && "${small[$j]}" == "${paths[$i]}" ]]; then
+      fp="${hashes[$j]}"; j=$((j + 1))
+    elif [[ -e "${paths[$i]}" || -L "${paths[$i]}" ]]; then
+      fp="big"
+    else
+      fp="-"
+    fi
+    printf '%s\t%s\t%s\n' "${xy[$i]}" "$fp" "${paths[$i]}"
+  done
+}
+
+# cp_changed_paths <snapshot_file> — stdin: the cp_dirty_state after the command.
+# Prints the paths the command changed: dirty now with a different fingerprint
+# than before, or dirty now on the worktree side after being clean before. A
+# path that went from dirty to clean is not printed (a commit or a revert), nor
+# one whose only change is in the index (`git add`, `git reset --soft`).
+cp_changed_paths() {
+  awk -F'\t' '
+    FNR == NR { if (FNR > 1) { pre[$3] = $2 }; next }
+    {
+      if (!($3 in pre)) { if (substr($1, 2, 1) != " ") print $3; next }
+      if ($2 != pre[$3]) print $3
+    }' "$1" -
 }
