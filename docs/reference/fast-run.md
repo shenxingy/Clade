@@ -271,6 +271,13 @@ or the file `$CLADE_FAST_RUN_CONFIG` names), then the plan's `settings`, then
 `--slots`. The private config is where host-specific values belong (CLI paths,
 models, a gate command), so they stay out of the repository.
 
+An explicit private limit on a runtime's slots, gate slots, worker memory or
+load per CPU still caps the result after CLI overrides. An explicit memory
+floor sets the minimum free memory. A plan may tighten these bounds. For
+worker memory, zero requests no limit and a finite host limit still wins.
+The dispatcher checks these bounds again on restart before admitting new jobs.
+It leaves running jobs alone.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `slots` | `{"claude": 4, "codex": 4, "kimi": 2}` | Workers per runtime at once; 0 turns a runtime off. |

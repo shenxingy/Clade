@@ -25,7 +25,7 @@ The daemon runs as a `systemd-run --user` service with Restart=on-failure where 
 user manager works, else as a detached process. Its jobs run in their own scopes,
 so a restarted daemon re-adopts them. Settings come from the defaults, then
 ~/.clade/fast-run.json (private: hostnames, paths), then the plan's `settings`,
-then the flags here.
+then the flags here. Explicit resource limits in the private config still apply.
 
 Stdlib only.
 """
@@ -95,6 +95,49 @@ def private_config() -> dict[str, Any]:
     return data
 
 
+_PRIVATE_CAP_KEYS = ("gate_slots", "max_load_per_cpu", "memory_floor_gib", "worker_memory_max_gib")
+
+
+def apply_private_caps(settings: dict[str, Any], private: dict[str, Any]) -> dict[str, Any]:
+    """Apply explicit host ceilings after plan and CLI overrides.
+
+    A private limit is an operator safety boundary.  A missing key imposes no
+    boundary.  Zero for worker memory means unlimited, so it cannot cap a
+    finite plan value.  A memory floor is the one lower-bound setting.
+    """
+    private_merged = plans.merge_settings(private)
+    problems = plans.settings_problems(private_merged)
+    if problems:
+        path = Path(os.environ.get(CONFIG_ENV) or Path.home() / ".clade" / "fast-run.json")
+        raise Refused(f"private fast-run config is invalid ({path}):\n" + "\n".join(problems))
+    problems = plans.settings_problems(settings)
+    if problems:
+        raise Refused("fast-run settings are invalid:\n" + "\n".join(problems))
+    capped = plans.merge_settings(settings)
+    private_slots = private.get("slots")
+    if isinstance(private_slots, dict):
+        capped["slots"] = {
+            runtime: min(int(capped["slots"][runtime]), int(private_slots[runtime]))
+            if runtime in private_slots else capped["slots"][runtime]
+            for runtime in plans.RUNTIMES
+        }
+    for key in _PRIVATE_CAP_KEYS:
+        if key not in private:
+            continue
+        limit = private_merged[key]
+        current = capped[key]
+        if key == "memory_floor_gib":
+            capped[key] = max(current, limit)
+        elif key == "worker_memory_max_gib" and (not limit or not current):
+            capped[key] = current or limit
+        else:
+            capped[key] = min(current, limit)
+    problems = plans.settings_problems(capped)
+    if problems:
+        raise Refused("private fast-run caps make the plan invalid:\n" + "\n".join(problems))
+    return capped
+
+
 def parse_slots(text: str | None) -> dict[str, int]:
     if not text:
         return {}
@@ -138,15 +181,14 @@ def load_plan(path: Path, repo: Path, slots: dict[str, int]) -> tuple[plans.Plan
         raise Refused("the /tasks helper (tasks.py) was not found, and its plan compiler is what keeps "
                       "concurrent tasks off the same files; install Clade's skills (./install.sh)")
     compile_plan = ledgers.load_tasks_module(helper).compile_plan
+    private = private_config()
     try:
-        plan = plans.load(path, compile_plan=compile_plan, settings_layers=(private_config(),))
+        plan = plans.load(path, compile_plan=compile_plan, settings_layers=(private,))
     except plans.PlanError as exc:
         raise Refused(f"the plan is not valid:\n{exc}") from exc
     if slots:
         plan.settings = plans.merge_settings(plan.settings, {"slots": slots})
-        problems = plans.settings_problems(plan.settings)
-        if problems:
-            raise Refused("\n".join(problems))
+    plan.settings = apply_private_caps(plan.settings, private)
     return plan, helper
 
 
@@ -359,6 +401,15 @@ def run_daemon(run_dir: Path) -> int:
     # A systemd --user service starts with the manager's bare environment; git, gh and the
     # gate need the caller's PATH and credentials (an nvm node outside it broke a gate once).
     os.environ.update(env)
+    # Re-apply the current private host ceilings when a stopped run resumes.
+    # The manifest is private run state, so tightening it here also covers a
+    # direct `run --run-dir` invocation that bypasses the resume subcommand.
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    capped = apply_private_caps(manifest["settings"], private_config())
+    if capped != manifest["settings"]:
+        manifest["settings"] = capped
+        fast_run_engine.write_json(manifest_path, manifest, mode=0o600)
     # CLADE_FAST_RUN_SCOPES=0 runs jobs without systemd scopes (a host whose user manager misbehaves).
     # CLADE_FAST_RUN_FIXED_HOST, a JSON object, replaces this host's memory and load in every
     # admission. The self-test sets it, so the daemon `unblock` starts there never waits on the
