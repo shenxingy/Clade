@@ -1230,9 +1230,9 @@ def self_test() -> int:
                "deny", "placeholder")
     expect("deny names the leaf path", run({"script": "return 1", "args": {"deploy_ids": ["__RESOLVED_AND_PARTIAL__"]}}),
            "deny", "args.deploy_ids[0]")
-    two = run({"script": "return 1", "args": {"a": "__FILL__", "b": ["ok", "(see packet file)"]}})
-    expect("deny names every placeholder leaf, not only the first", two, "deny", "args.b[1]")
-    expect("…including the first", two, "deny", "args.a")
+    placeholders = run({"script": "return 1", "args": {"a": "__FILL__", "b": ["ok", "(see packet file)"]}})
+    expect("deny names every placeholder leaf, not only the first", placeholders, "deny", "args.b[1]")
+    expect("…including the first", placeholders, "deny", "args.a")
     expect("a JSON-encoded string is decoded before it is matched",
            run({"script": "return 1", "args": '"\\u2026"'}), "deny", "ellipsis")
     # 50 placeholder leaves under long keys plus a 40-site script: the reason
