@@ -869,6 +869,9 @@ lib_cases() {
   assert_tree "a force push to main"           "$full" 'git push --force origin main' BLOCK "Force push to main/master blocked"
 }
 
+# shellcheck source=lib/guardian-pr-cases.sh
+source "$REPO_ROOT/tests/lib/guardian-pr-cases.sh" || exit 1
+if [[ -n "${GUARDIAN_PR_ONLY:-}" ]]; then guardian_pr_cases; finish; fi
 if [[ -n "${GUARDIAN_WAITS_ONLY:-}" ]]; then
   wait_cases
   finish
@@ -1485,6 +1488,7 @@ assert_parity "deleting main"                 'git push origin :main'
 assert_parity "bash -c"                       'bash -c "git push --force origin main"'
 assert_parity "malformed -f-with-lease"       'git push -q -f-with-lease origin feat/x'
 
+guardian_pr_cases
 push_walk_cases
 wait_cases
 large_cases

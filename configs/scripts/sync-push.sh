@@ -166,7 +166,7 @@ if [ -s "$_priv_pats" ]; then
   _withheld=""
   while IFS= read -r _f; do
     git diff --cached -U0 -- "$_f" 2>/dev/null | grep '^+' | grep -v '^+++' \
-      | grep -qF -f "$_priv_pats" || continue
+      | grep -aF -f "$_priv_pats" >/dev/null || continue
     case "$_f" in
       *.jsonl)
         grep -v -F -f "$_priv_pats" "$_f" > "$_f.sync-private" || true

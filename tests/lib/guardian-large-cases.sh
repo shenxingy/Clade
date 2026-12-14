@@ -102,6 +102,31 @@ lg_in_time() {
   done
 }
 
+# On a fast host even the quadratic substitution can finish in 15 seconds.
+# Record the input of the real filter as well as checking the verdict.
+lg_quote_filter() {
+  local d real cmd
+  d=$(mktemp -d "$NOREPO_CWD/quote-filter.XXXXXX")
+  real=$(command -v tr)
+  cat > "$d/tr" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == -d && "$2" == *'"'* ]]; then
+  tee -a "$LG_SEEN" | "$LG_REAL" "$@"
+else
+  exec "$LG_REAL" "$@"
+fi
+SH
+  chmod +x "$d/tr"
+  cmd="echo $(lg_word 4091)"
+  LG_REAL="$real" LG_SEEN="$d/input" lg_run sh "$cmd" "$d"
+  [[ "$LG_V" == ALLOW && ! -e "$d/input" ]]
+  lg_ok "sh: 4096 bytes stays on the short path" $? "got $LG_V, or called the large filter"
+  cmd="$cmd "
+  LG_REAL="$real" LG_SEEN="$d/input" lg_run sh "$cmd" "$d"
+  [[ "$LG_V" == ALLOW && -f "$d/input" && "$(< "$d/input")" == "$cmd" ]]
+  lg_ok "sh: the quote filter receives all 4097 bytes once" $? "got $LG_V or wrong filter input"
+}
+
 # scale_cases — commands large in the ways the guardians once took quadratic
 # time on, each decided inside the timeout. Measured before the fix on one
 # host (2026-12-08), at these sizes or smaller: quoted words 39 s at 524 KB
@@ -117,6 +142,7 @@ lg_in_time() {
 scale_cases() {
   local x
   section "Large commands — decided inside the guardian's 15 s timeout (shell side under $LG_AWK_NAME)"
+  if lg_sh; then lg_quote_filter; fi
   x=$(lg_repeat 32768 "a b 'c d' \"e\" ")
   lg_in_time "512 KiB of quoted words, then a force push to main" "echo $x; git push --force origin main" BLOCK
   x=$(lg_repeat 18724 "line of text 'q' \"d\" here"$'\n')

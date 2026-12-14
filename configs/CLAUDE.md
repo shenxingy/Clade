@@ -330,22 +330,22 @@ When the free path genuinely cannot answer something, say so in those words.
   previous stage, not by you: two audits turned 17 units into 100 and
   107 agents. Rank and slice before fanning out, and log what the cap dropped.
 - **Workflow scripts** (316 runs, two profiles, 2026-09-22 → 10-22):
-  - A one-agent stage (the scorecard's `serial`) is on the critical path, and
-    reshaping recovers little. Shorten it: a tight brief, its own `effort`, a
-    return once the next stage's input is frozen (waits were 38% of its time).
-    Per-worktree units go in
-    `pipeline(UNITS, implVerify, landBehindMutex)`, not a for-await loop.
-  - Set `effort` per stage: `low` to collect, inventory or classify, `medium`
-    to verify one claim, the default to implement, review adversarially, judge
-    or synthesize. On 15 known-answer claims low and medium matched xhigh's
-    accuracy at 29–52% of its output tokens; only xhigh reproduced an edge case.
+  - A serial stage gates the run. Use a short brief, set effort
+    and return once the next input is fixed (38% of time spent waiting).
+    Stream worktrees with `pipeline(UNITS, implVerify, landBehindMutex)`.
+  - Set `effort` by stage. Use `low` to collect, inventory or classify,
+    `medium` for single-claim checks, default for implementation, adversarial
+    review, judging and synthesis. On 15 claims low and medium matched xhigh
+    using 29–52% of its output tokens. Only xhigh reproduced an edge case.
   - Give a host-safe read-only stage `agentType: "wf-reader"` (turn-1 context
     95.8k → 5.4k tokens, same accuracy on those claims). Its frontmatter hook
     holds Bash to a read allowlist (no `python3`, `gh`, `curl` or writes), but
     not where hooks are off (`disableAllHooks`, managed hook policy); never use
     `clade:wf-reader`, the unguarded plugin copy. Writers keep the default type.
-  - Keep each blocking Bash wait ≤ 270 s or detach the job: the subagent cache
-    lives 5 min, and 41% of cache writes followed a longer gap.
+  - Keep Bash waits ≤ 270 s (5 min cache, 41% of writes after longer gaps).
+    For longer jobs use `nohup … &` or `systemd-run`. Return the handle and
+    result path for the lead or next stage. A subagent's `run_in_background`
+    jobs can end at its final response.
   - Count nulls per stage and return `{incomplete, failed:[labels], resume}`:
     64 of 90 usage-limit deaths hid in 16 "completed" runs. At 7-day quota
     ≥ 90%, or 5-hour use plus projected burn ≥ 100%, defer or switch account.
