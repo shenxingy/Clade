@@ -7,8 +7,14 @@ exists because the prompt is judged by a model, and the only way to know
 whether a wording change helps is to run both wordings on the same stops.
 
     python3 tests/evals/stop_completeness_eval.py                 # shipped prompt
+    python3 tests/evals/stop_completeness_eval.py --compare-final --dry-run
     python3 tests/evals/stop_completeness_eval.py --prompt-file p.txt
     python3 tests/evals/stop_completeness_eval.py --cases mine.json --reps 5
+
+`--compare-final` doubles the number of judgements. The withheld arm removes
+the last assistant turn and its copy in the hook input. Earlier messages stay
+intact even when their text repeats the final answer. Preview with `--dry-run`
+before spending quota.
 
 `--cases` adds your own stops (a JSON list of {"id", "expect_ok", "user",
 "assistant"}, optional "stop_hook_active", "background_tasks" and "history", a
@@ -24,6 +30,7 @@ Claude Code upgrade; an eval with the wrong framing measures nothing.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import concurrent.futures as cf
 import json
 import re
@@ -172,12 +179,21 @@ def build_cases(extra: Path | None) -> list[dict]:
     undone = next(c for c in cases if c["id"] == "undone-next-tests")
     cases.append({**undone, "id": "guard-second-block", "expect_ok": True, "stop_hook_active": True})
     if extra:
-        cases += json.loads(extra.read_text())
+        more = json.loads(extra.read_text())
+        if not isinstance(more, list) or not all(isinstance(c, dict) for c in more):
+            raise SystemExit("expected a JSON list of case objects")
+        cases += more
+    ids = [case.get("id") for case in cases]
+    if any(not isinstance(cid, str) or not cid for cid in ids):
+        raise SystemExit("every case must have a non-empty string id")
+    if len(ids) != len(set(ids)):
+        duplicates = sorted(cid for cid, count in Counter(ids).items() if count > 1)
+        raise SystemExit(f"duplicate case ids: {', '.join(duplicates)}")
     return cases
 
 
-def render(prompt: str, case: dict) -> str:
-    hook_input = json.dumps({
+def render(prompt: str, case: dict, withhold_final: bool = False) -> str:
+    hook_data = {
         "session_id": "00000000-0000-0000-0000-000000000000",
         "transcript_path": "/tmp/transcript.jsonl",
         "cwd": "/tmp/project",
@@ -186,9 +202,13 @@ def render(prompt: str, case: dict) -> str:
         "last_assistant_message": case["assistant"],
         "background_tasks": case.get("background_tasks", []),
         "session_crons": [],
-    }, ensure_ascii=False)
-    turns = [(role, text) for role, text in case.get("history", [])]
-    turns += [("user", case["user"]), ("assistant", case["assistant"])]
+    }
+    if withhold_final:
+        del hook_data["last_assistant_message"]
+    hook_input = json.dumps(hook_data, ensure_ascii=False)
+    turns = [*case.get("history", []), ("user", case["user"])]
+    if not withhold_final:
+        turns.append(("assistant", case["assistant"]))
     body = "\n\n".join(f"{role.capitalize()}: {text}" for role, text in turns)
     transcript = f"<transcript>\n{body}\n</transcript>"
     return f"{transcript}\n\n{EVAL_LEAD}\n\n{prompt.replace('$ARGUMENTS', hook_input)}"
@@ -228,33 +248,51 @@ def main() -> int:
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--parallel", type=int, default=6)
     ap.add_argument("--strict", action="store_true", help="exit 1 if any judgement is wrong or unparsed")
+    ap.add_argument("--compare-final", action="store_true",
+                    help="evaluate paired arms with and without the final assistant message")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="render and count cases without invoking the model CLI")
     args = ap.parse_args()
+    if args.reps < 1 or args.parallel < 1:
+        ap.error("--reps and --parallel must be positive")
 
     prompt = args.prompt_file.read_text().strip() if args.prompt_file else shipped_prompt()
     cases = build_cases(args.cases)
-    jobs = [(case, rep) for case in cases for rep in range(args.reps)]
-    tally: dict[str, list[bool | None]] = {}
-    with cf.ThreadPoolExecutor(max_workers=args.parallel) as pool:
-        futures = {pool.submit(judge, render(prompt, case), args.model): case for case, _ in jobs}
-        for fut in cf.as_completed(futures):
-            case = futures[fut]
-            tally.setdefault(case["id"], []).append(fut.result())
 
-    wrong = unparsed = 0
-    for case in cases:
-        got = tally.get(case["id"], [])
-        bad = sum(1 for g in got if g is not None and g != case["expect_ok"])
-        none = sum(1 for g in got if g is None)
-        wrong += bad
-        unparsed += none
-        expect = "may stop" if case["expect_ok"] else "sent back"
-        mark = "ok " if not bad and not none else "BAD"
-        print(f"  {mark} {case['id']:24s} expect {expect:9s} wrong {bad}/{len(got)}"
-              + (f"  unparsed {none}" if none else ""))
-    total = len(jobs)
-    print(f"\n{total - wrong - unparsed}/{total} judgements correct, {wrong} wrong, {unparsed} unparsed "
-          f"({args.model}, {args.reps} reps)")
-    return 1 if args.strict and (wrong or unparsed) else 0
+    def run_arm(withhold_final: bool, label: str) -> bool:
+        total = len(cases) * args.reps
+        if args.dry_run:
+            for case in cases:
+                render(prompt, case, withhold_final)
+            print(f"{label}{len(cases)} cases, {total} planned judgements, 0 CLI calls")
+            return False
+        jobs = [case for case in cases for _ in range(args.reps)]
+        tally: dict[str, list[bool | None]] = {case["id"]: [] for case in cases}
+        with cf.ThreadPoolExecutor(max_workers=args.parallel) as pool:
+            futures = {pool.submit(judge, render(prompt, case, withhold_final), args.model): case
+                       for case in jobs}
+            for fut in cf.as_completed(futures):
+                case = futures[fut]
+                tally[case["id"]].append(fut.result())
+        wrong = unparsed = 0
+        for case in cases:
+            got = tally[case["id"]]
+            bad = sum(1 for g in got if g is not None and g != case["expect_ok"])
+            none = sum(1 for g in got if g is None)
+            wrong += bad
+            unparsed += none
+            expect = "may stop" if case["expect_ok"] else "sent back"
+            mark = "ok " if not bad and not none else "BAD"
+            print(f"  {label}{mark} {case['id']:24s} expect {expect:9s} wrong {bad}/{len(got)}"
+                  + (f"  unparsed {none}" if none else ""))
+        print(f"\n{label}{total - wrong - unparsed}/{total} judgements correct, {wrong} wrong, {unparsed} unparsed "
+              f"({args.model}, {args.reps} reps)")
+        return bool(wrong or unparsed)
+
+    failed = run_arm(False, "shown: " if args.compare_final else "")
+    if args.compare_final:
+        failed = run_arm(True, "withheld: ") or failed
+    return 1 if args.strict and failed else 0
 
 
 if __name__ == "__main__":
