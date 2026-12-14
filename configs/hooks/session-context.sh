@@ -742,12 +742,21 @@ PROJECT_RULES="${CLAUDE_PROJECT_DIR:-.}/.claude/corrections/rules.md"
 # points at the tool that fixes the cause — /audit archives rules 60+ days old.
 COMBINED_RULES=""
 RULES_DROPPED_TOTAL=0
-if [[ -f "$PROJECT_RULES" && "$PROJECT_RULES" != "$GLOBAL_RULES" ]]; then
-  _RAW=$(_rules_tail "$PROJECT_RULES" "$(( CTX_RULES_BUDGET / 2 ))")
+PERSONAL_RULES=""
+if ! $CONVERSATION_MODE && source "$HOOKS_DIR/lib/private-rules.sh" 2>/dev/null; then
+  PERSONAL_RULES=$(clade_project_rules "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null) || PERSONAL_RULES=""
+fi
+# Load old checkout rules read-only during the transition. Keep the original
+# half-budget shared by both sources, preferring the personal store.
+_PROJECT_BUDGET=$(( CTX_RULES_BUDGET / 2 ))
+for _rf in "$PERSONAL_RULES" "$PROJECT_RULES"; do
+  [[ -f "$_rf" && "$_rf" != "$GLOBAL_RULES" && "$_PROJECT_BUDGET" -gt 0 ]] || continue
+  _RAW=$(_rules_tail "$_rf" "$_PROJECT_BUDGET")
   RULES_DROPPED_TOTAL=$(( RULES_DROPPED_TOTAL + $(_rules_count "$_RAW") ))
   _P=$(_rules_body "$_RAW")
-  [[ -n "$_P" ]] && COMBINED_RULES="${_P}\n"
-fi
+  [[ -n "$_P" ]] && COMBINED_RULES="${COMBINED_RULES}${_P}\n"
+  _PROJECT_BUDGET=$(( CTX_RULES_BUDGET / 2 - ${#COMBINED_RULES} ))
+done
 if [[ -f "$GLOBAL_RULES" ]] && ! $CONVERSATION_MODE; then
   _REMAIN=$(( CTX_RULES_BUDGET - ${#COMBINED_RULES} ))
   [[ $_REMAIN -lt 500 ]] && _REMAIN=500
@@ -785,7 +794,7 @@ if [[ -f "$HOOKS_DIR/auto-audit.sh" ]]; then
 
   # Project-local auto-audit (independent timing from global)
   AUDIT_SUMMARY=""
-  if [[ -d "${CLAUDE_PROJECT_DIR:-.}/.claude/corrections" ]] && ! $CONVERSATION_MODE; then
+  if [[ -f "$PERSONAL_RULES" ]] && ! $CONVERSATION_MODE; then
     run_auto_audit "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null
     if [[ -n "${AUDIT_SUMMARY:-}" ]]; then
       CONTEXT="${CONTEXT}\n${AUDIT_SUMMARY}\n"

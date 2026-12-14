@@ -120,8 +120,12 @@ if [[ -f "$LIBDIR/rule-effectiveness.sh" && -f "$LIBDIR/rule-utils.sh" ]]; then
     ' "$HISTORY_FILE" 2>/dev/null | sort -u)
   fi
 
-  # Check rules in both global and project-local
-  for rf in "$HOME/.claude/corrections/rules.md" "${CLAUDE_PROJECT_DIR:-.}/.claude/corrections/rules.md"; do
+  # Include the private project store. Existing checkout rules remain readable.
+  PERSONAL_RULES=""
+  if source "$LIBDIR/private-rules.sh" 2>/dev/null; then
+    PERSONAL_RULES=$(clade_project_rules "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null) || PERSONAL_RULES=""
+  fi
+  for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "${CLAUDE_PROJECT_DIR:-.}/.claude/corrections/rules.md"; do
     [[ -f "$rf" ]] || continue
     parse_rules "$rf" 2>/dev/null || continue
 

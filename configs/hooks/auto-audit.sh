@@ -27,10 +27,11 @@ run_auto_audit() {
     ARCHIVE_FILE="$HOME/.claude/corrections/rules-archive.md"
     LAST_AUDIT_FILE="$HOME/.claude/corrections/.last-audit"
   else
-    RULES_FILE="$scope/.claude/corrections/rules.md"
-    CLAUDE_TARGET="$scope/CLAUDE.md"
-    ARCHIVE_FILE="$scope/.claude/corrections/rules-archive.md"
-    LAST_AUDIT_FILE="$scope/.claude/corrections/.last-audit"
+    source "$LIBDIR/private-rules.sh" 2>/dev/null || return 0
+    RULES_FILE=$(clade_project_rules "$scope" 2>/dev/null) || return 0
+    CLAUDE_TARGET="$scope/CLAUDE.md"  # read-only duplicate check
+    ARCHIVE_FILE="${RULES_FILE%/*}/rules-archive.md"
+    LAST_AUDIT_FILE="${RULES_FILE%/*}/.last-audit"
   fi
 
   [[ -f "$RULES_FILE" ]] || return 0
@@ -128,7 +129,7 @@ run_auto_audit() {
       # No target: keep the rule. The old branch wrote nowhere and still
       # removed the line from rules.md, so a project without a CLAUDE.md
       # lost every rule it "promoted".
-      if [[ ! -f "$CLAUDE_TARGET" ]]; then
+      if [[ "$scope" != global || ! -f "$CLAUDE_TARGET" ]]; then
         no_target=$((no_target + 1))
         continue
       fi
@@ -179,7 +180,7 @@ run_auto_audit() {
   local cross_withheld=0
   local cross_withheld_names=()
   local CROSS_FILE="$HOME/.claude/corrections/cross-project-rules.jsonl"
-  if [[ "$timer_elapsed" -eq 1 ]] && [[ -f "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
+  if [[ "$scope" == global && "$timer_elapsed" -eq 1 ]] && [[ -f "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
     # Find rule_hashes appearing in 2+ DISTINCT projects. Counting raw
     # occurrences let same-project repeats qualify (a prompt pasted twice in
     # one repo promoted verbatim into global CLAUDE.md — the 2026-06 noise).
@@ -314,7 +315,13 @@ run_auto_audit() {
     [[ "$archived" -gt 0 ]] && summary="${summary}${archived} archived, "
     [[ "$withheld" -gt 0 ]] && summary="${summary}${withheld} withheld (low-severity), "
     [[ "$over_budget" -gt 0 ]] && summary="${summary}${over_budget} withheld (over the $(claude_md_budget)-byte CLAUDE.md budget), "
-    [[ "$no_target" -gt 0 ]] && summary="${summary}${no_target} kept in rules.md (no ${CLAUDE_TARGET}), "
+    if [[ "$no_target" -gt 0 ]]; then
+      if [[ "$scope" != global && -f "$CLAUDE_TARGET" ]]; then
+        summary="${summary}${no_target} private rules awaiting explicit /audit review, "
+      else
+        summary="${summary}${no_target} kept in rules.md (no ${CLAUDE_TARGET}), "
+      fi
+    fi
     [[ "$cross_promoted" -gt 0 ]] && summary="${summary}${cross_promoted} cross-project promoted, "
     [[ "$cross_withheld" -gt 0 ]] && summary="${summary}${cross_withheld} cross-project withheld (not rule-shaped), "
     summary="${summary%%, }"

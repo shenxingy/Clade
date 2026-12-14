@@ -26,23 +26,28 @@ run_learning_promotion() {
 
   command -v jq &>/dev/null || return 0
 
-  # Determine target rules.md
-  local rules_file rules_limit
-  if [[ -d "$project_dir/.git" || -f "$project_dir/CLAUDE.md" ]]; then
-    rules_file="$project_dir/.claude/corrections/rules.md"
-    rules_limit=100
-  else
-    rules_file="$HOME/.claude/corrections/rules.md"
-    rules_limit=50
+  # Global and project learnings have separate destinations.
+  source "$LIBDIR/private-rules.sh" 2>/dev/null || return 0
+  local project_file=""
+  if [[ -f "$project_dir/.claude/learnings.jsonl" ]]; then
+    project_file=$(clade_project_rules "$project_dir" create 2>/dev/null) || project_file=""
   fi
-  mkdir -p "$(dirname "$rules_file")"
-  [[ -f "$rules_file" ]] || echo "# Correction Rules" > "$rules_file"
-
+  local rules_file rules_limit
   local promoted=0
   local today
   today=$(date +%Y-%m-%d)
 
   for lfile in "${learnings_files[@]}"; do
+    if [[ "$lfile" == "$HOME/.claude/learnings.jsonl" ]]; then
+      rules_file="$HOME/.claude/corrections/rules.md"
+      rules_limit=50
+    else
+      [[ -n "$project_file" ]] || continue
+      rules_file="$project_file"
+      rules_limit=100
+    fi
+    mkdir -p "$(dirname "$rules_file")" || continue
+    (umask 077; set -C; echo "# Correction Rules" > "$rules_file") 2>/dev/null || [[ -f "$rules_file" ]] || continue
     # Extract qualifying learnings: confidence >= 80 AND not pruned AND not already promoted
     local candidates
     candidates=$(jq -c '
@@ -81,14 +86,16 @@ run_learning_promotion() {
       # Check rules.md line count
       count_rules "$rules_file"
       if [[ "$RULE_COUNT" -ge "$rules_limit" ]]; then
-        break 2
+        break
       fi
 
       # Append as rule candidate
-      printf '- [%s] %s (learning): %s\n' "$today" "$domain" "$content" >> "$rules_file"
+      printf -- '- [%s] %s (learning): %s\n' "$today" "$domain" "$content" >> "$rules_file"
       promoted=$((promoted + 1))
 
-      # Mark learning as promoted (in-place update)
+      # Keep tracked project learnings read-only. Duplicate checks protect replays.
+      [[ "$rules_file" == "$project_file" ]] && continue
+      # Mark a global learning as promoted.
       local tmp
       tmp=$(mktemp)
       jq -c --arg id "$id" '
@@ -96,10 +103,8 @@ run_learning_promotion() {
       ' "$lfile" > "$tmp" 2>/dev/null && mv "$tmp" "$lfile" || rm -f "$tmp"
 
     done <<< "$candidates"
-  done
 
-  # Also check for duplicate learnings (same content across 2+ entries, any confidence)
-  for lfile in "${learnings_files[@]}"; do
+    # Count repeated entries only within this same source and scope.
     local dupes
     dupes=$(jq -c 'select(.pruned != true) | select(.promoted_to_rule != true) | .content' "$lfile" 2>/dev/null \
       | sort | uniq -c | sort -rn \
@@ -120,7 +125,7 @@ run_learning_promotion() {
       count_rules "$rules_file"
       [[ "$RULE_COUNT" -ge "$rules_limit" ]] && break 2
 
-      printf '- [%s] general (learning-repeated): %s\n' "$today" "$dup_content" >> "$rules_file"
+      printf -- '- [%s] general (learning-repeated): %s\n' "$today" "$dup_content" >> "$rules_file"
       promoted=$((promoted + 1))
     done <<< "$dupes"
   done

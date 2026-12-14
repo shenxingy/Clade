@@ -445,11 +445,15 @@ if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
     || rm -f "$TMP_STATS"
 fi
 
-# Determine target rules.md: project-local if in a real project, else global
+# The personal file is shared by worktrees. Never fall back to a synced
+# global file when a project exists but its private directory is unsafe.
 RULES_PATH="$HOME/.claude/corrections/rules.md"
 RULES_LIMIT=50
-if [[ "$PROJECT" != "$HOME" ]] && [[ -f "$PROJECT/CLAUDE.md" || -d "$PROJECT/.git" ]]; then
-  RULES_PATH="$PROJECT/.claude/corrections/rules.md"
+PERSONAL_RULES=""
+if [[ "$PROJECT" != "$HOME" && ( -e "$REPO/.git" || -f "$REPO/CLAUDE.md" || -d "$REPO/.claude/corrections" ) ]]; then
+  source "$LIBDIR/private-rules.sh" 2>/dev/null
+  PERSONAL_RULES=$(clade_project_rules "$PROJECT" create 2>/dev/null)
+  RULES_PATH="${PERSONAL_RULES:-no file (skip saving this rule)}"
   RULES_LIMIT=100
 fi
 
@@ -461,7 +465,7 @@ source "$LIBDIR/rule-utils.sh" 2>/dev/null || true
 # Only record one miss per correction to avoid inflating miss rates for busy domains
 _BEST_MATCH_HASH=""
 _BEST_MATCH_SCORE=0
-for rf in "$HOME/.claude/corrections/rules.md" "$PROJECT/.claude/corrections/rules.md"; do
+for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "$PROJECT/.claude/corrections/rules.md"; do
   [[ -f "$rf" ]] || continue
   parse_rules "$rf" 2>/dev/null || continue
   for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
@@ -591,15 +595,13 @@ CONTEXT="A possible correction was detected in the prompt above (keyword: '${MAT
      that feels familiar, or the user says any of \"I keep telling you\",
      \"every time\", \"还是\", \"又\", treat it as this class even though nothing
      is broken. It is the only class whose evidence is a count.
-3. Append a rule to $RULES_PATH in this format:
+3. Append a rule to $RULES_PATH in this format only if a destination is available:
    - [YYYY-MM-DD] <domain> (<root-cause>): <do this> instead of <not this>
    Example: - [2026-02-25] imports (settings-disconnect): Use @/ path aliases and verify tsconfig paths are set — not bare relative paths that break on move
 3b. EXCEPT for standing-preference, where a rule line is the wrong artifact.
-   A repeated brief needs a home, not a reminder. Put a PROCEDURE in a skill
-   under configs/skills/, and a RULE in CLAUDE.md, then write the rule line
-   pointing at that home. Check the home is not already there and empty: a
-   brief aimed at a skill that lacks its constraints is why it gets re-typed,
-   and that is exactly what frontend-design was for five months.
+   Keep a personal pointer in the same private rules file. Propose a skill or
+   CLAUDE.md change for explicit /audit review in a separate branch and PR.
+   Do not edit tracked instructions automatically.
 4. In one sentence: how could you have caught this BEFORE the user pointed it out? (e.g., 'I should have checked cross-platform compat when using shell builtins')
 5. Keep rules.md under $RULES_LIMIT RULE lines — retire the least useful rules
    when over. The header block at the top of the file (the format spec and the
