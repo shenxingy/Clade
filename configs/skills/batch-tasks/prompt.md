@@ -17,6 +17,15 @@ The user's input after `/batch-tasks` determines the action:
 
 ### Step 1: Parse TODO.md
 
+For a no-argument request, check for a curated queue first.
+If TODO.md has an exact `## Execution queue` heading, use its open top-level
+items in file order up to the next level-one or level-two heading. Include
+indented details and ignore fenced examples. Check docs/NOW.md, prerequisites,
+owner decisions, dormant layers and live /tasks claims before proposing work.
+An empty queue calls for triage. Never infer permission to run from a checkbox.
+With a queue, go to Step 2 after selecting eligible items, or stop if none.
+Explicit step numbers and repositories without a queue use these rules.
+
 Read `TODO.md` at the project root. The file structure is:
 
 ```

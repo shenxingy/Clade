@@ -93,6 +93,13 @@ Always distinguish these. A discovery task disguised as an execution task is the
 
 Use when the user fired `/next` casually or with `fast`. Do all of this silently, then output.
 
+If TODO.md has an exact `## Execution queue` heading, use its open top-level
+items in file order up to the next level-one or level-two heading. Include
+indented details and ignore fenced examples. Check docs/NOW.md, prerequisites,
+owner decisions, dormant layers and live /tasks claims before proposing work.
+An empty queue calls for triage. Never infer permission to run from a checkbox.
+Give eligible queued work precedence over the general ranking below.
+
 1. Read `TODO.md`, `PROGRESS.md`, `GOALS.md` if present (≤1 Read each; skip missing).
 2. `git log --oneline -10` and `git status -sb` for momentum signal.
 3. Pick **top 1** (and optional runner-up) using this priority order:

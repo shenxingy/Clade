@@ -461,6 +461,9 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
     gsub(/[[:space:]]+/, " ", text)
     if (text ~ owner_re) return
     if (ndp && dormant_item(item)) return
+    # An explicit queue is ordered by the maintainer. Never fill an empty
+    # queue with an unrelated item, even one with a higher priority marker.
+    if (in_queue && !queued) queued = first
     if (!fallback) fallback = first
     for (t = 1; t <= ntiers; t++) if (index(first, marker[t])) break
     if (t <= ntiers && !(t in selected)) selected[t] = first
@@ -514,6 +517,8 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
       heading = $0
       sub(/[[:space:]].*$/, "", heading)
       level = length(heading)
+      if (level <= 2) in_queue = ($0 ~ /^## Execution queue[[:space:]]*$/)
+      if (in_queue) has_queue = 1
       if (skip_level && level <= skip_level) skip_level = 0
       if ((level == 2 || level == 3) && (tolower($0) ~ /owner/ || dormant_heading($0))) skip_level = level
     }
@@ -523,6 +528,7 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
     flush()
     out = fallback
     for (t = 1; t <= ntiers; t++) if (t in selected) { out = selected[t]; break }
+    if (has_queue) out = queued
     for (t = 1; t <= ntiers; t++) {
       head = "- [ ] " marker[t] " **"
       if (index(out, head) == 1) { out = marker[t] " " substr(out, length(head) + 1); break }
