@@ -33,6 +33,8 @@ TEST_LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Test framework + mocked claude/committer live in tests/lib/loop-fixture.sh
 # shellcheck source=lib/loop-fixture.sh
 . "$TEST_LOOP_DIR/lib/loop-fixture.sh"
+# shellcheck source=lib/with-timeout.sh
+. "$TEST_LOOP_DIR/lib/with-timeout.sh"
 
 # ─── Task file fixtures ──────────────────────────────────────────────
 
@@ -154,7 +156,7 @@ MOCKEOF
 wid_run() {
   ( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
     PATH="$WID_ROOT/bin:$PATH" GIT_CONFIG_GLOBAL="$WID_ROOT/empty-gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-      timeout --kill-after=5s 60s bash "$@" 2>&1 )
+      with_timeout --kill-after=5s 60s bash "$@" 2>&1 )
 }
 wid_ids() { cut -d' ' -f1 "$WID_LOG" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 
@@ -186,65 +188,39 @@ cd "$REPO_DIR"
 TASK_FILE="$REPO_DIR/tasks.txt"
 create_task_file_new_format "$TASK_FILE"
 
-# Source the functions we need from run-tasks.sh (extract the function definitions)
-# We can't source the whole file since it has a main loop, so we test via the parallel script
-# which has the same functions but is structured differently.
+# Exercise the same parser both runners use, including on BSD systems.
+# shellcheck source=../configs/scripts/run_tasks_common.sh
+. "$SCRIPTS_DIR/run_tasks_common.sh" || exit 1
+get_task_prompt() { get_task_prompt_new "$@"; }
 
 # Test count_tasks
 result=$(grep -c '^===TASK===$' "$TASK_FILE")
 assert_eq "3" "$result" "count_tasks: 3 tasks in new format"
 
-# Test get_task_field via awk extraction
-get_task_field_test() {
-  local n="$1" field="$2" default="${3:-}"
-  local result
-  result=$(awk -v n="$n" -v field="$field" '
-    /^===TASK===$/ { count++ }
-    count == n && $0 ~ "^"field":" {
-      gsub("^"field":[[:space:]]*", ""); print; found=1; exit
-    }
-    count == n && /^---$/ { if (!found) exit }
-    END { if (!found) print "" }
-  ' "$TASK_FILE")
-  echo "${result:-$default}"
-}
+assert_eq "haiku" "$(get_task_field 1 model sonnet)" "task 1 model: haiku"
+assert_eq "sonnet" "$(get_task_field 2 model sonnet)" "task 2 model: sonnet"
+assert_eq "opus" "$(get_task_field 3 model sonnet)" "task 3 model: opus"
+assert_eq "300" "$(get_task_field 1 timeout 1800)" "task 1 timeout: 300"
+assert_eq "600" "$(get_task_field 2 timeout 1800)" "task 2 timeout: 600"
+assert_eq "1800" "$(get_task_field 3 timeout 1800)" "task 3 timeout: 1800"
+assert_eq "1" "$(get_task_field 1 retries 2)" "task 1 retries: 1"
+assert_eq "2" "$(get_task_field 2 retries 2)" "task 2 retries: 2"
+assert_eq "0" "$(get_task_field 3 retries 2)" "task 3 retries: 0"
 
-assert_eq "haiku" "$(get_task_field_test 1 model sonnet)" "task 1 model: haiku"
-assert_eq "sonnet" "$(get_task_field_test 2 model sonnet)" "task 2 model: sonnet"
-assert_eq "opus" "$(get_task_field_test 3 model sonnet)" "task 3 model: opus"
-assert_eq "300" "$(get_task_field_test 1 timeout 1800)" "task 1 timeout: 300"
-assert_eq "600" "$(get_task_field_test 2 timeout 1800)" "task 2 timeout: 600"
-assert_eq "1800" "$(get_task_field_test 3 timeout 1800)" "task 3 timeout: 1800"
-assert_eq "1" "$(get_task_field_test 1 retries 2)" "task 1 retries: 1"
-assert_eq "2" "$(get_task_field_test 2 retries 2)" "task 2 retries: 2"
-assert_eq "0" "$(get_task_field_test 3 retries 2)" "task 3 retries: 0"
-
-# Test get_task_prompt
-get_task_prompt_test() {
-  local n="$1"
-  awk -v n="$n" '
-    /^===TASK===$/ { count++; in_meta=1; in_body=0; next }
-    count == n && in_meta && /^---$/ { in_meta=0; in_body=1; next }
-    count == n && in_body && /^===TASK===$/ { exit }
-    count == n && in_body { print }
-    count > n { exit }
-  ' "$TASK_FILE" | sed -e '1{/^$/d}' -e '${/^$/d}'
-}
-
-prompt1=$(get_task_prompt_test 1)
+prompt1=$(get_task_prompt_new 1)
 assert_contains "$prompt1" "login bug" "task 1 prompt contains 'login bug'"
 assert_contains "$prompt1" "auth.py" "task 1 prompt contains 'auth.py'"
 assert_not_contains "$prompt1" "rate limiting" "task 1 prompt does NOT contain task 2 content"
 
-prompt2=$(get_task_prompt_test 2)
+prompt2=$(get_task_prompt_new 2)
 assert_contains "$prompt2" "rate limiting" "task 2 prompt contains 'rate limiting'"
 assert_not_contains "$prompt2" "login bug" "task 2 prompt does NOT contain task 1 content"
 
-prompt3=$(get_task_prompt_test 3)
+prompt3=$(get_task_prompt_new 3)
 assert_contains "$prompt3" "PostgreSQL" "task 3 prompt contains 'PostgreSQL'"
 
 # Test get_task_name (first non-empty line of prompt)
-name1=$(get_task_prompt_test 1 | awk 'NF { print; exit }')
+name1=$(get_task_name 1)
 assert_contains "$name1" "Fix the login bug" "task 1 name extracted correctly"
 
 # Test with single task
@@ -252,7 +228,7 @@ create_task_file_single "$TASK_FILE"
 result=$(grep -c '^===TASK===$' "$TASK_FILE")
 assert_eq "1" "$result" "count_tasks: 1 task (single)"
 
-single_prompt=$(get_task_prompt_test 1)
+single_prompt=$(get_task_prompt_new 1)
 assert_contains "$single_prompt" "hello.txt" "single task prompt correct"
 
 # Test with legacy format
@@ -517,7 +493,7 @@ export MOCK_CLAUDE_TOUCH="$REPO_DIR/README.md"
 MODELS_ENV_DIR="$(dirname "$SCRIPTS_DIR")/.."
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
+  with_timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
 ) || true
 unset MOCK_CLAUDE_TOUCH
 assert_contains "$output" "Blueprint Loop" "banner displayed"
@@ -540,7 +516,7 @@ printf '# Goal: converge again\n\n- [x] already done\n' > goal-untracked.md
 export MOCK_CLAUDE_TOUCH="$REPO_DIR/created-by-worker.txt"
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-untracked.md" --max-iter 3 --max-workers 1 --state .claude/loop-state-untracked --log-dir logs/loop-untracked 2>&1
+  with_timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-untracked.md" --max-iter 3 --max-workers 1 --state .claude/loop-state-untracked --log-dir logs/loop-untracked 2>&1
 ) || true
 unset MOCK_CLAUDE_TOUCH
 assert_not_contains "$output" "tee:" "custom log dir exists before recovery logging"
@@ -581,7 +557,7 @@ _loop_real_committer() (
   cd "$1" || exit 1
   PATH="${3:+$3:}$TEST_DIR/real-committer-bin:$PATH" MOCK_CLAUDE_TOUCH="$2" \
     GIT_CONFIG_GLOBAL="$TEST_DIR/empty-gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
+    with_timeout --kill-after=5s 90s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 3 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
 )
 
 # Push regression: the sweep runs the REAL committer, outside any worker, so
@@ -683,7 +659,7 @@ mkdir -p logs/loop-empty
 export MOCK_CLAUDE_RESPONSE='[]'
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-empty.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-empty --log-dir logs/loop-empty 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-empty.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-empty --log-dir logs/loop-empty 2>&1
 ) || true
 assert_contains "$output" "Iteration 1" "empty-task loop ran iteration 1"
 assert_not_contains "$output" "Iteration 2" "empty-task loop does NOT run past --max-iter 1"
@@ -698,7 +674,7 @@ export MOCK_CLAUDE_ARGS_LOG="$TEST_DIR/claude-args-empty-done-$$.log"
 rm -f "$MOCK_CLAUDE_ARGS_LOG"
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-empty-done.md" --max-iter 5 --max-workers 1 --state .claude/loop-state-empty-done --log-dir logs/loop-empty-done 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-empty-done.md" --max-iter 5 --max-workers 1 --state .claude/loop-state-empty-done --log-dir logs/loop-empty-done 2>&1
 ) || true
 assert_not_contains "$output" "Iteration 2" "converged-goal empty loop stops at iteration 1"
 assert_file_contains "logs/loop-empty-done/last-progress" "Exit: converged" "converged-goal empty loop records converged exit"
@@ -717,7 +693,7 @@ export MOCK_CLAUDE_RESPONSE='[]'
 loop_last_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-last-iter.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-last-iter --log-dir logs/loop-last-iter 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-last-iter.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-last-iter --log-dir logs/loop-last-iter 2>&1
 ) || loop_last_status=$?
 assert_file_contains "logs/loop-last-iter/last-progress" "Exit: converged" \
   "goal finished on the final allowed iteration reports converged, not max_iterations"
@@ -729,7 +705,7 @@ mkdir -p logs/loop-giveup
 giveup_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-giveup.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-giveup --log-dir logs/loop-giveup 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-giveup.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-giveup --log-dir logs/loop-giveup 2>&1
 ) || giveup_status=$?
 assert_file_contains "logs/loop-giveup/last-progress" "Exit: max_iterations" "give-up run records max_iterations"
 assert_eq "2" "$giveup_status" "run that gave up with unchecked items exits 2, not 0"
@@ -743,7 +719,7 @@ mkdir -p logs/loop-nocheckbox
 nocheckbox_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --freeform --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-nocheckbox.md" --freeform --max-iter 1 --max-workers 1 --state .claude/loop-state-nocheckbox --log-dir logs/loop-nocheckbox 2>&1
 ) || nocheckbox_status=$?
 assert_not_contains "$output" "CONVERGED:" "checkbox-free goal file does not declare convergence"
 assert_contains "$output" "no '- [ ]' / '- [x]' items" "checkbox-free goal file says convergence is unmeasurable"
@@ -764,7 +740,7 @@ assert_contains "$(cat goal-skill-example.md)" "# Goal:" "SKILL.md goal example 
 mkdir -p logs/loop-skill-example
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-skill-example.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-skill-example --log-dir logs/loop-skill-example 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-skill-example.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-skill-example --log-dir logs/loop-skill-example 2>&1
 ) || true
 skill_example_total=$(printf '%s\n' "$output" | sed -n 's/.*Goal: [0-9]* open \/ \([0-9]*\) total.*/\1/p' | head -1)
 assert_eq "3" "${skill_example_total:-none}" "SKILL.md goal example carries 3 countable goal items"
@@ -775,7 +751,7 @@ cp "$CLADE_ROOT/configs/templates/loop-goal.md" goal-template.md
 mkdir -p logs/loop-template
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-template.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-template --log-dir logs/loop-template 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-template.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-template --log-dir logs/loop-template 2>&1
 ) || true
 assert_contains "$output" "Goal: 3 open / 3 total" "template counts only its 3 Acceptance Criteria"
 stray_items=$(awk '/^## /{in_ac=($0 ~ /^## Acceptance Criteria/)} /^- \[/ && !in_ac' goal-template.md | wc -l | tr -d ' ')
@@ -788,7 +764,7 @@ mkdir -p logs/loop-template-done
 template_done_status=0
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-template-done.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-template-done --log-dir logs/loop-template-done 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal-template-done.md" --max-iter 1 --max-workers 1 --state .claude/loop-state-template-done --log-dir logs/loop-template-done 2>&1
 ) || template_done_status=$?
 assert_contains "$output" "CONVERGED:" "template with its criteria met converges"
 assert_eq "0" "$template_done_status" "converged template run exits 0"
@@ -821,7 +797,7 @@ export MOCK_CLAUDE_RESPONSE='[{"description": "Create test.txt with hello in it:
 # Close leaked FDs and use --kill-after to prevent hangs
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal3.md" --max-iter 1 --max-workers 1 --state .claude/loop-state4 --log-dir logs/loop 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal3.md" --max-iter 1 --max-workers 1 --state .claude/loop-state4 --log-dir logs/loop 2>&1
 ) || true
 assert_contains "$output" "Iteration 1" "ran iteration 1"
 assert_contains "$output" "Max iterations" "reports max iterations reached"
@@ -987,7 +963,7 @@ export MOCK_CLAUDE_EXIT=0
 
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null  # close leaked FDs
-  timeout --kill-after=5s 30s bash "$SCRIPTS_DIR/run-tasks.sh" "$TASK_FILE" --keep-logs 2>&1
+  with_timeout --kill-after=5s 30s bash "$SCRIPTS_DIR/run-tasks.sh" "$TASK_FILE" --keep-logs 2>&1
 ) || true
 # The task should succeed since mock claude exits 0
 assert_contains "$output" "Done" "serial run completes"
@@ -1176,7 +1152,7 @@ rm -f "$MOCK_CLAUDE_ARGS_LOG"
 echo '{"iteration": 0}' > .claude/loop-state
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 1 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" --max-iter 1 --max-workers 1 --state .claude/loop-state --log-dir logs/loop 2>&1
 ) || true
 assert_contains "$output" "1 task(s)" "full run: 1 task parsed and dispatched"
 assert_contains "$output" "Iteration 1" "full run: iteration 1 executed"
@@ -1229,7 +1205,7 @@ export MOCK_CLAUDE_FIX_TRIGGER="Repair verification marker"
 rm -f "$MOCK_CLAUDE_FIX_MARKER"
 output=$(
   exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null
-  timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" \
+  with_timeout --kill-after=5s 60s bash "$SCRIPTS_DIR/loop-runner.sh" "goal.md" \
     --max-iter 1 --max-workers 1 --state .claude/loop-state-fix \
     --log-dir logs/loop-fix 2>&1
 ) || true
