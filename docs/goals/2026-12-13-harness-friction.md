@@ -73,14 +73,9 @@ Everything here adds or moves. Nothing is deleted (#238).
 - **W4.** The one-off pilot was approved and ran. A larger quota allocation
   and each specific relocation still need separate decisions. The pilot
   does not change the global defaults.
-- **Outside this repository.** Two pieces of work happen outside it:
-  - the private tail of the deployed global file (the machine map and
-    CI-hardware table, about 6.5k characters) moves into private files under
-    the same rules;
-  - NOW.md is now available in the five shared repositories that get most of the
-    owner's prompts (W1.4).
-
-  Both are agent work, done once the owner says go.
+- **Private instructions (W4.6).** Moving the machine map and CI hardware
+  table out of the deployed global instructions still needs approval.
+  The five shared repositories already have NOW.md (W1.4).
 
 ## What fixed looks like
 
