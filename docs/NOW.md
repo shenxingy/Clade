@@ -15,7 +15,7 @@ neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
-| (none in flight) | | | |
+| Harness-friction goal: W0 instruments, then W1 compaction and W2 waiting | [goal](goals/2026-12-13-harness-friction.md); [`TODO.md`](../TODO.md) § 2026-12-13 harness-friction goal | the owner; agent sessions build it | goal landed 2026-12-13; W0 is next |
 
 ## Needs a decision
 

@@ -46,6 +46,10 @@ Phases 1–14 complete.
 
 **Spend: approve or drop**
 
+- The harness-friction goal's W4 replay: a 3-agent pilot (about $9–18 at list
+  price), then about 40 agents for four instruction groups (about $115–235), or
+  drop the relocations: [§ 2026-12-13 harness-friction goal](#2026-12-13-harness-friction-goal),
+  "Owner: W4 replay spend".
 - The model-tier A/B for implement stages: a pilot of 3 agents (about $9–18 at
   list price), then the minimum (36) or full (72) design, or drop it:
   [§ idea-essay sweep](#2026-11-05-idea-essay-sweep-follow-ups), Jain, "(b) QUEUED".
@@ -59,6 +63,11 @@ Phases 1–14 complete.
 
 **Decisions the text reserves for the owner**
 
+- The harness-friction goal: yes or no on each W4 relocation (each PR lists
+  what moves where; W4.6 is the private tail of the global file), and go or
+  no-go on adding NOW.md to the five shared repositories that get most of your
+  prompts: [§ 2026-12-13 harness-friction goal](#2026-12-13-harness-friction-goal),
+  "W4.1–W4.4", "W4.6" and "W1.4".
 - Retire `doc-align-check.sh`, whose own retire-when condition is met:
   [§ idea-essay sweep](#2026-11-05-idea-essay-sweep-follow-ups), "Owner: retire `doc-align-check.sh`?".
 - Tag and publish v0.3.1, or record that it stays untagged:
@@ -5239,3 +5248,116 @@ Left out of it on purpose:
     because every module hands `--self-test` to `fast_run_selftest.main`. One
     run per distinct suite would do. A broken module entry point still fails
     that module's mutation tests, which run through it.
+
+## 2026-12-13 harness-friction goal
+
+The owner asked for one detailed goal for four measured frictions: compaction,
+polling, Workflow tails and the session opening. It lives in
+[docs/goals/2026-12-13-harness-friction.md](docs/goals/2026-12-13-harness-friction.md):
+what is wrong, the fix, and the numbers that say it is fixed. The open items are
+here; the goal file carries no checkboxes. Order: W0 first, then W1 and W2, W3,
+and W4 last on the owner's yes. Nothing in it deletes a hook, skill or rule (#238).
+
+- [ ] 🟠 **W0.1 `context-census.py` per session.** Compactions per main session
+  (buckets 0/1/2/3–5/6–10/11+, interactive and headless apart), session span,
+  first-reply context, `/handoff` and `/pickup` uses, tool-result text by tool
+  and Bash output by size and command. Self-test plus a mutation per guard.
+  Done when it reproduces the frozen 2026-12-13 figures (176 interactive
+  sessions, 1,813 compactions, 37 with 11 or more; 85.0% Bash) on the same
+  transcripts. Goal § [W0](docs/goals/2026-12-13-harness-friction.md#w0--measure-first).
+- [ ] 🟠 **W0.2 `workflow-scorecard.py --polls` across sessions, with one shared
+  matcher.** Polls by kind, repeats of one target within 15 minutes, and the
+  poll turns' processed tokens and share. The matcher is one module that W2.1's
+  hook imports. Done when it reproduces 21,159 polls of 145,753 Bash calls,
+  5,701 repeats and the 13.3% token share on the same transcripts.
+- [ ] 🟡 **W0.3 Workflow script shape per run.** A `shape` field (pipeline only,
+  `parallel()` only with one call or two or more, both, serial) read from the
+  launching script, kept in the ledger, plus a weekly list of the 10 worst runs
+  with the unit that ran alone. Done when the 479-run table in the goal
+  reproduces. The ledger has had nothing appended since its seed (owner item
+  "schedule the run ledger"), so the baseline row is written by hand.
+- [ ] 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
+  the two HTML comments with the keep/drop block drafted in the goal (main
+  thread only, under 2,000 characters). A test runs the real hook, and deleting
+  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
+  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
+- W1.2, the owner's own words in the compaction note: the existing item "Put
+  what the user asked into the compaction note, mechanically" (§ 2026-10-26
+  radar sweep follow-ups), with its provenance item "The compaction note's
+  queued 'owner's last words' must keep role provenance" (§ 2026-10-05 radar
+  sweep follow-ups). Tick them there.
+- [ ] 🟡 **W1.3 Hand-off nudge.** `pre-compact.sh` counts compactions per
+  session under the runtime directory. A PostToolUse hook adds one line when
+  `land-pr.py` or `gh pr merge` succeeds after two or more compactions: run
+  `/handoff`, then `/clear` or start a new session. The third compaction's
+  restore carries it once. Never in a subagent or a worker. Target: at most 10
+  interactive sessions with 11 or more compactions per 30 days (37 of 176
+  measured).
+- [ ] 🟡 **W1.4 NOW.md in the five most-prompted repositories, on the owner's
+  go.** They got 1,357 of the owner's 1,503 main-thread prompts in the window,
+  and none has a NOW.md; this repository, sixth with 64, does. Each file comes
+  from `configs/templates/NOW.md` through that repository's own PR, which also
+  adopts the template's rule that each writer changes only their own line.
+  Done when a fresh session there shows the "Current work" block.
+- [ ] 🔵 **W1.5 Decide on a read nudge after W0.** Bash output is 85.0% of
+  main-thread tool-result text (sed 24.0%, git 15.1%, cat 10.7%). Design a
+  nudge toward `Explore` or `wf-reader` only if reading still dominates once
+  W1.1–W1.3 are in.
+- [ ] 🟠 **W2.1 Wait-guard, warn mode.** A PreToolUse Bash hook for the main
+  thread and headless workers, using W0.2's matcher. On a repeat of one target
+  (a background task's `.output`, a log `tail`, `gh pr checks` or `gh run
+  view`), or on a foreground `until`/`while … sleep` loop, it adds the matching
+  alternative: wait for the notice, Monitor, or `land-pr.py` and mainline-ci.
+  It keeps per-session state under the runtime directory and adds under 50 ms
+  per call; it fails open. Subagents keep `pre-tool-guardian.sh`'s 270 s rule.
+  Goal § [W2](docs/goals/2026-12-13-harness-friction.md#w2--agents-poll-instead-of-waiting-for-a-signal).
+- [ ] 🟡 **W2.2 Warn → deny, after 7 days.** Label 50 fires. If at least 90%
+  were real polls, deny a repeat of one target within 5 minutes, naming the
+  alternative. Otherwise fix the matcher and warn another week. Targets, 30
+  days later: polls at most 5% of main-thread Bash calls (14.5% measured),
+  repeats at most 1,000 (5,701), poll turns at most 5% of processed tokens
+  (13.3%).
+- [ ] 🟡 **W3.1 Preflight warning on multi-barrier `parallel()`-only scripts.**
+  `workflow-preflight.sh` warns, never denies, on two or more `parallel()` calls
+  and no `pipeline()`, unless a `// barrier: <reason>` comment says why. It
+  would have fired on 27 of 479 recorded launches, whose outlived share was
+  24.0%. Goal § [W3](docs/goals/2026-12-13-harness-friction.md#w3--workflow-runs-end-on-one-straggler).
+- [ ] 🟡 **W3.2 The sizing rule rides on every fan-out warning:** more units
+  than slots, largest first, split a unit expected past twice the median,
+  detach long external jobs. Targets on at least 100 runs launched 7 days after
+  W3.1 and W3.2: outlived at most 9% of makespan (12.6% measured), runs losing
+  15% or more at most 25% (40%).
+- W3.3, detaching long jobs so they outlive the agent: the guidance half of
+  "Foreground waits longer than 5 minutes expire the subagent prompt cache"
+  (§ 2026-10-22 Workflow efficiency audit). Tick it there.
+- [ ] 🟡 **W4.0 Instruction arm for the replay harness, no spend.** The
+  model-tier A/B harness (`docs/research/model-tier-ab/`) gains an arm. The arm
+  runs its 8 known-answer fixes in headless sessions whose config directory
+  holds the full global file, or the file minus one group. Same grader and
+  leak check, covered by `test_model_tier_ab_harness.py`. Goal § [W4](docs/goals/2026-12-13-harness-friction.md#w4--every-session-opens-heavy-relocate-never-delete).
+- [ ] 🟡 **Owner: W4 replay spend.** A 3-agent pilot (about $9–18 at list
+  price), then about 40 agents for four groups at one repetition (about
+  $115–235), from subscription quota. Or drop the relocations.
+- [ ] 🔵 **W4.1–W4.4 Relocate one group per PR, each on the owner's yes.**
+  Each PR moves its block verbatim, leaves a one-line pointer, tests that the
+  new home arrives when needed, and replays the full file against the file
+  minus the group (floor: two net solves).
+  - [ ] README & Docs (2,059 chars) → a path-scoped rule in `configs/rules/`.
+  - [ ] CI (7,341 chars) → `/green` and `docs/ci-gates.md`; about 5 lines stay.
+  - [ ] Merge, then test (3,452 chars) → the merge skill and `land-pr.py`;
+        3 lines stay.
+  - [ ] Workflow scripts (2,947 chars), also tracked as "Move the
+        Workflow-script rules behind progressive disclosure" (§ 2026-11-14
+        harness-weight research): one rules file read before writing a
+        script, plus the preflight warnings.
+- W4.5, this repository's CLAUDE.md (54.8k chars): the existing item "CLAUDE.md
+  mixes incident history into current instructions" (§ 2026-11-28 doc-structure
+  review), one group per PR. Tick it there.
+- [ ] 🔵 **W4.6 The private tail (outside this repository).** The machine map
+  and the CI-hardware table (about 6.5k chars) move into private files that the
+  skills needing them already read. The line that defines "artifact" stays.
+  Done when the deployed global file is at most 30k chars (48.6k measured).
+  With W4.1–W4.5, a fresh session here opens at no more than 70k tokens
+  (81.4k measured).
+- [ ] 🟢 **Measure every target and record the outcome at the top of the goal
+  file.** Then it becomes history, and the `docs/README.md` row moves to History.
