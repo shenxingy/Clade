@@ -5,7 +5,7 @@
 #
 # Sourced by that suite, never run on its own: it uses the suite's helpers
 # (pass, fail, assert_*, section), its $RUNNER and $SANDBOX, check_json from
-# tests/lib/ci-local-flaky.sh, and — for ci_local_host_mutation_mutations,
+# the suite, and — for ci_local_host_mutation_mutations,
 # called from the suite's mutation table — its `mutation` function.
 #
 # The incident (2026-11-25): `ci-local.py --json --job test` in a repository

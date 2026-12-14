@@ -5,7 +5,7 @@
 #
 # Sourced by that suite, never run on its own: it uses the suite's helpers
 # (pass, fail, assert_*, section), its $RUNNER and $SANDBOX, check_json from
-# tests/lib/ci-local-flaky.sh, and — for ci_local_runner_mutations, called from
+# the suite, and — for ci_local_runner_mutations, called from
 # the suite's mutation table — its `mutation` function. Split out because
 # test-ci-local.sh sits at the edge of the 1500-line cap.
 #
@@ -600,6 +600,7 @@ YAML
 git -C "$TAGS" init -q && git -C "$TAGS" add -A \
   && git -C "$TAGS" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base
 
+if cl_cases runner-labels; then
 # ─── Runner labels ───────────────────────────────────────────────────
 section "runner labels match case-insensitively: a foreign self-hosted job is a platform skip"
 OUT="$(python3 "$RUNNER" --repo "$LABELS" --list 2>&1)"
@@ -629,7 +630,9 @@ OUT="$(python3 "$RUNNER" --repo "$LABELS" --job "Self-hosted Other" 2>&1)"
 assert_contains "$OUT" "skipped Self-hosted Other: needs $CI_TEST_OTHER" "--job on a foreign self-hosted job skips it here"
 if [[ -e "$LABELS/.self-other-ran" ]]; then fail "--job did not run the foreign job's steps here" "it ran"
 else pass "--job did not run the foreign job's steps here"; fi
+fi
 
+if cl_cases runner-files; then
 # ─── The files every step gets ───────────────────────────────────────
 section "each job gets RUNNER_TEMP, GITHUB_WORKSPACE and the command files a runner gives"
 files_reset() { rm -f "$FILES"/.files-results "$FILES"/.*-ran; }
@@ -683,7 +686,9 @@ if f.get("first_exit") is not None:
     problems.append("rerun: first_exit=%r" % f.get("first_exit"))
 ')
 assert_eq "$CHECK" "ok" "JSON: a heredoc with no closing delimiter fails, with the reason, and is not rerun"
+fi
 
+if cl_cases runner-npm; then
 # ─── npm's global prefix ─────────────────────────────────────────────
 section "each job gets an npm global prefix of its own, never the host's"
 npm_result() { grep -E "^$1 (ok|BAD)$" "$NPMW/.npm-results" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
@@ -723,7 +728,9 @@ if [[ "$RC" == 0 && "$NP_SEEN" =~ $NP_RE && "${BASH_REMATCH[1]}" == "${BASH_REMA
   pass "a caller with no PATH: the step finds bash, its PATH is the prefix's bins, then os.defpath"
 else fail "a caller with no PATH: the step finds bash, its PATH is the prefix's bins, then os.defpath" \
   "rc=$RC PATH '$NP_SEEN': $(echo "$OUT" | tail -2 | tr '\n' ' ')"; fi
+fi
 
+if cl_cases runner-nvm; then
 section "a step that uses nvm runs without the prefix nvm refuses, and its output says so"
 nvm_result() { grep -E "^$1 (ok|BAD)$" "$NVMW/.nvm-results" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 NVM_WHY="runs without the job's npm prefix: it uses nvm, which refuses NPM_CONFIG_PREFIX, so its global installs go wherever nvm puts them, on this host"
@@ -835,7 +842,9 @@ if ("exceeded the 2s step timeout" not in slow.get("reason", "")
     problems.append("failed=%r no_npm_prefix=%r" % (slow, d.get("no_npm_prefix")))
 ')
 assert_eq "$CHECK" "ok" "nvm's refusal in a step that then timed out does not run it again"
+fi
 
+if cl_cases runner-npm; then
 section "two gates at once, each running npm install -g: both pass, the host prefix is untouched"
 if command -v npm >/dev/null 2>&1; then
   NPM_BEFORE="$(npm_manifest "$NPMG")"
@@ -874,7 +883,9 @@ if d.get("verdict") != "pass" or d.get("passed") != ["Npm Install"]:
 else
   echo -e "  ${YELLOW}-${NC} not run: npm is not on PATH, so no real npm install -g was gated (the env cases above still ran)"
 fi
+fi
 
+if cl_cases runner-tags; then
 # ─── Tag-only tiers ──────────────────────────────────────────────────
 section "a workflow only a tag push starts is a tag tier: skipped on a head with no tag"
 tags_reset() { rm -f "$TAGS_MARKS"/.*-ran; }
@@ -928,12 +939,14 @@ else fail "a tagged head runs the tag tiers, as its tag push would" "a marker is
 OUT="$(python3 "$RUNNER" --repo "$TAGS" --all --job "Tag Release" 2>&1)"
 assert_lacks "$OUT" "· Tag Release" "--all on a tagged head does not announce the tag tier: it would run anyway"
 git -C "$TAGS" tag -d v1.0.0 >/dev/null
+fi
 
 # ─── Mutations ───────────────────────────────────────────────────────
 # Called from the suite's mutation table, where `mutation` is defined. Each
 # anchor matches ci-local.py or ci_local_runner.py exactly once.
 ci_local_runner_mutations() {
   # Runner labels.
+  mutation_group runner-labels
   mutation red "the platform check at its call site in skip_reason" \
     'need = runner.platform_need(job.runs_on, local_platform(), platform.machine())' 'need = None'
   mutation red "labels compared case-insensitively" \
@@ -949,6 +962,7 @@ ci_local_runner_mutations() {
   mutation red "a comment after runs-on: not being a label" \
     'line = _uncomment(raw).strip()' 'line = raw.strip()'
   # The files every step gets.
+  mutation_group runner-files
   mutation red "the runner files reaching a step's first attempt" \
     'rc, elapsed, out, timed_out = attempt(script, cwd, {**env, **files.begin_step()}, timeout)' \
     'rc, elapsed, out, timed_out = attempt(script, cwd, env, timeout)'
@@ -979,6 +993,7 @@ ci_local_runner_mutations() {
     '"GITHUB_STEP_SUMMARY": "step_summary", "GITHUB_STATE": "save_state"}' \
     '"GITHUB_STEP_SUMMARY": "step_summary"}'
   # npm's global prefix.
+  mutation_group runner-npm
   mutation red "the job's npm prefix at its call site in run_job" \
     '        why = runner.isolate_npm_global(env, files.npm_prefix, [
             *files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], step.run)
@@ -1017,6 +1032,7 @@ ci_local_runner_mutations() {
   mutation red "a caller with no PATH getting os.defpath after the prefix" \
     'env.get("PATH") or os.defpath' 'env.get("PATH", "")'
   # nvm steps.
+  mutation_group runner-nvm
   mutation red "the step's text reaching the nvm check at its call site" \
     '*files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], step.run)' \
     '*files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], "")'
@@ -1098,6 +1114,7 @@ ci_local_runner_mutations() {
     'command=step.run, output_tail=tail, first_exit=first_exit, npm_note=why,' \
     'command=step.run, output_tail=tail, first_exit=first_exit,'
   # Tag-only tiers.
+  mutation_group runner-tags
   mutation red "the tag-tier skip at its call site in skip_reason" \
     'if job.tag_tier and not head_tags and not include_conditional:' 'if False:'
   mutation red "a branches: filter keeping a workflow off the tag tier" \

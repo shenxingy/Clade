@@ -676,6 +676,8 @@ run_payload UserPromptSubmit correction-detector.sh \
 assert_eq "$(wc -l < "$HISTORY" | tr -d ' ')" "$BEFORE" \
   "safe prompt writes no correction record"
 
+# shellcheck source=lib/kimi-print.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/kimi-print.sh"
 section "data-only correction loop and cleanup"
 run_payload PostToolUse edit-shadow-detector.sh \
   "$(tool_payload PostToolUse "$SID" Edit "{\"path\":\"$PROJ/src/app.py\",\"old_string\":\"one\",\"new_string\":\"two\"}")" \
