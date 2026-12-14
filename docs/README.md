@@ -42,6 +42,7 @@ top.
 | [Compatibility retirement](COMPATIBILITY-RETIREMENT.md) | The evidence needed before a persisted or public field is deleted |
 | [README media](readme-media.md) | What the README's diagrams show and how to check them |
 | [Now](NOW.md) | The work in flight, as pointers into `TODO.md` |
+| [Harness-friction goal](goals/2026-12-13-harness-friction.md) | The active goal for four measured frictions (compaction, polling, Workflow tails, session opening): the fix for each and the numbers that say it is fixed; open items in `TODO.md` |
 | [`layers.json`](layers.json) | Which surfaces are load-bearing and which are dormant (`check-layers.py`) |
 | [`facts.json`](facts.json) | Counts the docs state about the repository, and how each is derived (`doc-align.py`) |
 | [GUI-first local workspace](design/gui-first-web.md) | Design decisions for the optional browser workspace |
