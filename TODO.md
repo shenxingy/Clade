@@ -1582,9 +1582,10 @@ base rate), so the estimate goes on the statusline as a range.
     Done 2026-12-08 (#406): split into `configs/scripts/task_eta_tail.py` and
     `task_eta_fit.py`; `task-eta.py` is 1,104 lines on 2026-12-09. The notes
     below separate later fixes from unresolved work.
-  - One model per config dir: profiles that share one `settings.json` each
-    refit the same roots (up to five identical refits a day, 6.3 s each on
-    450 transcripts). Share one model file across profiles.
+  - Standard profiles that share the home settings file now use a single
+    model, lock and fit log. Each used to refit the same 450 transcripts
+    in 6.3 seconds. Separate settings and custom roots keep local models.
+    See [how the model is fitted](docs/how-it-works.md#task-time).
   - f8e839c5 uses Workflow history for Workflow estimates when at least
     20 matching jobs survived the elapsed checkpoint. On a chronological
     80/20 split of 6,884 jobs, 40 of 101 Workflows still running at 15

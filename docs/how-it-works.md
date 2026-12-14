@@ -347,9 +347,14 @@ outlive. Details: [the research note](research/2026-11-19-cc-eta-and-bottlenecks
 
 **The model** is fitted from this machine's own main-thread transcripts of the
 last 30 days (`~/.claude/projects` and every `~/.claude-profiles/*/projects`) into
-`task-eta-model.json` in the config dir. Only `--json` reads it: the status line
-prints no band, so a status-line call never opens the model and never refits it,
-and the line is the same with the model present, missing or corrupt. When it is
+`task-eta-model.json` in the config dir. A profile under `~/.claude-profiles/`
+whose `settings.json` points to the same file as `~/.claude/settings.json` uses
+the model, lock and fit log in `~/.claude`. Those profiles scan the same roots.
+A separate settings file or a custom config directory keeps its own model.
+A custom directory can add another transcript root.
+
+Only `--json` reads the model. The status line prints no band, so it never
+opens the model or starts a fit. When the model is
 missing or a day old, a `--json` call starts one detached low-priority refit
 behind an `O_EXCL` lock (`task-eta-model.lock`, broken after an hour, by one
 caller however many see it stale) and keeps going; each refit appends
