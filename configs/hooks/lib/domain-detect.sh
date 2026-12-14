@@ -38,7 +38,7 @@
 
 # _detect_domain_classify <files> — the vocabulary. Sets DOMAIN.
 # Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
-# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+# shellcheck source=SCRIPTDIR/clade-git.sh
 source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
 declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
