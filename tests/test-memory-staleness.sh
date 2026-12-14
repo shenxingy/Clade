@@ -128,7 +128,7 @@ def recording_scandir(path):
     if path_string.startswith(project_dir):
         calls.append(path_string)
         if mode == "walk-timeout":
-            FakeTime.now += 1.0
+            FakeTime.now = float(budget) + 1.0
         return ReverseOrderScan(path)
     return real_scandir(path)
 
@@ -652,7 +652,10 @@ edge_guard_cases() {
   run_script "$WALK_MEM" "$WALK_REPO" --budget 30
   assert_eq 0 "$RC" "the unbounded non-matching walk exits 0"
   assert_contains "$OUT" '⚠STALE walk.md:' "the unbounded walk completes and reports the missing anchor"
-  run_scan_harness walk-timeout "$WALK_MEM" "$WALK_REPO" "$TMP/walk-timeout-scans" 0.05
+  # Git still runs with a real subprocess timeout before scandir. Give
+  # setup the normal budget and expire it on the first simulated scan.
+  # The independent git-timeout case above checks the 50 ms budget.
+  run_scan_harness walk-timeout "$WALK_MEM" "$WALK_REPO" "$TMP/walk-timeout-scans"
   assert_eq 0 "$RC" "a deterministic directory deadline exits 0"
   assert_incomplete "a deterministic directory deadline"
   assert_contains "$(cat "$TMP/walk-timeout-scans")" "$WALK_REPO" \
