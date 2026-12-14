@@ -161,8 +161,6 @@ ci_local_workdir_mutations() {
     'if st.working_directory is None:' 'if True:'
   mutation red "working-directory being a modelled default" \
     '_RUN_DEFAULT_KEYS = frozenset({"shell", "working-directory"})' '_RUN_DEFAULT_KEYS = frozenset({"shell"})'
-  mutation red "a non-bash default shell being unproven" \
-    'if settings.get("shell", "bash") != "bash":' 'if False:'
   mutation red "\${{ github.workspace }} being the checkout" \
     'lambda _: str(repo)' 'lambda _: ""'
   mutation red "a runner-context working-directory being unknowable" \

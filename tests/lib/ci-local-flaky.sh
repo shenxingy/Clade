@@ -82,22 +82,6 @@ flaky_reset() { rm -f "$FLAKY"/.*-count "$FLAKY"/.*-ran "$HANG"/.*-count; }
 flaky_ci() { flaky_reset; python3 "$RUNNER" --repo "$FLAKY" "$@" 2>&1; }
 flaky_json() { flaky_reset; python3 "$RUNNER" --repo "$FLAKY" --json "$@" 2>/dev/null; }
 attempts() { cat "$1/.$2-count" 2>/dev/null || echo 0; }
-# check_json JSON PYTHON — run PYTHON with `d` bound to the parsed JSON; it
-# appends to `problems`. Prints "ok" or the problems.
-check_json() {
-  python3 - "$1" "$2" <<'PY'
-import json, sys
-problems = []
-try:
-    d = json.loads(sys.argv[1])
-except ValueError as exc:
-    print(f"invalid JSON: {exc}")
-    sys.exit(0)
-exec(sys.argv[2])
-print("; ".join(problems) or "ok")
-PY
-}
-
 section "a step that passes only on its rerun is FLAKY, not green"
 OUT="$(flaky_ci --job "Flaky Job")"; RC=$?
 assert_eq "$RC" "2" "a FLAKY run exits 2: nothing failed, and it is not green"
