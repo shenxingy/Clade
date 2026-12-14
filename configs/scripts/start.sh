@@ -561,15 +561,21 @@ fi
 
 # ── Startup health check (disk/memory) ──
 _check_startup_health() {
-  # Disk pressure check
-  local disk_usage
-  disk_usage=$(df -P . 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
-  if [[ -n "$disk_usage" ]]; then
-    if [[ "$disk_usage" -ge 95 ]]; then
+  # On multi-terabyte volumes even 95% can leave hundreds of GiB free.
+  # Keep the high-usage warning. Refuse a full volume or an unknown reserve
+  # at the old stop threshold. -k fixes the unit on both BSD and GNU df.
+  local disk_usage free_kib reserve_kib=33554432  # 32 GiB
+  read -r disk_usage free_kib < <(
+    LC_ALL=C df -Pk . 2>/dev/null | awk 'NR==2 {sub(/%$/, "", $5); print $5, $4}'
+  )
+  if [[ "$disk_usage" =~ ^[0-9]+$ ]]; then
+    if (( 10#$disk_usage >= 100 )) || {
+      (( 10#$disk_usage >= 95 )) && { [[ ! "$free_kib" =~ ^[0-9]+$ ]] || (( 10#$free_kib < reserve_kib )); }
+    }; then
       echo "ERROR: Disk usage at ${disk_usage}% — aborting to prevent data loss." >&2
       echo "  Free up space and retry." >&2
       exit 1
-    elif [[ "$disk_usage" -ge 90 ]]; then
+    elif (( 10#$disk_usage >= 90 )); then
       echo "⚠ Disk usage at ${disk_usage}% — running low."
       if [[ -t 0 ]]; then
         read -t 15 -p "  Continue anyway? (Y/n, auto-Y in 15s): " _answer || _answer="y"
