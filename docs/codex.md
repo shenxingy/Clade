@@ -137,6 +137,13 @@ python3 configs/scripts/regen-codex-plugin.py
 python3 configs/scripts/regen-codex-plugin.py --check
 ```
 
+When generated content changes, the first command updates the build metadata in
+`plugins/clade/.codex-plugin/plugin.json`. Commit that manifest with the skills.
+The stamp combines UTC time and a digest of the generated paths and bytes.
+Re-running the generator on unchanged output preserves the version. Generating
+into a separate preview directory leaves the manifest alone. The read-only
+`--check` verifies both the files and their digest, even in a shallow clone.
+
 Edit canonical skills under `configs/skills/`, not the generated copies under
 `plugins/clade/skills/`. Curated membership lives in
 `plugins/clade/skills.list`.
