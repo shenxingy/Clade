@@ -63,11 +63,21 @@ def test_account_swap_is_read_only(home, monkeypatch):
 
 @pytest.mark.parametrize("case", [
     None, {}, {"usage_pct": 40}, reading(None), reading(True), reading(-1), reading(101),
-    reading(float("nan")), reading(50, -1), reading(50, 8), {**reading(50), "_at": time.time() - 301},
-    {**reading(50), "_at": time.time() + 300}, {**reading(50), "seven_day": None},
+    reading(float("nan")), reading(50, -1), reading(50, 8), {**reading(50), "seven_day": None},
 ])
 def test_unknown_reading_is_not_zero(home, case):
+    # The full suite can take longer than the TTL between collection and
+    # this test. A stale fixture would hide incorrect field validation.
+    if isinstance(case, dict) and "_at" in case:
+        case = {**case, "_at": time.time()}
     cache = home / ".claude" / "usage-watch-cache.json"
     cache.write_text(json.dumps(case))
     assert "pace" not in server._get_usage()
     assert server._get_usage()["total_sessions"] == 99
+
+
+@pytest.mark.parametrize("offset", [-301, 300])
+def test_cache_age_is_checked_at_read_time(home, offset):
+    cache = home / ".claude" / "usage-watch-cache.json"
+    cache.write_text(json.dumps({**reading(50), "_at": time.time() + offset}))
+    assert "pace" not in server._get_usage()
