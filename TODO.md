@@ -122,7 +122,7 @@ full text and line numbers. A parent can have children in other lanes.
 ## GUI-first local web trial — 2026-11-02
 
 - [ ] **Owner** Validate the browser project/task flow with representative users
-  and a real provider on a disposable repository. Include a physical phone,
+  and a real provider on a disposable repository. Include a physical phone
   and a screen reader. The same 11 project and keyboard fixtures passed on
   Chromium, Firefox and WebKit. Chromium also passed the reduced motion
   and 200% zoom checks.
@@ -589,7 +589,11 @@ literal example printed by `echo` to be rewritten. The focused correction
 preserved all 2,921 recorded verdict pairs, including the 12 one-sided
 rewrites. The sample includes mentions in plain text and uses a neutral
 working directory. It cannot establish a change from October.
-The remaining work is in the [execution queue](#execution-queue).
+A separate static parse of that same sample found only quoted or embedded
+mentions in ten of the twelve one-sided rewrites. Two did not parse cleanly.
+Embedded text can itself be input to another interpreter. Neither finding
+establishes whether a command would run. The remaining work is in the
+[execution queue](#execution-queue).
 
 - [ ] 🟡 **What the force-push walk still cannot see.** Measured on the fixed
   hooks, both guardians alike.
