@@ -469,11 +469,11 @@ for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "$PROJECT/.clau
   [[ -f "$rf" ]] || continue
   parse_rules "$rf" 2>/dev/null || continue
   for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
-    if [[ "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
+    if [[ "$DOMAIN" != unknown && "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
       # Score: count overlapping words between rule text and correction prompt
-      _rule_words=$(echo "${RULE_TEXTS[$_i]}" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sort -u)
-      _prompt_words=$(echo "$PROMPT" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sort -u)
-      _overlap=$(comm -12 <(echo "$_rule_words") <(echo "$_prompt_words") 2>/dev/null | wc -l | tr -d ' ')
+      _rule_words=$(echo "${RULE_TEXTS[$_i]}" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '\n' | awk 'length>=4 && !/^(this|that|have|with|from|when|then|they|your|what|into|will|should|would|could|instead|again|wrong)$/' | LC_ALL=C sort -u)
+      _prompt_words=$(echo "$PROMPT" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '\n' | awk 'length>=4 && !/^(this|that|have|with|from|when|then|they|your|what|into|will|should|would|could|instead|again|wrong)$/' | LC_ALL=C sort -u)
+      _overlap=$(LC_ALL=C comm -12 <(echo "$_rule_words") <(echo "$_prompt_words") 2>/dev/null | wc -l | tr -d ' ')
       if [[ "${_overlap:-0}" -gt "$_BEST_MATCH_SCORE" ]]; then
         _BEST_MATCH_SCORE="$_overlap"
         _BEST_MATCH_HASH=$(rule_hash "${RULE_TEXTS[$_i]}" 2>/dev/null)
@@ -596,8 +596,9 @@ CONTEXT="A possible correction was detected in the prompt above (keyword: '${MAT
      \"every time\", \"还是\", \"又\", treat it as this class even though nothing
      is broken. It is the only class whose evidence is a count.
 3. Append a rule to $RULES_PATH in this format only if a destination is available:
-   - [YYYY-MM-DD] <domain> (<root-cause>): <do this> instead of <not this>
-   Example: - [2026-02-25] imports (settings-disconnect): Use @/ path aliases and verify tsconfig paths are set — not bare relative paths that break on move
+   - [YYYY-MM-DD] ${DOMAIN}__<topic> (<root-cause>): <what to check or do>
+   Keep the detected prefix ${DOMAIN}__ and use a short topic with letters, digits or hyphens.
+   Example: - [2026-02-25] ${DOMAIN}__imports (settings-disconnect): Use @/ path aliases and verify tsconfig paths are set — not bare relative paths that break on move
 3b. EXCEPT for standing-preference, where a rule line is the wrong artifact.
    Keep a personal pointer in the same private rules file. Propose a skill or
    CLAUDE.md change for explicit /audit review in a separate branch and PR.

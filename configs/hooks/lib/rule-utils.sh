@@ -20,10 +20,23 @@ count_rules() {
 
 # ─── parse_rules ─────────────────────────────────────────────────────
 # Populate parallel arrays: RULE_DATES[], RULE_DOMAINS[], RULE_ROOT_CAUSES[], RULE_TEXTS[], RULE_LINES[]
+# A rule field is category__topic. Keep old topics intact, and never
+# treat an unclassified rule as evidence about another unclassified event.
+# test_rule_domains.py checks this list against the file classifier.
+rule_category() {
+  case "$1" in
+    academic|android|backend|cli|devops|frontend|ios|ml|mobile|schema|security|systems|unknown)
+      printf '%s' "$1" ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
 parse_rules() {
   local file="${1:-}"
   RULE_DATES=()
   RULE_DOMAINS=()
+  RULE_TOPICS=()
+  local field category topic
   RULE_ROOT_CAUSES=()
   RULE_TEXTS=()
   RULE_LINES=()
@@ -34,7 +47,14 @@ parse_rules() {
     # Format: - [YYYY-MM-DD] domain (root-cause): text
     if [[ "$line" =~ ^-\ \[([0-9]{4}-[0-9]{2}-[0-9]{2})\]\ ([a-zA-Z0-9_-]+)\ \(([a-zA-Z0-9_-]+)\):\ (.+)$ ]]; then
       RULE_DATES+=("${BASH_REMATCH[1]}")
-      RULE_DOMAINS+=("${BASH_REMATCH[2]}")
+      field="${BASH_REMATCH[2]}"
+      category=$(rule_category "${field%%__*}")
+      topic="$field"
+      if [[ "$field" == "${category}__"?* ]]; then
+        topic="${field#*__}"
+      fi
+      RULE_DOMAINS+=("$category")
+      RULE_TOPICS+=("$topic")
       RULE_ROOT_CAUSES+=("${BASH_REMATCH[3]}")
       RULE_TEXTS+=("${BASH_REMATCH[4]}")
       RULE_LINES+=("$line")

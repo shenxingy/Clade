@@ -106,41 +106,9 @@ PENALTY=$(awk "BEGIN {
 SCORE=$(awk "BEGIN { printf \"%.2f\", 1.0 - $PENALTY }")
 
 # ─── Rule effectiveness tracking ─────────────────────────────────────
-# For domains with rules but no corrections this session → record hits
-LIBDIR="$(cd "$(dirname "$0")/../hooks/lib" 2>/dev/null && pwd)"
-if [[ -f "$LIBDIR/rule-effectiveness.sh" && -f "$LIBDIR/rule-utils.sh" ]]; then
-  source "$LIBDIR/rule-utils.sh" 2>/dev/null
-  source "$LIBDIR/rule-effectiveness.sh" 2>/dev/null
-
-  # Get domains that had corrections this session
-  CORRECTION_DOMAINS=""
-  if [[ -f "$HISTORY_FILE" ]] && command -v jq &>/dev/null; then
-    CORRECTION_DOMAINS=$(jq -r --arg since "$SINCE" '
-      select(.timestamp >= $since) | .domain // "unknown"
-    ' "$HISTORY_FILE" 2>/dev/null | sort -u)
-  fi
-
-  # Include the private project store. Existing checkout rules remain readable.
-  PERSONAL_RULES=""
-  if source "$LIBDIR/private-rules.sh" 2>/dev/null; then
-    PERSONAL_RULES=$(clade_project_rules "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null) || PERSONAL_RULES=""
-  fi
-  for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "${CLAUDE_PROJECT_DIR:-.}/.claude/corrections/rules.md"; do
-    [[ -f "$rf" ]] || continue
-    parse_rules "$rf" 2>/dev/null || continue
-
-    for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
-      local_domain="${RULE_DOMAINS[$_i]}"
-      local_hash=$(rule_hash "${RULE_TEXTS[$_i]}" 2>/dev/null)
-      [[ -z "$local_hash" ]] && continue
-
-      # If this domain had no corrections → rule is working (hit)
-      if ! grep -qF -- "$local_domain" <<<"$CORRECTION_DOMAINS" 2>/dev/null; then
-        record_rule_hit "$local_hash" 2>/dev/null
-      fi
-    done
-  done
-fi
+# A quiet domain does not establish that a rule was seen or followed.
+# The correction hook records supported misses. Preserve historical counts
+# without crediting every unrelated rule on each scorecard run.
 
 # ─── Write scorecard ─────────────────────────────────────────────────
 # -c is load-bearing: without it this "jsonl" file is pretty-printed and every

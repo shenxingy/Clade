@@ -69,7 +69,10 @@ run_learning_promotion() {
       id=$(echo "$entry" | jq -r '.id // "unknown"')
 
       # Map learning type to rule domain
-      local domain
+      local domain category
+      # An old learning may predate this session. Never attribute it to the
+      # files currently open without metadata from the learning itself.
+      category=$(rule_category "$(jq -r '.domain // "unknown"' <<< "$entry")")
       case "$type" in
         pitfall)      domain="workflow" ;;
         preference)   domain="workflow" ;;
@@ -90,7 +93,7 @@ run_learning_promotion() {
       fi
 
       # Append as rule candidate
-      printf -- '- [%s] %s (learning): %s\n' "$today" "$domain" "$content" >> "$rules_file"
+      printf -- '- [%s] %s (learning): %s\n' "$today" "${category}__${domain}" "$content" >> "$rules_file"
       promoted=$((promoted + 1))
 
       # Keep tracked project learnings read-only. Duplicate checks protect replays.
@@ -125,7 +128,7 @@ run_learning_promotion() {
       count_rules "$rules_file"
       [[ "$RULE_COUNT" -ge "$rules_limit" ]] && break 2
 
-      printf -- '- [%s] general (learning-repeated): %s\n' "$today" "$dup_content" >> "$rules_file"
+      printf -- '- [%s] unknown__general (learning-repeated): %s\n' "$today" "$dup_content" >> "$rules_file"
       promoted=$((promoted + 1))
     done <<< "$dupes"
   done

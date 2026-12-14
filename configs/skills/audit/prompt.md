@@ -11,6 +11,14 @@ First, determine the audit scope:
 
 All path references below use `RULES_FILE` and `CLAUDE_TARGET` as placeholders for the resolved paths.
 
+New rule lines use `- [YYYY-MM-DD] category__topic (root-cause): text`.
+Keep the detected category and the specific topic. For historical free-form
+topics without a known category, retain the original topic and use
+`unknown` when reporting. Never match two unknown categories. A missed rule
+is a candidate for review. Silence in a scorecard supplies no evidence that
+a rule prevented a mistake. Do not use historical hit counts alone to promote
+or remove a rule.
+
 ## Process
 
 ### Step 0: Show improvement trends
