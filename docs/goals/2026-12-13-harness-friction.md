@@ -70,18 +70,14 @@ Everything here adds or moves. Nothing is deleted (#238).
 
 - **To start W0–W3: nothing.** They are reversible additions. Agent sessions
   build them in order, one PR each.
-- **W4, two decisions.**
-  1. Yes or no on the replay spend. A 3-agent pilot first (about $9–18 at list
-     price), then about 40 agents for four groups at one repetition (about
-     $115–235). Both are paid from subscription quota, not dollars. Without a
-     yes, the relocations wait.
-  2. A yes on each relocation PR, which lists exactly what moves where. Without
-     it, that group stays where it is.
+- **W4.** The one-off pilot was approved and ran. A larger quota allocation
+  and each specific relocation still need separate decisions. The pilot
+  does not change the global defaults.
 - **Outside this repository.** Two pieces of work happen outside it:
   - the private tail of the deployed global file (the machine map and
     CI-hardware table, about 6.5k characters) moves into private files under
     the same rules;
-  - NOW.md is added to the five shared repositories that get most of the
+  - NOW.md is now available in the five shared repositories that get most of the
     owner's prompts (W1.4).
 
   Both are agent work, done once the owner says go.
@@ -270,17 +266,11 @@ calls lexically, including comments, as in the original study.
 - **W1.1 Summary instructions.** `pre-compact.sh` prints the block below in
   place of the two comments. It is fixed, at most 2,000 characters, and printed
   for the main thread only. The snapshot file it writes stays as it is.
-- **W1.2 The owner's own words in the note.** Build the queued `TODO.md` item
-  exactly as specified there:
-  - take only typed user records (`type` user, string content, not `isMeta`,
-    not a tool result);
-  - escape role labels, and mask the text through `redact.py`;
-  - bound its size;
-  - add the fixed line saying that work the user has not asked for is out of
-    scope.
-
-  This fills the Current Task slot. The `.gitignore` decision for
-  `compact-state.md` comes first.
+- **W1.2 Recent user text.** #480 restores a short quotation from typed
+  user records in the same main session and project. Mask and bound the
+  text, escape role labels and keep it in owner-only storage outside the
+  checkout. Private sessions and tool results are excluded. The project
+  snapshot never needs to hold these quotations.
 - **W1.3 A hand-off nudge at a natural boundary.**
   - `pre-compact.sh` counts compactions per session, under the runtime
     directory.
@@ -290,12 +280,11 @@ calls lexically, including comments, as in the original study.
     start a new session."
   - The restore after the third compaction carries the same line, once.
   - It never fires in a subagent or a dispatched worker.
-- **W1.4 NOW.md in the five most-prompted repositories, on the owner's go.**
-  Each file comes from `configs/templates/NOW.md` and goes in through that
-  repository's own PR. These repositories are shared, so the PR also adopts
-  the template's rule: each writer changes only their own workstream's line.
-  `session-context.sh` and `pre-compact.sh` already read `docs/NOW.md`, or a
-  root `NOW.md`, in any repository.
+- **W1.4 Current-work pointers.** One of the five selected repositories
+  already had a pointer. Four adopted the template through separate PRs.
+  Startup and compaction checks found each merged file. Each writer changes
+  only their own row. Use the root fallback when the docs directory is
+  published separately.
 - **W1.5 Reading volume: decide after W0.** If main-thread reading still
   dominates once W1.1–W1.3 are in, design a nudge that sends broad reads to
   `Explore` or `wf-reader`. Nothing is built before the number says so.
@@ -323,8 +312,9 @@ failed and why. Work the user has not asked for in this session is out of scope.
   nothing. Deleting the block's `echo` turns the test red.
 - In the first 20 main-thread compactions after install, at least 18 summaries
   state the goal and the delivery state.
-- Every restore of a session that has an owner message shows that message
-  verbatim in the task section. W1.2's own tests cover the provenance rules.
+- A restore in the same session and working directory can show a recent,
+  bounded quotation after redaction. W1.2 tests cover the source, exclusions,
+  storage permissions, expiry and isolation between sessions.
 - Over 30 days, at most 6% of interactive sessions compact 11 times or more
   (from 21%, 37 of 176). The comparison holds the compaction window fixed: if
   the #175 trial changes `autoCompactWindow`, this target is re-based first.
@@ -601,7 +591,7 @@ land)
    suggests `/handoff` and a new session.
 7. If a compaction does happen, the summary keeps your goal in your words, the
    decisions, the numbers with their scope and the delivery state. The restored
-   note shows your last messages verbatim.
+   note can show up to three masked excerpts from your recent messages.
 
 ## Order
 
@@ -610,12 +600,12 @@ land)
 | 1 | W0.1–W0.3 instruments and baseline rows | — | 2 |
 | 2 | W1.1 summary instructions | — (can run beside step 1) | 1, small |
 | 3 | W2.1 wait-guard in warn mode | W0.2's matcher | 1 |
-| 4 | W1.2 the owner's words in the note | the `.gitignore` decision | 1 |
+| 4 | W1.2 private reminder | delivered in #480 | 1 |
 | 5 | W1.3 hand-off nudge | — | 1 |
 | 6 | W3.1–W3.2 preflight warnings | W0.3 | 1 |
 | 7 | W3.3 detach guidance | — | 1 |
 | 8 | W2.2 warn → deny | 7 days of W2.1 fires, 50 labelled | 1, small |
-| 9 | W1.4 NOW.md in five repositories | the owner's go | 5, one per repository |
+| 9 | W1.4 NOW.md in five repositories | verified | 4 PRs, 1 existing file |
 | 10 | W4.0 replay arm | — | 1 |
 | 11 | W4.1–W4.6 relocations | the owner's yes, W4.0, the spend | 1 per group |
 
@@ -633,8 +623,8 @@ Every PR goes the usual way:
 - **Measuring output quality or rework.** The owner closed it on 2026-12-12.
 - **Deleting or retiring any hook, skill or rule** (#238, #245). Relocation only.
   A preventive guard is never retired for firing zero times.
-- **The PreCompact prompt-hook removal.** It is an open owner decision in
-  `TODO.md`, and this goal leaves it alone.
+- **The PreCompact prompt.** #480 removed it and retained the deterministic
+  shell snapshot and restore path.
 - **The context-window trial (#175).** Its own `TODO.md` item decides the
   default. W0.1's numbers feed it.
 - **The skill listing (18.5k tokens).** It is tracked under "2026-09-20 skill
