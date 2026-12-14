@@ -10,8 +10,8 @@ refit computes and what a lookup reads:
   items that ran at least t, log-interpolated between grid points, and
   ``BEYOND`` past 4 h or where fewer than ``MIN_N`` past items survived;
 - the fit: every main-thread transcript of the last 30 days, through the same
-  ``Timeline`` the live estimate reads, into one grid for tasks and one for
-  background jobs.
+  ``Timeline`` the live estimate reads, into grids for tasks, pooled background jobs
+  and Workflows with enough history at the elapsed checkpoint.
 
 Its guards are checked by task-eta.py's --self-test, which this file runs
 when executed with --self-test.
@@ -85,6 +85,15 @@ def lookup(model, kind, elapsed_s):
     return {'p25': q[0], 'p50': q[1], 'p75': q[2], 'n': n}
 
 
+def background_range(model, kind, elapsed_s):
+    """Use Workflow survivors when supported. Other jobs and older fits use the pool."""
+    if kind == 'workflow':
+        estimate = lookup(model, 'workflow', elapsed_s)
+        if isinstance(estimate, dict):
+            return estimate
+    return lookup(model, 'bg', elapsed_s)
+
+
 def load_model(path):
     """The model, or None when it is missing, unreadable or of another version or grid."""
     try:
@@ -143,7 +152,7 @@ def fit_model(roots=None, now=None):
     roots = transcripts.default_roots() if roots is None else [Path(r) for r in roots]
     files = transcripts.find_transcripts(roots, FIT_WINDOW_DAYS)
     seen = set()
-    tasks, bgs = [], []
+    tasks, bgs, workflows = [], [], []
     n_files = n_errors = 0
     for p in files:
         try:
@@ -162,6 +171,8 @@ def fit_model(roots=None, now=None):
             if ('bg', slug, launch, kind) not in seen:
                 seen.add(('bg', slug, launch, kind))
                 bgs.append(d)
+                if kind == 'workflow':
+                    workflows.append(d)
     return {
         'version': MODEL_VERSION, 'grid_s': GRID_S, 'min_n': MIN_N, 'horizon_s': HORIZON_S,
         'fitted_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)),
@@ -169,6 +180,7 @@ def fit_model(roots=None, now=None):
         'episode': {'p0_median_s': sorted(tasks)[len(tasks) // 2] if tasks else None,
                     'n_items': len(tasks), 'global': survival_grid(tasks)},
         'bg': {'n_items': len(bgs), 'global': survival_grid(bgs)},
+        'workflow': {'n_items': len(workflows), 'global': survival_grid(workflows)},
     }
 
 
