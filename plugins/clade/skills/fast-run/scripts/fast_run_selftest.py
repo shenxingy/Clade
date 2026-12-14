@@ -448,6 +448,7 @@ def load_holds_verify_and_gate_never_workers(root: Path) -> None:
         t = engine.state["tasks"]["a"]
         why = t.get("waiting_for") or ""
         if why.startswith("load:"):
+            check(not t.get("pushed_head") and not w.gh()["prs"], f"published under load at {t['phase']}")
             held.setdefault(t["phase"], why)
             host["load_per_cpu"] = 0.1
         elif (t.get("job") or {}).get("kind") == "verify":
@@ -495,11 +496,37 @@ def red_and_flaky_gates_go_back(root: Path) -> None:
     check("The repository gate is FLAKY" in prompts[2], "attempt 3 was not told the gate was flaky")
     heads = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
     check(len(heads) == 3 and len(set(heads)) == 3, f"the gate ran {len(heads)} times on {len(set(heads))} heads")
+    order = [ev["event"] for ev in events(run_dir)
+             if ev["task"] == "a" and ev["event"] in ("gated", "pushed", "pr-opened")]
+    check(order == ["gated"] * 3 + ["pushed", "pr-opened"], f"published an ungated head: {order}")
     # The red gate also gated a's base once (green: the brief above is what it always was); FLAKY never does.
     check([c["key"] for c in w.jsonl("ci-calls")].count("base") == 1, "the FAIL did not gate the base once")
     check(len([c for c in w.jsonl("gh-calls") if c["op"] == "create"]) == 1, "a second pull request was opened")
     task = ledger_task(run_dir, e, "a")
     check(task["status"] == "closed" and task["metadata"].get("clade_review"), "request-changes never reached the ledger")
+
+
+@scenario
+def publication_retries_after_gate(root: Path) -> None:
+    w = World(root, "retry-publish")
+    run_dir = w.start(w.plan([{"key": "a"}]))
+    offline = w.dir / "offline.git"
+    retried = False
+
+    def tick(engine: engines.Engine) -> None:
+        nonlocal retried
+        t = engine.state["tasks"]["a"]
+        if t["phase"] == "gating" and w.remote.exists() and not retried:
+            w.remote.rename(offline)
+        if (t.get("waiting_for") or "").startswith("push failed"):
+            check(t["phase"] == "landing" and not w.gh()["prs"], "push failure lost the gate or opened a PR")
+            offline.rename(w.remote)
+            t["not_before"] = 0
+            retried = True
+
+    e = w.run(run_dir, on_tick=tick)
+    check(retried and phases(e) == {"a": "merged"}, f"push retry did not land: {phases(e)}")
+    check(len(w.jsonl("ci-calls")) == 1 and len(w.gh()["prs"]) == 1, "retried the gate or duplicated the PR")
 
 
 @scenario
@@ -1001,6 +1028,8 @@ def partial_gate_blocks_without_opt_in(root: Path) -> None:
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check("macOS" in (e.state["tasks"]["a"]["reason"] or ""), f"reason {e.state['tasks']['a']['reason']}")
     check(not w.jsonl("land-calls"), "a PARTIAL gate reached land-pr")
+    check(not w.gh()["prs"] and w.git_remote("rev-parse", "--verify", e.state["tasks"]["a"]["branch"]).returncode,
+          "a PARTIAL gate published a branch or PR without opt-in")
 
 
 # ─── Unit checks ──────────────────────────────────────────────────────
