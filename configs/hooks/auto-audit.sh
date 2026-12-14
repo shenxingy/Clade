@@ -84,7 +84,7 @@ run_auto_audit() {
     age=$(rule_age_days "${RULE_DATES[$i]}")
     local text="${RULE_TEXTS[$i]}"
     local line="${RULE_LINES[$i]}"
-    local domain="${RULE_DOMAINS[$i]}"
+    local domain="${RULE_TOPICS[$i]}"
 
     # REDUNDANT: already in CLAUDE.md, or already promoted and then archived
     # verbatim by /audit (rewritten into a path rule or prose). Checking
@@ -275,7 +275,7 @@ run_auto_audit() {
         local rh
         rh=$(rule_hash "${RULE_TEXTS[$i]}")
         if [[ "$rh" == "$hash" ]]; then
-          ineffective_warnings="${ineffective_warnings}  - [INEFFECTIVE] ${RULE_DOMAINS[$i]}: ${RULE_TEXTS[$i]:0:60}\n"
+          ineffective_warnings="${ineffective_warnings}  - [INEFFECTIVE] ${RULE_TOPICS[$i]}: ${RULE_TEXTS[$i]:0:60}\n"
         fi
       done
     done
