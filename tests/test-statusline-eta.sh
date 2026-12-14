@@ -428,20 +428,56 @@ fi
 section "The refit lock: five concurrent --json calls start one refit"
 
 rm -f "$MODEL" "$LOCK" "$FITLOG"
-export CLADE_TASK_ETA_FIT_DELAY=3       # the refit holds its lock this long before fitting
+# Pause only the detached --fit child after the real caller has acquired
+# the lock. Release it when all five readers have returned, regardless of
+# machine speed. The release timeout bounds a broken synchronous spawn.
+barrier="$SANDBOX/refit"
+mkdir "$barrier"
+cat > "$barrier/sitecustomize.py" <<'PY'
+import os
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1:3] == ["--fit", "--background"]:
+    root = Path(__file__).parent
+    (root / ("started-%d" % os.getpid())).touch()
+    deadline = time.monotonic() + 30
+    while not (root / "release").exists():
+        if time.monotonic() >= deadline:
+            (root / "expired").touch()
+            break
+        time.sleep(0.05)
+PY
+reader_pids=()
 for _ in 1 2 3 4 5; do
-  ej "$T20" "$FIX/wf.jsonl" &
+  (
+    export PYTHONPATH="$barrier"
+    ej "$T20" "$FIX/wf.jsonl"
+    [[ $RC -eq 0 && "$(band)" == "null" ]]
+  ) &
+  reader_pids+=("$!")
 done
-wait
+readers_ok=0
+for reader in "${reader_pids[@]}"; do
+  if wait "$reader"; then readers_ok=$((readers_ok + 1)); fi
+done
+i=0
+while [[ $i -lt 100 ]] && ! compgen -G "$barrier/started-*" >/dev/null; do
+  sleep 0.1; i=$((i + 1))
+done
 n_running=$(refits_running)
-wait_for_model
+touch "$barrier/release"
+model_ready=no
+if wait_for_model; then model_ready=yes; fi
 i=0; while [[ $i -lt 50 && "$(refits_running)" != "0" ]]; do sleep 0.1; i=$((i + 1)); done
-unset CLADE_TASK_ETA_FIT_DELAY
+n_started=$(find "$barrier" -name 'started-*' | wc -l | tr -d ' ')
 n_fits=$(grep -c "fit ok" "$FITLOG" 2>/dev/null)
-if [[ "$n_running" == "1" && "$n_fits" == "1" ]]; then
+if [[ "$readers_ok" == 5 && "$n_running" == 1 && "$n_started" == 1 && "$n_fits" == 1 \
+      && "$model_ready" == yes && ! -e "$barrier/expired" ]]; then
   pass "one refit ran, not five (running while held: $n_running, fits logged: $n_fits)"
 else
-  fail "one refit ran, not five" "running while held: $n_running, fits logged: ${n_fits:-0}"
+  fail "one refit ran, not five" "readers=$readers_ok running=$n_running started=$n_started fits=${n_fits:-0} model=$model_ready"
 fi
 
 # ─── Suite 6: slt eta, no python3, escapes ───────────────────────────
