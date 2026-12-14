@@ -60,7 +60,7 @@ fi
 description=$(python3 -c 'import json;print(json.load(open(".claude-plugin/plugin.json"))["description"])')
 actual_hooks=$(read_count Hooks)
 : "${actual_hooks:=0}"
-if [[ "$actual_hooks" -eq 0 ]] && printf '%s' "$description" | grep -qiE '[0-9]+ hooks'; then
+if [[ "$actual_hooks" -eq 0 ]] && grep -qiE <<<"$description" '[0-9]+ hooks'; then
   echo "check-cc-plugin-components: description advertises hooks but the loader resolved 0" >&2
   echo "  description: $description" >&2
   status=1

@@ -233,6 +233,13 @@ git -C "$D" add config.txt
 ( cd "$D" && HOME="$ISO" bash "$ISO/checks.sh" staged ) >/dev/null 2>&1
 assert_eq 1 $? "fallback ERE path (no redact.py) still detects the key"
 
+# A short first match followed by more data than fits in a pipe. An early
+# grep exit must not turn the producer's SIGPIPE into a clean verdict.
+awk 'BEGIN {for (i=0;i<20000;i++) print "a long tail of ordinary data",i}' >> "$D/config.txt"
+git -C "$D" add config.txt
+( cd "$D" && HOME="$ISO" bash "$ISO/checks.sh" staged ) >/dev/null 2>&1
+assert_eq 1 $? "fallback ERE keeps an early match in a large diff"
+
 # The underscore-key shape, through BOTH paths. redact.py grew this pattern
 # and checks.sh's inline ERE claims to mirror it — a claim that is only true
 # while something checks it.
