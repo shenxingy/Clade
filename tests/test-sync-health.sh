@@ -40,7 +40,7 @@ for CANDIDATE in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
   fi
 done
 
-TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0; TESTS_SKIPPED=0
+TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; NC='\033[0m'
 pass() { TESTS_RUN=$((TESTS_RUN + 1)); TESTS_PASSED=$((TESTS_PASSED + 1)); echo -e "  ${GREEN}✓${NC} $1"; }
 fail() {
@@ -50,8 +50,6 @@ fail() {
   [[ -n "${SH_MUTANT:-}" ]] && exit 1
   return 0
 }
-# A skip is never a pass: it is counted apart and named in the summary.
-skip() { TESTS_SKIPPED=$((TESTS_SKIPPED + 1)); echo -e "  ${YELLOW}SKIP${NC} $1"; }
 section() { echo ""; echo -e "${YELLOW}━━━ $1 ━━━${NC}"; }
 assert_eq() {
   if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3" "got '$1', want '$2'"; fi
@@ -68,6 +66,7 @@ assert_not_contains() {
 assert_empty() {
   if [[ -z "$1" ]]; then pass "$2"; else fail "$2" "output: $(head -8 <<< "$1")"; fi
 }
+
 
 if ! command -v git >/dev/null 2>&1; then
   echo "git is required for the sync-store fixtures" >&2
@@ -703,8 +702,18 @@ printf '%s %s\n' "$1" "$2" >> "$HOME/limits"
 exit 124
 EOF
   chmod +x "$bin/date" "$bin/timeout"
-  run_health "$H" PATH="$bin:$PATH" CLADE_SYNC_GIT_TIMEOUT=10 CLADE_SYNC_HEALTH_BUDGET=5 >/dev/null
-  assert_eq "$(head -n 1 "$H/limits" 2>/dev/null)" "3 git" "the first probe receives only the three seconds left"
+  # Select both executable names even on hosts that ship neither. Keep
+  # the real hung-probe and watchdog tests in t_robustness.
+  local cmd
+  for cmd in bash awk dirname grep head hostname sed stat wc git sleep tr; do
+    ln -s "$(command -v "$cmd")" "$bin/$cmd"
+  done
+  for cmd in timeout gtimeout; do
+    if [[ "$cmd" == gtimeout ]]; then mv "$bin/timeout" "$bin/gtimeout"; fi
+    rm -f "$H/started" "$H/limits"
+    run_health "$H" PATH="$bin" CLADE_SYNC_GIT_TIMEOUT=10 CLADE_SYNC_HEALTH_BUDGET=5 >/dev/null
+    assert_eq "$(head -n 1 "$H/limits" 2>/dev/null)" "3 git" "$cmd receives the three seconds left for git"
+  done
 }
 
 t_robustness() {
@@ -901,13 +910,7 @@ if [[ -z "${SH_SKIP_MUTATIONS:-}" ]]; then
   # Each mutant is $MUT_DIR/mN/sync-health.sh, so ../scripts is shared by all.
   cp "$REPO_ROOT/configs/scripts/memory-lint.py" "$REPO_ROOT/configs/scripts/redact.py" "$MUT_DIR/scripts/"
   NMUT=0
-  MUT_NAMES=(); MUT_EXPECT=(); MUT_ONLY=(); MUT_NEEDS=()
-  # A guard on a branch this host never takes cannot turn the suite red here:
-  # the optional sixth argument names a predicate for that branch, and a
-  # mutation whose predicate fails is reported as SKIP, never as a pass.
-  # Stock macOS has neither timeout nor gtimeout; Linux has no gtimeout.
-  has_timeout() { command -v timeout >/dev/null 2>&1; }
-  has_only_gtimeout() { ! has_timeout && command -v gtimeout >/dev/null 2>&1; }
+  MUT_NAMES=(); MUT_EXPECT=(); MUT_ONLY=()
   mutation() {
     local expect=$1 name=$2 only=$3 dir="$MUT_DIR/m$NMUT"
     if ! SH_A="$4" SH_R="$5" awk '
@@ -927,7 +930,7 @@ if [[ -z "${SH_SKIP_MUTATIONS:-}" ]]; then
     mkdir -p "$dir/lib"
     mv "$dir.sh" "$dir/sync-health.sh"
     cp "$REPO_ROOT/configs/hooks/lib/sync-push-backoff.sh" "$dir/lib/sync-push-backoff.sh"
-    MUT_NAMES[NMUT]=$name; MUT_EXPECT[NMUT]=$expect; MUT_ONLY[NMUT]=$only; MUT_NEEDS[NMUT]=${6:-}
+    MUT_NAMES[NMUT]=$name; MUT_EXPECT[NMUT]=$expect; MUT_ONLY[NMUT]=$only
     NMUT=$((NMUT + 1))
   }
 
@@ -1060,10 +1063,10 @@ else'
       notice "$MEMORY_LINT_LINE"'
   mutation red "the repository guard" robustness \
     'if [[ "$IS_REPO" == "true" ]]; then' 'if true; then'
-  mutation red "the git timeout" robustness \
-    '    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_timeout
-  mutation red "the gtimeout git timeout" robustness \
-    '    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_only_gtimeout
+  mutation red "the git timeout" "clamp robustness" \
+    '    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"'
+  mutation red "the gtimeout git timeout" "clamp robustness" \
+    '    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"'
   mutation red "the per-probe clamp to the remaining budget" "clamp robustness" \
     '  [[ "$limit" -le "$remaining" ]] || limit="$remaining"' '  :'
   mutation red "naming the limit that fired" robustness \
@@ -1098,11 +1101,6 @@ else'
 
   I=0
   while [[ "$I" -lt "$NMUT" ]]; do
-    if [[ -n "${MUT_NEEDS[$I]}" ]] && ! "${MUT_NEEDS[$I]}"; then
-      skip "without ${MUT_NAMES[$I]}: NOT MEASURED, this host never takes that branch (${MUT_NEEDS[$I]} is false)"
-      I=$((I + 1))
-      continue
-    fi
     SH_HOOK="$MUT_DIR/m$I/sync-health.sh" SH_ONLY="${MUT_ONLY[$I]}" SH_SKIP_MUTATIONS=1 SH_MUTANT=1 \
       bash "$REPO_ROOT/tests/test-sync-health.sh" > "$MUT_DIR/m$I.log" 2>&1
     RC=$?
@@ -1125,9 +1123,6 @@ if [[ "$TESTS_FAILED" -eq 0 ]]; then
   echo -e "  ${GREEN}ALL PASSED${NC} ($TESTS_PASSED/$TESTS_RUN)"
 else
   echo -e "  ${RED}$TESTS_FAILED FAILED${NC} / $TESTS_PASSED passed / $TESTS_RUN total"
-fi
-if [[ "$TESTS_SKIPPED" -gt 0 ]]; then
-  echo -e "  ${YELLOW}SKIPPED${NC} $TESTS_SKIPPED (not measured on this host; not counted as passed)"
 fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 exit "$TESTS_FAILED"
