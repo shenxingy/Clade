@@ -10,10 +10,12 @@ import json
 import logging
 import os
 import re
+import runpy
 import subprocess
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
@@ -1050,8 +1052,51 @@ async def _get_minimax_usage() -> dict | None:
         return None
 
 
+@lru_cache(maxsize=1)
+def _usage_contract() -> dict:
+    # Load only the bundled producer, never code from a user's profile.
+    script = Path(__file__).resolve().parents[1] / "configs/scripts/claude-usage-watch.py"
+    return runpy.run_path(str(script))
+
+
+def _weekly_pace(profile: Path) -> dict | None:
+    try:
+        data = json.loads((profile / "usage-watch-cache.json").read_text())
+        contract = _usage_contract()
+        # The producer's _load_cache removes mismatches. This endpoint is read-only.
+        account = contract["_account_id"]()
+        if account is not None and data.get("_account") != account:
+            return None
+        at = data["_at"]
+        if type(at) not in (int, float) or not 0 <= time.time() - at < contract["CACHE_TTL"]:
+            return None
+        week = data["seven_day"]
+        usage = week["utilization"]
+        if type(usage) not in (int, float) or not 0 <= usage <= 100:
+            return None
+        reset = datetime.fromisoformat(week["resets_at"].replace("Z", "+00:00"))
+        remaining = (reset - datetime.now(timezone.utc)).total_seconds() / 86400
+        if not 0 < remaining <= 7:
+            return None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+        return None
+
+    elapsed = (7 - remaining) / 7 * 100
+    delta = round(usage - elapsed * contract["TARGET_RATE"], 1)
+    symbol = ["🥚", "🐣", "🐥", "🦢"][sum(abs(delta) >= cutoff for cutoff in (3, 8, 15))]
+    return {
+        "delta": delta,
+        "symbol": symbol,
+        "remaining": f"{remaining:.1f}d",
+        "usage_pct": round(usage, 1),
+        "elapsed_pct": round(elapsed, 1),
+    }
+
+
 def _get_usage() -> dict:
-    stats_file = Path.home() / ".claude" / "stats-cache.json"
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    profile = Path(override).expanduser() if override else Path.home() / ".claude"
+    stats_file = profile / "stats-cache.json"
     today_str = date.today().isoformat()
     cutoff = datetime.now() - timedelta(hours=24)
 
@@ -1080,7 +1125,7 @@ def _get_usage() -> dict:
     today_messages = 0
     today_sessions: set[str] = set()
     today_tool_calls = 0
-    projects_dir = Path.home() / ".claude" / "projects"
+    projects_dir = profile / "projects"
     if projects_dir.exists():
         for jsonl_file in projects_dir.rglob("*.jsonl"):
             try:
@@ -1133,35 +1178,9 @@ def _get_usage() -> dict:
         "total_sessions": total_sessions,
     }
 
-    # slt-style pace data from usage-watch cache
-    pace_file = Path.home() / ".claude" / "usage-watch-cache.json"
-    if pace_file.exists():
-        try:
-            pace_data = json.loads(pace_file.read_text())
-            usage_pct = pace_data.get("usage_pct", 0)
-            elapsed_pct = pace_data.get("elapsed_pct", 0)
-            delta = round(usage_pct - elapsed_pct * 0.95, 1)
-            remaining_d = pace_data.get("remaining_days", 0)
-            # Bird theme symbols: egg/chick/bird/swan
-            symbols = ["🥚", "🐣", "🐥", "🦢"]
-            abs_delta = abs(delta)
-            if abs_delta < 3:
-                symbol = symbols[0]
-            elif abs_delta < 8:
-                symbol = symbols[1]
-            elif abs_delta < 15:
-                symbol = symbols[2]
-            else:
-                symbol = symbols[3]
-            result["pace"] = {
-                "delta": delta,
-                "symbol": symbol,
-                "remaining": f"{remaining_d:.1f}d" if remaining_d else "?",
-                "usage_pct": round(usage_pct, 1),
-                "elapsed_pct": round(elapsed_pct, 1),
-            }
-        except Exception:
-            pass
+    pace = _weekly_pace(profile)
+    if pace is not None:
+        result["pace"] = pace
 
     return result
 

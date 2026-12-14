@@ -131,7 +131,7 @@ if [[ -f "$LIBDIR/rule-effectiveness.sh" && -f "$LIBDIR/rule-utils.sh" ]]; then
       [[ -z "$local_hash" ]] && continue
 
       # If this domain had no corrections → rule is working (hit)
-      if ! echo "$CORRECTION_DOMAINS" | grep -qF "$local_domain" 2>/dev/null; then
+      if ! grep -qF -- "$local_domain" <<<"$CORRECTION_DOMAINS" 2>/dev/null; then
         record_rule_hit "$local_hash" 2>/dev/null
       fi
     done
