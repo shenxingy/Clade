@@ -10,6 +10,8 @@ and broken meta, and records outside the window, undated and without usage.
 from __future__ import annotations
 
 MUTATIONS: dict[str, list[tuple[str, str, str]]] = {"configs/scripts/context-census.py": [
+    ("main session report missing from JSON", '"session_summary": census.main_sessions.summary()',
+     '"session_summary": {}'),
     # The window and the split.
     ("the window by record time — a call before --since counted",
      "            if not self.start <= when < self.end:\n",

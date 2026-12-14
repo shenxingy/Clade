@@ -23,24 +23,19 @@ Run `python3 configs/scripts/todo.py` for counts and source lines. Use
 then use `--archive YYYY-MM-DD` to move checked items to a new dated file.
 Review both files together. Checked parents with open children stay here.
 
-- [ ] 🟠 **W0.1 `context-census.py` per session.** Compactions per main session
-  (buckets 0/1/2/3–5/6–10/11+, interactive and headless apart), session span,
-  first-reply context, `/handoff` and `/pickup` uses, tool-result text by tool
-  and Bash output by size and command. Self-test plus a mutation per guard.
-  Done when it reproduces the frozen 2026-12-13 figures (176 interactive
-  sessions, 1,813 compactions, 37 with 11 or more; 85.0% Bash) on the same
-  transcripts. Goal § [W0](docs/goals/2026-12-13-harness-friction.md#w0--measure-first).
-- [ ] 🟠 **W0.2 `workflow-scorecard.py --polls` across sessions, with one shared
-  matcher.** Polls by kind, repeats of one target within 15 minutes, and the
-  poll turns' processed tokens and share. The matcher is one module that W2.1's
-  hook imports. Done when it reproduces 21,159 polls of 145,753 Bash calls,
-  5,701 repeats and the 13.3% token share on the same transcripts.
-- [ ] 🟡 **W0.3 Workflow script shape per run.** A `shape` field (pipeline only,
-  `parallel()` only with one call or two or more, both, serial) read from the
-  launching script, kept in the ledger, plus a weekly list of the 10 worst runs
-  with the unit that ran alone. Done when the 479-run table in the goal
-  reproduces. The ledger has had nothing appended since its seed (owner item
-  "schedule the run ledger"), so the baseline row is written by hand.
+- [ ] 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
+  the two HTML comments with the keep/drop block drafted in the goal (main
+  thread only, under 2,000 characters). A test runs the real hook, and deleting
+  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
+  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
+- [ ] 🟠 **W2.1 Wait-guard, warn mode.** A PreToolUse Bash hook for the main
+  thread and headless workers, using W0.2's matcher. On a repeat of one target
+  (a background task's `.output`, a log `tail`, `gh pr checks` or `gh run
+  view`), or on a foreground `until`/`while … sleep` loop, it adds the matching
+  alternative: wait for the notice, Monitor, or `land-pr.py` and mainline-ci.
+  It keeps per-session state under the runtime directory and adds under 50 ms
+  per call; it fails open. Subagents keep `pre-tool-guardian.sh`'s 270 s rule.
+  Goal § [W2](docs/goals/2026-12-13-harness-friction.md#w2--agents-poll-instead-of-waiting-for-a-signal).
 
 ## Needs the owner — reconciled 2026-11-06
 
@@ -2265,13 +2260,30 @@ what is wrong, the fix, and the numbers that say it is fixed. The open items are
 here; the goal file carries no checkboxes. Order: W0 first, then W1 and W2, W3,
 and W4 last on the owner's yes. Nothing in it deletes a hook, skill or rule (#238).
 
-W0 is in the [execution queue](#execution-queue).
+W1.1 and W2.1 are in the [execution queue](#execution-queue). W0 shipped
+with a [matched-window replay](docs/goals/2026-12-13-harness-friction.md#w0-replay).
+The exact transcript cut was never saved. On a common UTC cutoff both
+instruments matched the original scripts. All 479 frozen runs matched.
 
-- [ ] 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
-  the two HTML comments with the keep/drop block drafted in the goal (main
-  thread only, under 2,000 characters). A test runs the real hook, and deleting
-  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
-  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
+- [x] 🟠 **W0.1 `context-census.py` per session.** Compactions per main session
+  (buckets 0/1/2/3–5/6–10/11+, interactive and headless apart), session span,
+  first-reply context, `/handoff` and `/pickup` uses, tool-result text by tool
+  and Bash output by size and command. Self-test plus a mutation per guard.
+  Done when it reproduces the frozen 2026-12-13 figures (176 interactive
+  sessions, 1,813 compactions, 37 with 11 or more; 85.0% Bash) on the same
+  transcripts. Goal § [W0](docs/goals/2026-12-13-harness-friction.md#w0--measure-first).
+- [x] 🟠 **W0.2 `workflow-scorecard.py --polls --summary` across sessions, with one shared
+  matcher.** Polls by kind, repeats of one target within 15 minutes, and the
+  poll turns' processed tokens and share. The matcher is one module that W2.1's
+  hook imports. Done when it reproduces 21,159 polls of 145,753 Bash calls,
+  5,701 repeats and the 13.3% token share on the same transcripts.
+- [x] 🟡 **W0.3 Workflow script shape per run.** A `shape` field (pipeline only,
+  `parallel()` only with one call or two or more, both, serial) read from the
+  launching script, kept in the ledger, plus a weekly list of the 10 worst runs
+  with the unit that ran alone. Done when the 479-run table in the goal
+  reproduces. The ledger has had nothing appended since its seed (owner item
+  "schedule the run ledger"), so the baseline row is written by hand.
+
 - W1.2, the owner's own words in the compaction note: the existing item "Put
   what the user asked into the compaction note, mechanically" (§ 2026-10-26
   radar sweep follow-ups), with its provenance item "The compaction note's
@@ -2294,14 +2306,6 @@ W0 is in the [execution queue](#execution-queue).
   main-thread tool-result text (sed 24.0%, git 15.1%, cat 10.7%). Design a
   nudge toward `Explore` or `wf-reader` only if reading still dominates once
   W1.1–W1.3 are in.
-- [ ] 🟠 **W2.1 Wait-guard, warn mode.** A PreToolUse Bash hook for the main
-  thread and headless workers, using W0.2's matcher. On a repeat of one target
-  (a background task's `.output`, a log `tail`, `gh pr checks` or `gh run
-  view`), or on a foreground `until`/`while … sleep` loop, it adds the matching
-  alternative: wait for the notice, Monitor, or `land-pr.py` and mainline-ci.
-  It keeps per-session state under the runtime directory and adds under 50 ms
-  per call; it fails open. Subagents keep `pre-tool-guardian.sh`'s 270 s rule.
-  Goal § [W2](docs/goals/2026-12-13-harness-friction.md#w2--agents-poll-instead-of-waiting-for-a-signal).
 - [ ] 🟡 **W2.2 Warn → deny, after 7 days.** Label 50 fires. If at least 90%
   were real polls, deny a repeat of one target within 5 minutes, naming the
   alternative. Otherwise fix the matcher and warn another week. Targets, 30
