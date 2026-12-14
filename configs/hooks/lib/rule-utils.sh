@@ -31,6 +31,39 @@ rule_category() {
   esac
 }
 
+# Read a NUL-separated prompt and candidates. Return the best zero-based
+# index only on a nonempty overlap. Line-based comm matched two empty lines
+# after tr dropped Chinese text. Use Unicode words and Han trigrams instead.
+rule_best_overlap() {
+  python3 -I -c '
+import re
+import sys
+
+common = set("this that have with from when then they your what into will should would could instead again wrong".split())
+
+def terms(text):
+    found = set()
+    for word in re.findall(r"[^\W_]+", text.casefold()):
+        for token in re.findall(r"[一-鿿]+|[^一-鿿]+", word):
+            if "一" <= token[0] <= "鿿":
+                found.update(token[i:i+3] for i in range(len(token) - 2))
+            elif len(token) >= 4 and token not in common:
+                found.add(token)
+    return found
+
+prompt, *rules = sys.stdin.buffer.read().decode("utf-8", "replace").split("\0")
+keys = terms(prompt)
+best = 0
+index = None
+for i, rule in enumerate(rules):
+    score = len(keys & terms(rule))
+    if score > best:
+        index, best = i, score
+if index is not None:
+    print(index)
+'
+}
+
 parse_rules() {
   local file="${1:-}"
   RULE_DATES=()

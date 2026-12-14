@@ -463,25 +463,24 @@ source "$LIBDIR/rule-utils.sh" 2>/dev/null || true
 
 # Check if a rule already exists for this domain → rule miss (only the best match)
 # Only record one miss per correction to avoid inflating miss rates for busy domains
-_BEST_MATCH_HASH=""
-_BEST_MATCH_SCORE=0
+_candidates=()
 for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "$PROJECT/.claude/corrections/rules.md"; do
-  [[ -f "$rf" ]] || continue
+  [[ -f "$rf" && "$DOMAIN" != unknown ]] || continue
   parse_rules "$rf" 2>/dev/null || continue
   for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
-    if [[ "$DOMAIN" != unknown && "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
-      # Score: count overlapping words between rule text and correction prompt
-      _rule_words=$(echo "${RULE_TEXTS[$_i]}" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '\n' | awk 'length>=4 && !/^(this|that|have|with|from|when|then|they|your|what|into|will|should|would|could|instead|again|wrong)$/' | LC_ALL=C sort -u)
-      _prompt_words=$(echo "$PROMPT" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '\n' | awk 'length>=4 && !/^(this|that|have|with|from|when|then|they|your|what|into|will|should|would|could|instead|again|wrong)$/' | LC_ALL=C sort -u)
-      _overlap=$(LC_ALL=C comm -12 <(echo "$_rule_words") <(echo "$_prompt_words") 2>/dev/null | wc -l | tr -d ' ')
-      if [[ "${_overlap:-0}" -gt "$_BEST_MATCH_SCORE" ]]; then
-        _BEST_MATCH_SCORE="$_overlap"
-        _BEST_MATCH_HASH=$(rule_hash "${RULE_TEXTS[$_i]}" 2>/dev/null)
-      fi
+    if [[ "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
+      _candidates+=("${RULE_TEXTS[$_i]}")
     fi
   done
 done
-[[ -n "$_BEST_MATCH_HASH" ]] && record_rule_miss "$_BEST_MATCH_HASH" 2>/dev/null
+if (( ${#_candidates[@]} )); then
+  # Score all candidates together. Never put the owner's prompt on argv.
+  _best=$(printf '%s\0' "$PROMPT" "${_candidates[@]}" | rule_best_overlap 2>/dev/null)
+  if [[ "$_best" =~ ^[0-9]+$ ]]; then
+    _hash=$(rule_hash "${_candidates[$_best]}" 2>/dev/null)
+    [[ -n "$_hash" ]] && record_rule_miss "$_hash" 2>/dev/null
+  fi
+fi
 
 # ─── Conversation-mode projects ──────────────────────────────────────
 # A repository that is a conversation rather than a codebase declares it with

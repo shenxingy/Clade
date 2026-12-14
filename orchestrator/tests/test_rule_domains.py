@@ -83,3 +83,15 @@ def test_learning_uses_explicit_metadata_or_unknown(fixture):
 clade_project_rules "$PWD"''', "test", CONFIG / "hooks").strip()
     source = Path(path).read_text()
     assert "backend__tooling (learning)" in source and "unknown__tooling (learning)" in source
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("不对，你看错了", False),
+    ("不对，版本号校验还是失败了", True),
+])
+def test_unicode_requires_real_overlap(fixture, text, expected):
+    run, _, store = fixture
+    (store / "rules.md").write_text("- [2026-01-02] cli__version (edge-case): 核实版本号校验流程\n")
+    run(CONFIG / "hooks/correction-detector.sh", text=json.dumps({"prompt": text, "session_id": "zh"}))
+    evidence = store / "rule-effectiveness.json"
+    assert bool(evidence.exists() and json.loads(evidence.read_text())) == expected
