@@ -12,6 +12,14 @@
 > workstream in flight. When every target below is measured, record the outcome
 > at the top of this file; from then on it is history.
 
+## Observation window on 2026-12-14
+
+At 20:13 UTC there were 11 main-thread summary events since installation
+at 08:16 UTC. Scoring requires the first 20 summaries, including at least
+18 that state both the goal and delivery state. Event counts alone cannot
+establish that. The seven-day waits for poll and fan-out measurements
+are still open. Keep the [targets](#what-fixed-looks-like) unchanged.
+
 ## Contents
 
 - [Bottom line](#bottom-line)

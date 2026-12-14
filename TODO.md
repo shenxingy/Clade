@@ -1,5 +1,7 @@
 # TODO — Clade
 
+[Review outcomes and duplicate entries](docs/archive/TODO-review-2026-12-14.md)
+
 [Closed entries through 2026-12-14](docs/archive/TODO-2026-12-14.md)
 
 [Closed entries through 2026-12-13](docs/archive/TODO-2026-12-13.md)
@@ -32,27 +34,19 @@ lists **Evidence** items waiting for a sample, host or trigger. All other
 open work is in `--lane backlog`. Combine any filter with `--json` for the
 full text and line numbers. A parent can have children in other lanes.
 
-- [ ] 🟡 **The 51 revert records the edit signal does not cover.** 22 restore a
-  file edited in an EARLIER tool call, then re-run the tests (a probe split
-  across calls — needs the shadow's write time vs the last user turn, not the
-  command text); 14 bare "restore and confirm clean" commands; 5 `git restore
-  --staged` without `--worktree`/`-W`, which change no file and should not
-  match `REVERT_PATTERNS` at all (small: exclude in `rd_is_revert_segment` and
-  the top-level match, with a test).
-  **2026-12-14** — The existing rd_restore_index_only filter and test-correction-pairing.sh already exclude unstaging. The case passed. Cross-call probes and bare restores still need evidence before reclassification.
-- [ ] 🟡 **No evidence gate before a correction becomes a promoted rule.** The
-  unattended promoter is `configs/hooks/auto-audit.sh`: 14 days, the root-cause
-  allowlist `rule_earns_promotion`, and 2+ projects on the cross-project path; no
-  incident count or disprove pass. The claude.dev verification post (2026-11-16)
-  asks that a rule recur in at least two PRs, be identifiable from a diff, and
-  survive three agents trying to disprove it. Workable split: `auto-audit.sh`
-  withholds a rule with fewer than two linked incidents, and `/audit` runs the
-  disprove pass. First, specify how a `rules.md` line links to its
-  `history.jsonl` records; today a line is only `- [date] domain (root-cause):
-  text`. Neighbours: the items 'Most "explicit corrections" are not
-  corrections', 'Promoted rules have no half-life' and 'Corrections never become
-  checks'.
-  **2026-12-14** — Start with a read-only link from one candidate rule to its source records. Test the missing and ambiguous cases before changing automatic promotion.
+- [ ] 🟡 **Compare paired fixtures for the remaining guardian disagreements.**
+  A past replay found 160 disagreements in 20,111 commands. Of those,
+  48 involved a missing Codex self-termination check. eb019712 added
+  that check. A fresh replay found 73 differences, including 43 warnings
+  in the shell hook only. Separate intended differences from defects.
+  Pin each defect with a synthetic pair before changing how either hook
+  treats newlines, quoted data or heredocs.
+  See the [original breakdown](#guardian-replay-baseline).
+- [ ] 🟡 **Establish an independent reference for evidence verification.**
+  A disposable worker could open the task database for writing. Define
+  where to keep an independent digest and who can update it. Test that
+  a replaced record is rejected even if the local chain is internally
+  consistent. See the [scope](#evidence-store-boundary).
 
 ## Needs the owner — reconciled 2026-11-06
 
@@ -194,18 +188,6 @@ Checked entries here have landed; unchecked entries remain active or
 conditional. Historical checkboxes below are completion evidence, not a second
 backlog.
 
-- [ ] 🟡 **Convergence is not proven, and round 6 says why.** Rounds 1-5 audited
-      the tree and found 61, 25, 34, - and 23; 43% of the last were siblings of
-      earlier fixes, which the sibling gate now catches mechanically. Round 6
-      changed the question and audited the SEVEN SCRIPTS WRITTEN THAT DAY, with
-      every finding independently refuted before counting. It confirmed 34.
-      New code carries defects at a rate manual review does not catch, and five
-      of the 34 were self-tests that could not fail — the exact class the day
-      was spent gating. Both structural answers are now in place
-      (`check-sibling-facts.py`, `test_self_tests_can_fire.py`). What is NOT
-      established is whether a second pass over the same scope, after fixes,
-      returns near zero. Run it before claiming convergence.
-
 - [ ] **Evidence** **Conditional watch:** add Beads-style agent-filed note-to-self entries
   only when measured loop-runner cross-iteration context loss recurs.
   *Condition checked 2026-08-29: not triggered — no such loss has been measured
@@ -278,7 +260,9 @@ re-running the gates.
       string is enough evidence to end a run. Referenced from the comment at the
       top of `orchestrator/reactions.py`.
 
-- [ ] **Owner** 🔵 Patrol reports are written and never read. `start.sh` writes `~/.claude/patrol-report-DATE.md` and nothing parses it back; `patrol_auto_ideas` was the flag for that missing ingestion and was deleted rather than left as a published lie. Re-propose with a real design.
+- [ ] **Owner** 🔵 **Decide whether to schedule patrol.** The proposed report
+      ingestion depended on a recurring source of findings. There is no
+      schedule outside the dormant orchestrator.
       **INVESTIGATED 2026-09-08 — the premise is inverted.** Nothing reads the
       report because it has never once been produced: no
       `~/.claude/patrol-report-*.md` has ever existed on this host and no
@@ -438,16 +422,33 @@ built is written and **unrun**.
   same shape (`curl -fsSL https://claude.ai/install.sh | bash`), so it needs an
   allowlist decision and a calibration run — and the 2026-09-07 ledger already
   records this guard failing in both directions from textual matching.
-- [ ] 🟡 **Most "explicit corrections" are not corrections.** Of the 45
-  `type:"explicit"` records 2026-09-21 → 09-28, by one reader's hand label, 14
-  reject or redirect something the agent did; the other 31 are approvals ("可以
-  直接往 main 提交"), questions ("代码在哪儿", "…对不对"), new task briefs and
-  pasted text. Only one class of false positive has been removed so far: worker
-  briefs, 2026-09-21. Every downstream count inherits the noise:
-  `session-scorecard.sh`'s per-rule misses, auto-audit's recurrence test, and
-  radar's own Lane C clusters. The matcher needs a labelled sample before it
-  changes; this week's 45 are a start. Not built: the matcher's vocabulary is
-  the whole behaviour, and changing it without a labelled set is a guess.
+- [ ] **Evidence** 🟡 **Label cross-call probes and bare restores.**
+  The historical 51 cases included 22 split probes, 14 bare restores and
+  five index-only operations. Unstaging is already excluded. #466 adds
+  `turn_shadow_hits` to count distinct restored paths edited since the
+  last prompt. A missing boundary yields null. Compare new records with
+  human labels before changing which restores count as corrections. Even
+  a same-turn edit can be a genuine rejection.
+- [ ] **Evidence** 🟡 **No evidence gate before a correction becomes a promoted rule.** The
+  unattended promoter is `configs/hooks/auto-audit.sh`: 14 days, the root-cause
+  allowlist `rule_earns_promotion`, and 2+ projects on the cross-project path; no
+  incident count or disprove pass. The claude.dev verification post (2026-11-16)
+  asks that a rule recur in at least two PRs, be identifiable from a diff, and
+  survive three agents trying to disprove it. Workable split: `auto-audit.sh`
+  withholds a rule with fewer than two linked incidents, and `/audit` runs the
+  disprove pass. c06ee64b checks a private map of exact rule and event
+  IDs to distinct PRs. See [the procedure](docs/configuration.md#check-the-evidence-for-a-rule).
+  No direct PR links were present in the legacy sample. Review two
+  independent incidents and try to disprove the candidate before enabling
+  a gate. Do not infer links from similar text or dates.
+- [ ] **Evidence** 🟡 **Measure correction precision and recall on new labels.**
+  In September 14 of 45 detector fires were hand-labelled rejections.
+  A later replay of 364 messages included 37 rejections. The detector
+  reached 66% precision and 51% recall after tuning on those messages.
+  This is an in-sample result. Before changing the matcher, run
+  `python3 tests/evals/correction_eval.py /private/holdout.jsonl` on
+  independently labelled turns, including non-fires. Keep raw examples
+  private. The tool in 7f0a3004 reports aggregate counts.
   **2026-11-07:** on the 20 latest correction-detector fires, 8 are corrections by
   hand label — Chinese task briefs and questions fire it — consistent with the
   measured 41–57%. The false fires are also written as `rule_text` into
@@ -480,7 +481,9 @@ that was built has been run.
     than the same text in code.
   - The precedent is still Hookify (2026-10-05): the directory trust dialog is
     the boundary. So the TODO line is a watch item, not a gap.
-- [ ] 🟡 **Repeated agent procedures never become scripts (radar 2026-11-02).**
+  This covers the source of the words. The separate W1.2 decision covers
+  where to persist them and which files Git must ignore.
+- [ ] **Evidence** 🟡 **Check whether automating a repeated procedure saves work.**
   The owner asked twice in two days:
   - 10-31, docforensics: "做成这个小工具…而不是每次都靠Agent单独做" ("make this
     into a small tool… rather than relying on an agent each time").
@@ -490,18 +493,17 @@ that was built has been run.
   **2026-12-14** — 00d699fcc7 adds the read-only first slice. Run harness-usage.py --procedures=PROJECT_SLUG --since 30 for triples shared by three or more sessions. The installed tool found nine triples across seven eligible sessions in a 30-day Clade sample. No unreadable, truncated or malformed inputs were reported. A with/without comparison is still needed before proposing a script.
 
   What we have and lack:
-  - `prompt-tracker` notices a re-typed user brief.
-  - Nothing notices the agent re-running the same multi-step tool sequence
-    across sessions.
+  - `prompt-tracker` notices repeated briefs. `harness-usage.py` now
+    reports repeated sequences of tool calls.
   - Field mechanism: SKILL-DISCO (arXiv:2606.26669) distills recurring trace
     subgraphs into "callable, executable, and verifiable procedural skills".
   - Its caution is arXiv:2610.34938 (`\retro`): "18 of 43 lint-related proposals
     recommended a practice regardless of what had happened". Of seven testable
     changes, "four showed no reduction".
 
-  So any miner needs a with/without check before it proposes a script. First
-  slice, read-only: cluster `Bash` command shapes per project across sessions,
-  and list the sequences seen in 3+ sessions.
+  Compare the same task with and without the candidate script. Count
+  successful results, elapsed time and manual corrections in both arms.
+
 ## 2026-09-23 artifact standard follow-ups (PR feat/artifact-skill)
 
 Study: [docs/research/2026-09-23-artifact-standard.md](docs/research/2026-09-23-artifact-standard.md).
@@ -514,14 +516,16 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       merge, so the live checkout had not pulled. Re-run
       `artifact-lint.py --survey` once it has and confirm the failure share
       drops below 5%.
-- [ ] Run `artifact-lint.py` in the publish path as a non-blocking WARN so a
-      page learns its findings at publish time, not in an audit.
-- [ ] Work-log template: 93 of 106 hub work-logs lack the four-label header,
+
+- [ ] **Owner** Work-log template: 93 of 106 hub work-logs lack the four-label header,
       now ordered Human TODO · Blockers · Now · Goal (it was Goal · Now · Human
       TODO · Blockers until 2026-11-22); ship the header in the protocol's page
       template.
+      The template belongs to the Hub publisher. Identify its owning
+      checkout and release path separately from Clade's preflight.
 - [ ] **Evidence** Measure reading, not only structure: page-level reads from the hub's
       access logs, so "legible at a glance" becomes a behaviour, not a claim.
+
 ## 2026-10-03 plugin validator pin follow-up
 
 - [ ] **Evidence** 🟡 **Resolve the plugin-root CLAUDE.md warning, then unpin the validator.**
@@ -534,6 +538,9 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       `check-ci-checklist.py`), or give the plugin its own source directory.
       Done when `claude plugin validate . --strict` exits 0 on the newest CLI and
       the pin is bumped.
+      **Rechecked 2026-12-14.** Local 2.1.331 reproduced the single root
+      warning. The component check now loads 150 skills and 40 agents.
+      Keep the pin until strict validation and component counts both pass.
 
 ## 2026-10-03 local-gate findings (from the conversation-mode delivery)
 
@@ -565,16 +572,18 @@ Queued below: what was not built and why.
   our own surface — `templates/settings.json` permissions and guardian rules
   accrete, nothing ever removes one. Not built: needs a deterministic
   rerun-the-task harness, which is the expensive half.
-- [ ] 🟡 **Verify evidence bundles sit outside worker-writable zones.**
-  Adversa's October digest reports harnesses (Claude Code, Codex, Antigravity,
-  OpenCode, Grok Build) let agents delete their own execution traces, and
-  frontier models do it unprompted — "logs the agent can write are not
-  evidence". Our evidence bundle is digest-chained by design (ledger
-  2026-08-15), but nobody has checked whether the chain anchor is writable by
-  the worker it records. Check: can a loop worker delete or rewrite its own
-  `logs/loop/` evidence without breaking the chain verification somewhere a
-  worker cannot touch?
-  **2026-12-14** — The shell loop writes ordinary logs. The separate orchestrator validates a digest chain in its task database. Its worker sandbox protects Git metadata. The 50 evidence and sandbox tests passed, but they establish no independent write barrier for the evidence store. An independent anchor remains open.
+
+### Evidence store boundary
+
+The shell loop writes ordinary logs. The orchestrator checks a digest
+chain in its task database. The 50 passing evidence and sandbox tests
+establish neither a separate anchor nor that a worker cannot replace it.
+On 2026-12-14 a Linux child using the worker's Landlock plan could open a
+synthetic loop log and the temporary task database for writing. The same
+child could not open the disposable Git config for writing. No bytes
+changed and the original evidence still verified. This checks permissions
+on a local fixture only. The [queue](#execution-queue) tracks the missing
+independent reference.
 
 ## 2026-10-12 radar sweep follow-ups
 
@@ -614,7 +623,7 @@ uncommitted edits sat in the checkout of an unrelated branch for four days. Queu
   (its mtime). The separate auto-audit promotion versus `/audit` scheduling
   decision stays in that section.
   **2026-12-14** — Choose the matching rule together with the shared vocabulary decision in Tech Debt before enabling the counter.
-- [ ] 🟡 **Promoted rules have no half-life.** 93 `[auto-promoted …]` lines in
+- [ ] **Owner** 🟡 **Promoted rules have no half-life.** 93 `[auto-promoted …]` lines in
   the global `~/.claude/CLAUDE.md` (462 lines). `/audit` retires a promoted rule
   only when a hook takes it over; `auto-audit.sh` archives `rules.md` lines
   after 60 days but never touches a promoted one. Osmani, "Audit your Agent
@@ -663,17 +672,23 @@ hook's output. Tallied over every transcript on the author's machine, it
 exposed two hooks that have delivered nothing (the command is now in
 `configs/skills/radar/SKILL.md`, Lane C).
 
-- [ ] 🟡 **The two guardians still disagree on 160 of 20,111 real commands,
-  all outside force push.** This is down from 192; the 2026-10-20 force-push
-  walk fixed 33 and introduced none of its own. What remains is older:
-  - the Codex mirror has no self-killing `pkill -f` rule (48);
-  - the two split `rm` statements differently around newlines and heredoc
-    bodies (59 where only the mirror blocks, 35 where only it rewrites, plus
-    smaller sets).
+### Guardian replay baseline
 
-  Fix: move the rm and pkill statement detection onto the same quote- and
-  heredoc-aware walk, in both guardians. Measure by replaying the same 20,111
-  commands; the extraction recipe is in this item's commit.
+The October comparison counted 59 delete commands blocked only by the
+mirror and 35 rewritten only there, plus smaller categories. Replay the
+original 20,111 inputs before reporting a change from that baseline.
+Commit 5f891330 gives the sampling recipe. If that private corpus is no
+longer available, label a fresh sample as a new baseline. The paired tests in
+`tests/test-pre-tool-guardian.sh` now cover self-terminating pkill commands.
+On 2026-12-14 both hooks read 2,921 distinct main-thread Bash inputs
+mentioning rm or pkill from the previous 30 days. No commands ran. The
+hooks differed on 73 inputs. Besides the 43 warnings, the shell hook alone
+blocked nine and rewrote seven, the Python hook alone rewrote five, and
+nine were rewritten differently. The sample includes mentions in plain
+text and uses a neutral working directory. It cannot establish a change
+from October or tell which verdict was correct.
+The remaining work is in the [execution queue](#execution-queue).
+
 - [ ] 🟡 **What the force-push walk still cannot see.** Measured on the fixed
   hooks, both guardians alike.
   - A push whose command or ref comes from a variable, a function or an
@@ -758,7 +773,7 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
 
 ### Silent failures (outcome)
 
-- [ ] 🟡 **Usage-limit nulls hide inside "completed" runs.** 90 agents (32
+- [ ] **Evidence** 🟡 **Usage-limit nulls hide inside "completed" runs.** 90 agents (32
   agent-h) died on usage limits (46 weekly, 44 five-hour). 64 of them were in 16
   runs reported `completed`, and at least one run (`wf_c0717cfa-12b`) shipped a
   judgement whose audit and critic the lead filled in alone.
@@ -769,6 +784,8 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
   would have deferred 77 of the 82 metered losses. Guidance half DONE
   2026-10-23 (`configs/CLAUDE.md` § Adaptive Delegation, "Workflow scripts").
   **2026-12-14** — 6573d74ead closes the dashboard gap. Projected per-run burn remains unavailable. The current gate warns on recent readings.
+  Revisit projected burn once an estimate is available before dispatch.
+  Keep the existing freshness checks and warnings until then.
   - [x] Prerequisite: `claude-usage-watch.py:28-29` read only the primary
     profile. Resolve it from `CLAUDE_CONFIG_DIR` and keep the 5-hour window.
     DONE 2026-10-23 — token, macOS Keychain item and cache now resolve from
@@ -1006,6 +1023,7 @@ Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
     claim refuted. `bounded-implementer.md` said nothing about its verifier being read-only, and
     the ledger's 239,334 Workflow API calls were 98.2% Opus 5.5 with no implement stage ever
     measured at another tier.
+    Part (b) below is the sole remaining decision for this experiment.
     - [x] (a) DONE 2026-11-06 (docs/bounded-implementer-readonly, #187): `bounded-implementer` and its
       Codex twin `clade_cheap_worker` now treat the verifier, the tests it runs and their
       fixtures as read-only, add test cases without weakening existing ones, and report a wrong
@@ -1160,22 +1178,15 @@ no-op tasks no longer check off goal items (#220), the loop's attempt ledger wit
 parking after 3 misses, and the `paper-reviewer` integrity audit (#221). Not done,
 deliberately:
 
-- [ ] **Evidence** 🟡 **`test-loop.sh` is red on macOS: 10 failures, 6 of them a test defect.**
-  The "Task Parsing — New Format" section re-implements the prompt extractor
-  instead of calling `get_task_prompt_new`. Its copy ends in GNU-only
-  `sed -e '1{/^$/d}'`, which BSD sed rejects ("extra characters at the end of d
-  command"), so the 6 prompt and name assertions fail on a Mac. The product's
-  extractor uses portable `awk 'NF{p=1} p'` and parses correctly. Fix: source
-  `run_tasks_common.sh` and test the real function. The other 4: `state_write`
-  and resume ×3 (not diagnosed), and `setsid not found` (macOS has no setsid; make it a
-  skip with a printed reason, not a fail). Measured identical on clean `main`.
-  **2026-12-14** — fa743afe90 uses the real parser and handles missing setsid. Diagnose state_write and resume on macOS.
-- [ ] **Evidence** 🔵 **Local `claude plugin validate . --strict` fails under Claude Code
-  2.1.319** on every checkout, including clean `main`: a new warning that
-  root `CLAUDE.md` is not loaded as plugin context, and `--strict` makes it an
-  error. `check-cc-plugin-components.sh` also resolves 0 agents locally. The
-  hosted job passed on #220 and #221, so it is version skew. Decide whether to
-  pin the CLI in the workflow, or move root `CLAUDE.md` out of the plugin's view.
+- [ ] **Evidence** 🟡 **Verify the loop suite on a native Mac after the portability fixes.**
+  Six of ten original failures came from a parsing fixture that depended
+  on GNU sed. The others involved state persistence, checkpoint recovery
+  and the absence of setsid.
+  **Rechecked 2026-12-14.** fa743afe90 covered parsing and missing setsid.
+  A Linux simulation rejecting GNU in-place sed reproduced the three state
+  failures. 86913465 uses the real JSON helpers and checkpoint recovery.
+  All 281 Linux checks passed. Run the suite on a native Mac before closing.
+
 - [ ] **Evidence** 🔵 **The Mac cannot run `ci-local.py`**: every job is `runs-on: ubuntu`, so
   it reports NOTHING RAN, and `~/.claude/fleet.conf` is absent on this Mac.
   aries was at load 84 on 32 cores, so #220–#222 used the hosted run as the
@@ -1327,7 +1338,7 @@ From `docs/research/2026-11-14-harness-weight.md`: what Anthropic, OpenAI and
 Google say about a heavy harness, read against Clade. The owner asked for research
 only and for nothing to be deleted; every item here proposes, none removes.
 
-- [ ] 🔵 **Sort the context-injecting hooks into rule vs preference, then measure
+- [ ] **Owner** 🔵 **Sort the context-injecting hooks into rule vs preference, then measure
   them.** Anthropic's Claude Code docs: a rule that "can't have exceptions" belongs
   in a hook; "if you have hooks for things that are only preferences, delete them
   and let Claude decide." Over 30 days (main thread, 467 transcripts) the
@@ -1336,6 +1347,11 @@ only and for nothing to be deleted; every item here proposes, none removes.
   `skill-suggest` 86, `workflow-preflight` 68, `prompt-tracker` 41; the Stop
   prompt hook judged 3,140 turn ends. A fire is not an effect. Label each one
   first, then put the preference ones into the half-life ablation as an arm.
+  For the opt-in comparison, remove suggestion text first
+  (`skill-suggest`, `prompt-tracker`, `post-tool-use-failure`). Keep state
+  restoration and rule delivery intact. Separate advice from enforcement
+  in mixed hooks before testing them. Use the same tasks and scoring as
+  the promoted-rule ablation. This is a proposed experiment only.
 - [ ] **Owner** 🔵 **State each instruction once.** The project CLAUDE.md says the general
   rules are "NOT repeated here", then repeats the 1500-line cap with the reason
   the global file retired ("Read tool default = 2000 lines"); the
@@ -1350,6 +1366,9 @@ only and for nothing to be deleted; every item here proposes, none removes.
   preflight fires after the script is written, not before, so rules that shape the
   script's design would arrive late; and the project CLAUDE.md "Code Rules" section
   points at the current location.
+  **W4.4.** Keep a preflight warning and load the full rules before writing
+  the script. Check delivery timing and replay against the two-net-solve floor
+  before moving the always-loaded instructions.
 - [ ] **Evidence** 🔵 **Re-run the harness-weight check at the next frontier model release.**
   Anthropic: "when a new model lands, it is generally good practice to
   re-examine a harness, stripping away pieces that are no longer load-bearing to
@@ -1392,13 +1411,6 @@ did not act on.
   GitHub stars is the other fame signal. It is not wired, although `github.com` is
   already on the cron's WebFetch allowlist. Measure what it adds over Hacker News
   before wiring it.
-- [ ] 🔵 **`docs/who-to-learn-from.md` is a month past its quarterly review.** It
-  was last reviewed 2026-07-15. Candidates from this pass:
-  - Jane Street's `agent_skills` (9.6k stars);
-  - Modern Web Guidance (skills from the Chrome, Edge, Firefox and MDN teams);
-  - NVIDIA OpenShell (now a CNCF project);
-  - Pi, which runs through the 2026-11-04 HN setup thread beside Claude Code and
-    Codex.
 
 ## 2026-10-26 radar sweep follow-ups
 
@@ -1432,7 +1444,7 @@ subagents; both profiles), and `skill-suggest.sh` has delivered
   is out of scope. Not built: user text lands in a project-local file that
   shows as untracked in several repos, so it needs redaction, a size bound and
   a `.gitignore` decision first.
-- [ ] 🟡 **Corrections never become checks.** TRACE (arXiv:2606.13174, June
+- [ ] **Evidence** 🟡 **Corrections never become checks.** TRACE (arXiv:2606.13174, June
   2026; deployable skill `tellonce`, MIT, Claude Code / Codex / Copilot CLI)
   mines corrections into atomic rules and compiles them into checks that must
   pass before an agent completes: a deterministic layer plus an optional
@@ -1451,7 +1463,9 @@ subagents; both profiles), and `skill-suggest.sh` has delivered
   replay a sample of promoted rules' original failures with and without the
   rule. Architectural after that (Stop-judge cost, false positives, loop
   guards), so BRAINSTORM-grade.
-- [ ] 🔵 **`stop-completeness-check` judges with the agent's own claim in
+  Use reviewed incident links and the same replay as the half-life check.
+  A reproduction without the rule is a prerequisite for a new check.
+- [ ] **Evidence** 🔵 **`stop-completeness-check` judges with the agent's own claim in
   view.** "Self-report leakage" (arXiv:2610.29609, GUI agents): withholding
   the agent's success report from the judge raised dangerous-misreport recall
   by 43.4 and 13.3 points on two judge models. Our Stop prompt hook's evaluator
@@ -1459,6 +1473,9 @@ subagents; both profiles), and `skill-suggest.sh` has delivered
   change: `tests/evals/stop_completeness_eval.py` with the final assistant
   message withheld vs shown. Withholding would need a command or agent hook
   that builds its own view.
+  **2026-12-14.** #464 provides `--compare-final --dry-run` for all 33
+  scenarios. With the defaults each arm schedules 99 judgements. The live
+  comparison still requires quota. Compare false alarms as well as recall.
 - [ ] **Evidence** 🔵 **`skill-suggest.sh` now delivers; measure its precision.** Since
   #139, 2026-10-19 → 10-26: 43 "Test file edited", 31 frontend-design, 25 "/cso",
   19 "install.sh", 7 "/seo schema". Two misfires seen in this run, both
@@ -1537,17 +1554,17 @@ radar branch conflicts with `main` in TODO.md (see the first item).
 
 Found while porting and landing the four radar branches (#247-#256 and this PR).
 
-- [ ] 🔵 **Two nvm shapes `ci-local.py`'s npm prefix still gets wrong** (#278).
-  A step that hides nvm's stderr and has no `-e` runs with the job's prefix
-  on another node and prints no note. A step that loads nvm where its text
-  does not show it (a script it calls) and is not safe to run twice fails
-  here and passes on a runner: the redo meets its first attempt's side
-  effects. No workflow under `~/projects` hits either (213 scanned,
-  2026-11-25). Candidate (round-5 review): put the job prefix under
-  `$NVM_DIR`, where nvm does not refuse it, at the cost of a job directory a
-  crash leaves in `~/.nvm`.
-  Also unverified: the Windows prefix-root PATH entry (alexxe unreachable),
+- [ ] 🔵 **Check dynamic nvm loads before replaying a CI step** (#278).
+  a8310436 checks direct shell entrypoints for a literal nvm.sh setup.
+  Those steps use the same exception as an inline load. Both a silent
+  refusal and a single-use mkdir were reproduced and fixed for those
+  entrypoints.
+  Dynamic paths, nested scripts and pipelines can still hide a refusal or
+  repeat side effects. Preserve npm isolation for ordinary steps and keep
+  workflow-selected prefixes authoritative.
+  Also unverified are the Windows prefix-root PATH entry
   and pnpm/yarn globals, which the prefix does not cover.
+
 ## 2026-11-19 task-ETA and bottleneck follow-ups
 
 From [docs/research/2026-11-19-cc-eta-and-bottlenecks.md](docs/research/2026-11-19-cc-eta-and-bottlenecks.md).
@@ -1563,27 +1580,26 @@ base rate), so the estimate goes on the statusline as a range.
     the survival model for `--json`. Split the fit and the tail reader into a
     `configs/scripts/lib/` module before the next change to it.
     Done 2026-12-08 (#406): split into `configs/scripts/task_eta_tail.py` and
-    `task_eta_fit.py`; `task-eta.py` is 1,104 lines on 2026-12-09. The bullets
-    below stay open.
+    `task_eta_fit.py`; `task-eta.py` is 1,104 lines on 2026-12-09. The notes
+    below separate later fixes from unresolved work.
   - One model per config dir: profiles that share one `settings.json` each
     refit the same roots (up to five identical refits a day, 6.3 s each on
     450 transcripts). Share one model file across profiles.
-  - The background band pools Bash, Agent, Monitor and Workflow durations
-    (806 of 1,039 test items were Bash), so a Workflow's range is mostly Bash
-    history. Fit per kind once each kind has enough items.
+  - f8e839c5 uses Workflow history for Workflow estimates when at least
+    20 matching jobs survived the elapsed checkpoint. On a chronological
+    80/20 split of 6,884 jobs, 40 of 101 Workflows still running at 15
+    minutes had estimates within a factor of two, up from 23 with pooling.
+    Bash and Agent did not improve consistently. Keep those pooled unless
+    new data support
+    a split. Monitor still reports its declared bound.
   - A session killed mid-turn has no `turn_duration` record and reads as active
     (8 of about 170 finished interactive transcripts), so on resume it shows
     "beyond history" until the next prompt. Jobs killed at session exit (14 of
     about 3,500) stay in flight for up to 24 h.
-  - Untested edges: a final line over the 32 MB tail cap blanks the segment at
-    about 300 ms (longest real line 1.3 MB); invalid UTF-8 inside a prompt line
-    drops that prompt (the self-test writes its garbage line in text mode, so
-    it never tests invalid bytes); the `+` suffix has no self-test check.
-  - Two self-test mutations print the intended FAIL and then crash with a
-    KeyError. They are red for the right reason, but should end in a clean FAIL
-    list.
-  - The five-call lock case in `tests/test-statusline-eta.sh` relies on
-    `CLADE_TASK_ETA_FIT_DELAY=3` outlasting five calls on a loaded host.
+  - 2bbf9831 covers a record larger than the tail cap, the next intact
+    prompt, malformed UTF-8, the lower-bound suffix and two mutations
+    that used to crash after an assertion failed. #465 synchronizes the
+    five-reader lock check without a fixed fit delay.
   - The slt skill's `when_to_use` now says "eta" and "time left". Watch
     whether it attracts unrelated ETA questions.
 
@@ -1595,7 +1611,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
 
 **Skill selection and listing** (sweep note §1)
 
-- [ ] 🟡 **Claude Code skips heavyweight process skills it lists.** On 16
+- [ ] **Evidence** 🟡 **Claude Code skips heavyweight process skills it lists.** On 16
   known-answer prompts in a throwaway 26-line repository (hooks off, one run each),
   Claude Code 2.1.331 loaded nothing for `investigate`, `green`, `cso` and the
   built-in `code-review`, and nothing again on a second run; where Codex 0.172.0
@@ -1606,6 +1622,8 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   Measure over-triggering on negative prompts before it goes into
   `configs/CLAUDE.md`. The tiny repository biases toward skipping, so the misses
   are a floor.
+  Use the selection probe below and include negative prompts before
+  changing global guidance.
 - [ ] **Evidence** 🔵 **Commit the known-answer skill-selection probe as an opt-in live eval.**
   The 16 prompts (12 aimed at Clade skills, 4 at built-ins, none naming a skill)
   were run by hand on 2026-11-26, 40 headless calls in all. Committed, they would
@@ -1724,17 +1742,8 @@ Code best-practices page.
   Progress: #413 (2026-12-09) moved the sync-store incident history to
   `docs/configuration.md` and dropped the incident from that section's title.
   One group per PR; the rest is open.
-- [ ] **Owner** 🟡 **Auto-audit appends a rule whose lesson already left `rules.md` another
-  way.** Its REDUNDANT check looks for the first 60 characters of a queued rule,
-  lowercased with whitespace collapsed, in the target `CLAUDE.md` and nowhere
-  else. A rule whose fix was written into `CLAUDE.md` as prose, or that `/audit`
-  rewrote into a path rule and archived verbatim in `promoted-archive.md`, is
-  appended to `CLAUDE.md` word for word once it qualifies (14 days old, a root
-  cause that earns promotion). Measured 2026-11-28 in a team repository's
-  worktree: one session start appended a 666-byte rule whose own "Home:" names
-  the `CLAUDE.md` section that already holds it. The cheap half: count a rule
-  that the scope's `promoted-archive.md` holds verbatim as redundant. The design
-  half is the owner's. In a team repository, auto-audit and the correction
+- [ ] **Owner** 🟡 **Decide where project rules live across worktrees.**
+  In a team repository, auto-audit and the correction
   flow write tracked files (`CLAUDE.md`, `.claude/corrections/rules.md`) in
   whichever checkout the session runs in. `correction-detector.sh` and
   `learning-to-rule.sh` pick the project scope whenever the checkout has a
@@ -1872,12 +1881,10 @@ with a [matched-window replay](docs/goals/2026-12-13-harness-friction.md#w0-repl
 The exact transcript cut was never saved. On a common UTC cutoff both
 instruments matched the original scripts. All 479 frozen runs matched.
 
-- [ ] **Evidence** 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
-  the two HTML comments with the keep/drop block drafted in the goal (main
-  thread only, under 2,000 characters). A test runs the real hook, and deleting
-  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
-  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
-  **2026-12-14** — #429 shipped the fixed instructions. Score the first 20 real summaries for both criteria. Only two post-install summary events were available at 10:07 UTC on 2026-12-14.
+- [ ] **Evidence** 🟠 **W1.1 Score the first 20 main-thread summaries after #429.**
+  At 20:13 UTC on 2026-12-14, 11 post-install summaries were available. Count
+  how many state both the goal and delivery state. At least 18 of 20
+  must meet both criteria. See [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
 - W1.2, the owner's own words in the compaction note: the existing item "Put
   what the user asked into the compaction note, mechanically" (§ 2026-10-26
   radar sweep follow-ups), with its provenance item "The compaction note's
@@ -1927,10 +1934,9 @@ instruments matched the original scripts. All 479 frozen runs matched.
   - [ ] **Owner** CI (7,341 chars) → `/green` and `docs/ci-gates.md`; about 5 lines stay.
   - [ ] **Owner** Merge, then test (3,452 chars) → the merge skill and `land-pr.py`;
         3 lines stay.
-  - [ ] **Owner** Workflow scripts (2,947 chars), also tracked as "Move the
-        Workflow-script rules behind progressive disclosure" (§ 2026-11-14
-        harness-weight research): one rules file read before writing a
-        script, plus the preflight warnings.
+  - Workflow scripts (2,947 chars) use the existing owner decision
+    “Move the Workflow-script rules behind progressive disclosure”. Apply
+    the same delivery and replay requirements there.
 - W4.5, this repository's CLAUDE.md (54.8k chars): the existing item "CLAUDE.md
   mixes incident history into current instructions" (§ 2026-11-28 doc-structure
   review), one group per PR. Tick it there.
