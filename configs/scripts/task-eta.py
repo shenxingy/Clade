@@ -58,7 +58,8 @@ estimate, the Monitor timeout or the text printed on the status line.
 The model and its refit
 -----------------------
 ``<config dir>/task-eta-model.json`` (config dir = ``$CLAUDE_CONFIG_DIR`` or
-``~/.claude``). ``--fit`` scans every root ``transcripts.default_roots()``
+``~/.claude``). A standard profile sharing the home settings file uses the
+home model, lock and fit log. ``--fit`` scans every root ``transcripts.default_roots()``
 names (``~/.claude/projects``, each ``~/.claude-profiles/*/projects``, and the
 config dir's own), main-thread transcripts modified in the last 30 days, and
 writes the survival grid atomically. When the model is missing or older than a
@@ -103,6 +104,7 @@ Stdlib only, python3 >= 3.8.
 import json
 import math
 import os
+from pathlib import Path
 import sys
 import time
 
@@ -135,6 +137,23 @@ BG_PRIORITY = ('workflow', 'agent', 'bash', 'monitor')   # which in-flight job t
 def config_dir():
     override = os.environ.get('CLAUDE_CONFIG_DIR', '')
     return os.path.expanduser(override) if override else os.path.join(os.path.expanduser('~'), '.claude')
+
+
+def model_dir(cfg):
+    """Profiles in the default scan can reuse the home fit when they share settings."""
+    profile = Path(cfg)
+    home = Path.home()
+    # An external config may contribute its own projects/ even if it links the
+    # same settings. Never let that extra input leak into the standard model.
+    if profile.parent == home / '.claude-profiles' and profile.name != '..':
+        primary = home / '.claude'
+        settings = primary / 'settings.json'
+        try:
+            if settings.is_file() and settings.samefile(profile / 'settings.json'):
+                return str(primary)
+        except OSError:
+            pass  # Missing or inaccessible settings give no evidence of sharing.
+    return cfg
 
 
 def model_path(cfg):
@@ -296,6 +315,7 @@ _SPAWN = spawn_refit
 def model_for_json(cfg, now):
     """The model (None when missing), after starting one refit if it is missing or a day old.
     Only --json calls this: the line prints no band, so it never reads the model or refits it."""
+    cfg = model_dir(cfg)
     path = model_path(cfg)
     model = load_model(path)
     try:
@@ -1116,14 +1136,16 @@ def main(argv=None):
     if '--self-test' in argv:
         return self_test()
     if '--fit' in argv:
-        cfg = config_dir()
         if '--background' in argv:
+            # spawn_refit pinned the directory when it acquired the lock.
+            cfg = config_dir()
             try:
                 os.nice(19)
             except (AttributeError, OSError):
                 pass
             i = argv.index('--lock-token') if '--lock-token' in argv else -1
             return run_fit(cfg, argv[i + 1] if 0 <= i < len(argv) - 1 else None)
+        cfg = model_dir(config_dir())
         os.makedirs(cfg, exist_ok=True)
         rc = run_fit(cfg)
         m = load_model(model_path(cfg))
