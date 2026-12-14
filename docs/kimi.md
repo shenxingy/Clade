@@ -144,9 +144,10 @@ adapter, including its input normalization and result translation.
 | 39 | PostToolUseFailure | — | `post-tool-use-failure.sh` | **not portable** | Failure recovery hints are additionalContext on a fire-and-forget event (AH, `notifyPostToolUse`). |
 | 40 | PermissionRequest | — | `permission-request.sh` | **not portable** | PermissionRequest is fire-and-forget, so it cannot auto-allow; Kimi also has no `updatedPermissions` result field (AH, `registerPermissionHooks`; RH). |
 | 41 | PreToolUse | `Bash` | `wait-guard.sh` | **not portable** | Kimi lacks the PreToolUse advisory channel that delivers these suggestions. |
+| 42 | PostToolUse | `Bash` | `handoff-nudge.sh` | **not portable** | Requires Claude’s compaction count and successful landing event. |
 
-Totals: **7 ported, 5 ported with adaptation, 25 not portable, 4 not
-applicable** — 41 wirings accounted for, with 12 installed entries.
+Totals: **7 ported, 5 ported with adaptation, 26 not portable, 4 not
+applicable** — 42 wirings accounted for, with 12 installed entries.
 
 ## Installed behavior
 

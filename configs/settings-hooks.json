@@ -255,6 +255,13 @@
             "timeout": 5
           },
           {
+            "id": "handoff-nudge",
+            "description": "Suggest a handoff when an interactive session lands a PR after at least two compactions.",
+            "type": "command",
+            "command": "~/.claude/hooks/handoff-nudge.sh",
+            "timeout": 2
+          },
+          {
             "id": "rule-injector",
             "description": "Same hook as the Edit|Write entry, for files touched through the shell: path-like tokens of the command that exist as regular files after it ran (cat, sed -i, a heredoc write) are matched against paths: frontmatter. Measured 2026-10-18 over 40 sessions: 6,890 Bash reads vs 484 Read calls and 2,738 Bash writes vs 373 Edit/Write, so an Edit|Write-only matcher missed most file access. Runs SYNC: its only output is additionalContext, which an async hook cannot deliver.",
             "type": "command",

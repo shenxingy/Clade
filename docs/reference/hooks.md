@@ -176,6 +176,16 @@ Matchers are regex strings:
 }
 ```
 
+## Handing off a long session
+
+The main Claude thread counts compactions in its private runtime directory.
+After two, a successful `land-pr.py` or direct `gh pr merge NUMBER` call
+suggests `/handoff` followed by `/clear` or a fresh session. The third restore
+also shows the suggestion once. It never starts a handoff or clears state.
+Subagents, dispatched workers, dry runs and queued merges get no suggestion.
+The local `handoff-nudges.jsonl` records a timestamp, session digest, count
+and trigger for the follow-up sample. It contains no commands or task text.
+
 ## Foreground waits
 
 `wait-guard.sh` advises Claude Code main sessions and headless workers on
