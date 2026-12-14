@@ -176,6 +176,22 @@ Matchers are regex strings:
 }
 ```
 
+## Foreground waits
+
+`wait-guard.sh` advises Claude Code main sessions and headless workers on
+foreground Bash calls. The first status check is silent. Repeating a target
+within 15 minutes suggests waiting for the task notice, monitoring a log or
+using the repository's CI workflow. Foreground polling loops and delays of
+30 seconds or more chained to another command get immediate advice. This
+hook never denies a call. Subagents keep the guardian's separate wait rule.
+
+The hook and scorecard use `poll_matcher.py`. Since W2.1 this includes plain
+`tail build.log` as well as forms with options. Recompute both comparison
+windows with the same matcher. The runtime directory holds a bounded cache
+per session and `wait-warnings.jsonl` for the seven-day review. Entries
+contain a timestamp, category and session digest. Match these against local
+transcripts to label the sample. No command text or target is logged.
+
 ### Preflight a watcher before it runs (warn-only)
 
 Clade's `monitor-preflight.sh` reads the shell command of a `Monitor` call, or

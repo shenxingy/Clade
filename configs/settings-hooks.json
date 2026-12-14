@@ -99,6 +99,13 @@
             "onFailure": "block"
           },
           {
+            "id": "wait-guard",
+            "description": "Suggest completion notices or Monitor for repeated status checks and foreground waits. Advisory only, main sessions and headless workers.",
+            "type": "command",
+            "command": "~/.claude/hooks/wait-guard.sh",
+            "timeout": 2
+          },
+          {
             "id": "revert-detector",
             "description": "Record a git revert/reset against the session edit shadow (async, data-only \u2014 it does not warn)",
             "type": "command",
