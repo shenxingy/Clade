@@ -142,6 +142,13 @@ run, in a detached worktree under `<worktree_root>/<run_id>/.bases/`, holding a
 gate slot and shed like a gate, its record in `gates/base-<sha12>.json`. Every
 task that failed on that commit waits for the one result in `base_wait`.
 
+Before reserving a base slot, the default gate checks the latest
+`mainline-ci.py` result under the shared Git directory (`clade-mainline/`).
+The branch, Git tree and platform must match. The original ci-local log must
+confirm the verdict and name any failing steps. A rerun must agree. Missing,
+incomplete or conflicting evidence falls back to the normal base gate.
+Custom gates and the candidate's own gate always run independently.
+
 - **The base passes, or the base gate could not say** (it timed out, it was
   killed from outside, by a signal as the OOM killer kills or with its whole
   process group, its env bootstrap failed, or its record is unreadable): the
