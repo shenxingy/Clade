@@ -559,11 +559,15 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       template.
 - [ ] Measure reading, not only structure: page-level reads from the hub's
       access logs, so "legible at a glance" becomes a behaviour, not a claim.
-- [ ] Ship `/artifact` natively in the Codex plugin: today it sits in the
+- [x] Ship `/artifact` natively in the Codex plugin: today it sits in the
       `specialized-opt-in-workflows` exclusion because its prompt leans on the
       Claude-bundled `dataviz` / `artifact-diagramming` skills and on
       `~/.claude/scripts/artifact-lint.py`; a native version bundles the lint
       the way `/green` bundles `ci-local.py` and inlines the figure rules.
+      Verified 2026-12-13. #111 ships the native skill, figure reference
+      and lint scripts. The isolated plugin test in `test_codex_plugin.py`
+      runs them without a Claude installation.
+
 ## 2026-10-03 plugin validator pin follow-up
 
 - [ ] 🟡 **Resolve the plugin-root CLAUDE.md warning, then unpin the validator.**
@@ -579,13 +583,17 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
 
 ## 2026-10-03 local-gate findings (from the conversation-mode delivery)
 
-- [ ] 🟡 **`ci-local.py` runs a workflow's global installs on the developer's
+- [x] 🟡 **`ci-local.py` runs a workflow's global installs on the developer's
       machine.** Forcing the Linux jobs on macOS ran `validate-plugin.yml`'s
       `npm install -g @anthropic-ai/claude-code`, which created a second,
       global `claude` under `/opt/homebrew` that nobody asked for (removed by
       hand). A step that installs into global state should be skipped with a
       reason, or redirected into a throwaway prefix, the way `actions/setup-python`
       is already replaced by a cached venv.
+      Verified 2026-12-13. #278 gives ordinary installs a disposable prefix
+      per job. Explicit prefixes and nvm can still change host state. The
+      separate item “Two nvm shapes” tracks the remaining detection gaps.
+
 - [ ] 🟢 **`tests/test-correction-pairing.sh:285` fails on macOS only.** It
       compares `ls … | wc -l` to `"1"`; BSD `wc` pads with spaces, so the suite
       reports 1 failure on every Mac and none on Linux. Trim the count
@@ -1277,8 +1285,6 @@ items below include the code that keeps the next failure from being silent.
   existing **`rule-effectiveness.sh` cannot fire** item carries the dead-instruments
   and scorecard cross-reference.
 
-**Open — TODO.md and the research intake:**
-
 ## 2026-11-08 follow-ups from verifying the 2026-11-07 fleet
 
 Non-blocking findings from Claude's verification of the Kimi K3.1 Pro fleet
@@ -1712,7 +1718,7 @@ Digest: `~/.claude/research/radar-2026-11-16.md`. Weekly cron run on branch
 above the newest section, not at the end of the file, because every earlier
 radar branch conflicts with `main` in TODO.md (see the first item).
 
-- [ ] 🟠 **Radar branches go stale on TODO.md within a week.** `radar/2026-10-26`,
+- [x] 🟠 **Radar branches go stale on TODO.md within a week.** `radar/2026-10-26`,
   `radar/2026-11-02` and `radar/2026-11-09` are unlanded, and all three conflict
   with `main` in TODO.md (`radar-branch-state.tsv`, upkeep 2026-11-16). Their
   fixes keep reappearing as live friction. In Lane D for the 30 days to
@@ -1723,6 +1729,10 @@ radar branch conflicts with `main` in TODO.md (see the first item).
   the ledger, and the lander appends them, so a branch carries code and tests
   only. Not built here: it edits `radar-cron.sh` and its test, which
   `radar/2026-11-02` also changes.
+  Verified 2026-12-13. #394 stages additions and folds them once with
+  `radar-cron.sh --land`. All 91 radar tests passed, including direct edits
+  and replay. This changes future sweeps and makes no claim about old branches.
+
 - [ ] 🟡 **Build a plateau sampler if the "no sawtooth" correction recurs.** Four
   owner corrections in five weeks, across two projects, asked for steadily
   saturated CPU and memory (correction history, 2026-10-12 → 11-12). The compute
@@ -1954,6 +1964,8 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   cache, so installed plugins may keep the old text. Refresh it, and consider
   having `regen-codex-plugin.py --check` fail when generated content changed
   under an unchanged stamp.
+  Refreshed to `0.3.1+codex.20261214030029` with the execution queue.
+  The optional automated drift check remains open.
 - [ ] 🔵 **`pytest_report.force_verbose` can split an interpreter path.** It inserts
   ` -v` after the first `pytest` substring anywhere in the command, so a launcher
   whose path contains `pytest` (a `~/pytest-env/bin/python`) is split.
