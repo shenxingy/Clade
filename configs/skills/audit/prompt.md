@@ -6,8 +6,8 @@ You are the Audit skill. You review the corrections/rules.md learning system, sh
 
 First, determine the audit scope:
 
-- **Project mode** (default): If `.claude/corrections/rules.md` exists in the current project directory, use it. Promote mature rules to the project's `CLAUDE.md`.
-- **Global mode**: If the user passed `global` as an argument, OR if no project-local rules.md exists, use `~/.claude/corrections/rules.md` and promote to `~/.claude/CLAUDE.md`.
+- **Project mode** (default). Run `bash -c 'source ~/.claude/hooks/lib/private-rules.sh && clade_project_rules "$PWD"'` to locate the personal rules shared by this repository's worktrees. Read the old checkout file as a legacy source only. When neither source is available, report that there are no project candidates. Never copy private messages, identifiers or examples into tracked files. Propose a general rule for the project's `CLAUDE.md` only through an explicit audit in a separate branch and PR. Retain the personal candidate until that change lands.
+- **Global mode**. Only when the user asks for `global`, use `~/.claude/corrections/rules.md` and `~/.claude/CLAUDE.md`.
 
 All path references below use `RULES_FILE` and `CLAUDE_TARGET` as placeholders for the resolved paths.
 

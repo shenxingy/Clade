@@ -445,21 +445,38 @@ check_archived_redundant() {  # $1 = scope label, $2 = rules dir, $3 = CLAUDE.md
   grep -q 'sanitize the token' "$dir/rules.md" \
     && fail "$1: archived rule left in rules.md" \
     || pass "$1: archived rule is removed from rules.md as redundant"
-  grep -q 'config defined is not config loaded' "$cm" \
-    && pass "$1: a rule absent from both files is still promoted" \
-    || fail "$1: a rule absent from both files was not promoted"
+  if [[ "$scope" == global ]]; then
+    grep -q 'config defined is not config loaded' "$cm" \
+      && pass "$1: a rule absent from both files is still promoted" \
+      || fail "$1: a rule absent from both files was not promoted"
+  else
+    if [[ ! -s "$cm" && -f "$dir/.last-audit" ]] && grep -q 'config defined is not config loaded' "$dir/rules.md"; then
+      pass "$1: mature personal rule is retained for explicit review and the checkout is untouched"
+    else
+      fail "$1: lost a personal rule or wrote to the checkout"
+    fi
+  fi
 }
 
 H="$(make_aged_home)"
 check_archived_redundant "global" "$H/.claude/corrections" "$H/.claude/CLAUDE.md" global "$H"
 rm -rf "$H"
 
+private_fixture() {
+  local file
+  mkdir -p "$P/.git"
+  file=$(export HOME="$H"; source "$(dirname "$AUTO_AUDIT")/lib/private-rules.sh"; clade_project_rules "$P" create)
+  PRIVATE_DIR="${file%/*}"
+  [[ "$PRIVATE_DIR" == "$H/.local/share/clade/private/project-rules/"* ]] || return 1
+  cp "$H/.claude/corrections/"* "$PRIVATE_DIR/"
+}
+
 H="$(make_aged_home)"
 P="$H/proj"
 mkdir -p "$P/.claude"
-mv "$H/.claude/corrections" "$P/.claude/corrections"
+private_fixture
 : > "$P/CLAUDE.md"
-check_archived_redundant "project" "$P/.claude/corrections" "$P/CLAUDE.md" "$P" "$H"
+check_archived_redundant "project" "$PRIVATE_DIR" "$P/CLAUDE.md" "$P" "$H"
 rm -rf "$H"
 
 echo ""
@@ -470,7 +487,7 @@ echo "No promotion target:"
 H="$(make_aged_home)"
 P="$H/proj"
 mkdir -p "$P/.claude"
-mv "$H/.claude/corrections" "$P/.claude/corrections"
+private_fixture
 OUT="$(
   export HOME="$H"
   # shellcheck source=/dev/null
@@ -478,7 +495,7 @@ OUT="$(
   run_auto_audit "$P" 2>/dev/null
   echo -e "${AUDIT_SUMMARY:-}"
 )"
-grep -q "config defined is not config loaded" "$P/.claude/corrections/rules.md" \
+grep -q "config defined is not config loaded" "$PRIVATE_DIR/rules.md" \
   && pass "with no CLAUDE.md the rule stays in rules.md" \
   || fail "rule was removed from rules.md although nothing received it"
 assert_contains "$OUT" "kept in rules.md (no $P/CLAUDE.md)" \

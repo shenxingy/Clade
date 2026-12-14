@@ -277,10 +277,12 @@ OUT=$(ctx CLADE_X=1)
 assert_contains "$OUT" "#GLOBAL-RULE-END" "control: without the marker, other projects' rules are injected"
 assert_contains "$OUT" "Close the loop" "control: without the marker, the engineering guidance is back"
 assert_contains "$OUT" "Environment Fingerprint" "control: without the marker, the host fingerprint is back"
-grep -q 'Auto-Promoted Rules' "$BPROJ/CLAUDE.md" \
-  && pass "control: without the marker, the due project audit promotes the rule" \
-  || fail "control: without the marker, the due project audit promotes the rule" "no promotion happened"
-rm -f "$BUDGET_HOME/.claude/.env-fingerprint"
+assert_contains "$OUT" "#PROJECT-RULE-END" "control: existing project rules stay readable"
+if [[ "$(cat "$BPROJ/CLAUDE.md")" == "# proj" && ! -f "$BPROJ/.claude/corrections/.last-audit" ]]; then
+  pass "legacy project rules stay read-only even when the audit would be due"
+else
+  fail "legacy project rules stay read-only" "project instructions or audit marker changed"
+fi
 
 # shellcheck source=SCRIPTDIR/lib/session-todo.sh
 source "$REPO_ROOT/tests/lib/session-todo.sh"
