@@ -89,7 +89,7 @@ the baseline.
 | W1 | Restores whose task section holds the owner's own words | 0 of 25 checked (2026-09-18 → 10-26) | every restore of a session that has an owner message | W1.2's tests, then a sample |
 | W1 | Interactive sessions that compact 11 times or more, at the same compaction window | 21% (37 of 176) | at most 6% | `context-census.py` (W0.1) |
 | W1 | Hand-off nudges followed by `/handoff` or a session end within 30 min | no nudge exists; `/handoff` ran 4 times | at least half | nudge log |
-| W2 | Poll-like share of main-thread Bash calls | 14.5% (21,159 of 145,753) | at most 5% | `workflow-scorecard.py --polls` (W0.2) |
+| W2 | Poll-like share of main-thread Bash calls | 14.5% (21,159 of 145,753) | at most 5% | `workflow-scorecard.py --polls --summary` (W0.2) |
 | W2 | Repeat polls of one target within 15 minutes, per 30 days | 5,701 | at most 1,000 | same |
 | W2 | Poll turns' share of main-thread processed context tokens | 13.3% | at most 5% | same |
 | W3 | Outlived share of Workflow makespan | 12.6% (479 runs) | at most 9% (≥ 100 runs after W3) | `workflow-scorecard.py` |
@@ -130,8 +130,7 @@ the baseline.
   root, on 2026-12-12.
 - **Provenance.** The scripts and their outputs are frozen outside the
   repository, on the author's machine, in
-  `~/.local/share/clade/harness-friction-baseline-2026-12-13/`. Until W0 turns
-  them into tested instruments, these are one-off figures.
+  `~/.local/share/clade/harness-friction-baseline-2026-12-13/`. The [W0 replay](#w0-replay) compares the instruments on a shared cutoff.
 
 ## W0 — Measure first
 
@@ -148,7 +147,7 @@ expire after 30 days, and the baselines above came from one-off scripts.
 
   The script already counts compactions per scope and main-session input
   volume.
-- **W0.2 `workflow-scorecard.py --polls`, across sessions.** Polls by kind,
+- **W0.2 `workflow-scorecard.py --polls --summary`, across sessions.** Polls by kind,
   repeats within 15 minutes, and the poll turns' processed tokens and their
   share, interactive and headless apart. The poll matcher lives in one module
   that the W2 hook also imports, so the hook and the measurement cannot
@@ -168,6 +167,55 @@ expire after 30 days, and the baselines above came from one-off scripts.
   on transcripts that expire. The Workflow run ledger has had nothing appended
   since its 2026-10-24 seed, and scheduling it is an open owner item in
   `TODO.md`, so W0 writes the baseline row by hand either way.
+
+### W0 replay
+
+On 2026-12-13 the original script and the new instruments agreed on the
+same 33 days, from 2026-11-11 00:00 UTC through 2026-12-14 00:00 UTC
+(exclusive). The original study kept its output and scripts but no immutable
+transcript snapshot or exact end instant. The replay saw 587 files instead
+of 586. The difference from the original totals is **not** a measured
+improvement. Use a fixed end time on both sides of future comparisons.
+
+| Metric | Original study | Same-window replay, both implementations |
+|---|---:|---:|
+| Interactive sessions / compactions / 11+ | 176 / 1,813 / 37 | 176 / 1,810 / 37 |
+| Headless sessions / compactions | 398 / 76 | 398 / 76 |
+| Bash share of tool-result characters | 85.0% | 85.0% |
+| Polls / Bash calls | 21,159 / 145,753 | 21,097 / 145,293 |
+| Repeated targets within 15 minutes | 5,701 | 5,688 |
+| Poll-turn share of processed tokens | 13.3% | 13.3% |
+
+Run from the checkout, with the clock pinned for a comparison. Omit
+`--now` and use `--since 30` for a rolling month. Keep the raw JSON private.
+
+```sh
+python3 configs/scripts/context-census.py --main-only --since 33 --now 2026-12-14T00:00:00Z --json
+python3 configs/scripts/workflow-scorecard.py --polls --summary --since 33 --now 2026-12-14T00:00:00Z --json
+python3 configs/scripts/workflow-scorecard.py --since 7
+```
+
+The census includes `sessions` and `session_summary`. Add `--snapshot` to
+save a dated copy including the poll totals. In the scorecard, plain
+`--polls` retains the per-job repeat report for existing callers.
+`--summary` uses the December command patterns, including the first
+matching call, and counts a message's tokens once across streamed blocks.
+The matcher is a heuristic. Check false positives before using it to deny
+a command.
+
+A private replay ledger holds 479 ends. A second import appended zero rows.
+Reading it back reproduced the same five groups and ten worst runs. The
+dated census and poll snapshots live beside it. No scheduler was enabled.
+
+Joining the original 479 run records to their launches reproduced all five
+rows in W3, including the 27 multi-barrier runs at 24.0%. The weekly table
+ranks the ten largest losses by seconds and names each run's leading
+straggler. `--ledger` retains the shape and `--ledger-summary` groups the
+latest ends. Old rows without a shape stay unknown. Inline scripts and
+session workflow scripts are available by default. For other file-backed
+launches pass one `--script-file PATH` per trusted JavaScript file. Missing
+or changed files limit retrospective measurements. The classifier counts
+calls lexically, including comments, as in the original study.
 
 ## W1 — Long sessions lose state at compaction
 

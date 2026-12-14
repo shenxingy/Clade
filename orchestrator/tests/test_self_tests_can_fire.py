@@ -276,6 +276,8 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          "m_pass = None"),
     ],
     "configs/scripts/workflow-scorecard.py": [
+        ("the run lost its launch shape", 'stats["shape"] = by_lead[lead].get(directory.name, "unknown")',
+         'stats["shape"] = "unknown"'),
         ("the repeat requirement — the FIRST status read becomes a poll",
          "if seen[key] > 1:",
          "if seen[key] > 0:"),

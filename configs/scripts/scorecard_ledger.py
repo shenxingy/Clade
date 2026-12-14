@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import IO, Any, Callable, Iterator
 
 from transcripts import config_dir
+from workflow_shapes import breakdown, print_shapes, worst
 
 # ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -489,6 +490,7 @@ def summarize(rows: list[dict[str, Any]], outlived_flag: float, util_floor: floa
     return {
         "runs": len(rows),
         "parallel_runs": len(parallel),
+        "by_shape": breakdown(rows), "worst": worst(rows),
         "sequential_runs": len(rows) - len(parallel),
         "agents": sum(row["agents"] for row in parallel),
         "hours": makespan / 3600,
@@ -528,6 +530,7 @@ def print_ledger_summary(
         f"{figures['parallel_runs']} parallel and {figures['sequential_runs']} one agent at a time "
         f"({superseded} earlier row(s) superseded by a resumed run's later end)."
     )
+    print_shapes(rows)
     if not figures["parallel_runs"]:
         return 0
     n = figures["parallel_runs"]
@@ -746,7 +749,10 @@ def self_test_ledger(cli: Cli) -> int:
         projects = home / ".claude" / "projects"
         write_sweep_fixtures(projects)
         runs = projects / "-fixture-project" / "fixture-session" / "subagents" / "workflows"
-        lead = write_lead_session(projects, [lead_launch(run, f"task-{run}", 0) for run in RUNS] + [
+        request = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Workflow", "id": "toolu_task-wf_barrier",
+             "input": {"script": "parallel([]); parallel([])"}}]}}
+        lead = write_lead_session(projects, [request] + [lead_launch(run, f"task-{run}", 0) for run in RUNS] + [
             lead_notification("task-wf_barrier", "completed", 30),
             lead_notification("task-wf_fanout_build", "completed", 44),
             lead_notification("task-wf_sequential", "completed", 15, queued=True),
@@ -782,6 +788,7 @@ def self_test_ledger(cli: Cli) -> int:
             barrier = rows.get("wf_barrier", {})
             expect("turns are API calls, not records (24 records, 12 calls)", barrier.get("turns"), 12)
             expect("no per-agent detail", "agent_rows" in barrier, False)
+            expect("the launch shape reaches disk", barrier.get("shape"), "parallel only, 2+ calls")
             expect("the barrier's straggler share", barrier.get("outlived_frac"), 5 / 30)
             expect(
                 "how each run ended, from both notification shapes",

@@ -93,6 +93,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transcripts as tr  # noqa: E402
+from session_metrics import Metrics, self_test_metrics  # noqa: E402
 
 CAVEAT = ("Report-only. Proxy 8 is exploratory and never a rollback threshold; a smaller edit or less "
           "thinking at high context describes behaviour, it does not show a defect.")
@@ -159,6 +160,7 @@ class Census:
         self.compactions: list[dict[str, Any]] = []
         self.agents: list[dict[str, Any]] = []       # one per subagent transcript read
         self.unreadable: list[str] = []
+        self.main_sessions = Metrics()
 
     def bump(self, key: str, by: int = 1) -> None:
         self.tally[key] = self.tally.get(key, 0) + by
@@ -185,6 +187,7 @@ class Census:
 
         scope = "subagents" if tr.is_subagent_transcript(path) else "main"
         session = tr.session_id(path)
+        metrics = self.main_sessions.session(session) if scope == "main" else None
         own_start: datetime.datetime | None = None
         active = False                              # any dated record inside the window
         calls: dict[str, dict[str, Any] | None] = {}
@@ -192,6 +195,8 @@ class Census:
         try:
             for record in tr.iter_records(path, self.tally):
                 when = _when(record.get("timestamp"))
+                if metrics is not None:
+                    metrics.observe(record, when if when and self.start <= when < self.end else None)
                 if when is not None and (own_start is None or when < own_start):
                     own_start = when
                 if when is not None and self.start <= when < self.end:
@@ -218,6 +223,8 @@ class Census:
         except OSError as exc:
             self.unreadable.append(f"{path}: {exc.strerror or exc}")
             return
+        if metrics is not None:
+            metrics.finish()
         if scope == "main":
             if own_start is not None:
                 known = self.session_start.get(session)
@@ -441,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="Ask every count whether it can still go red.")
     args = parser.parse_args(argv)
     if args.self_test:
-        return self_test(main)
+        return self_test(main) or self_test_metrics()
     if args.since <= 0:
         parser.error("--since must be a positive number of days")
     real_now = datetime.datetime.now(datetime.timezone.utc)
@@ -479,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         "bins": BIN_LABELS,
         "read": {"transcripts": len(main_paths) + len(sub_paths) - len(census.unreadable),
                  "main": len(main_paths), "subagents": len(sub_paths), "unreadable": census.unreadable, **read},
+        "session_summary": census.main_sessions.summary(), "sessions": census.main_sessions.rows,
         "groups": summarise(census, groups)}
     if args.snapshot:
         try:
@@ -492,6 +500,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
     else:
         print_report(report)
+        for kind, data in report["session_summary"].items():
+            if data["sessions"]:
+                print(f"{kind}: {data['sessions']} main sessions, {data['compactions']} compactions, "
+                      f"buckets {data['compaction_buckets']}, first reply median {data['first_reply_context_median']}, "
+                      f"median hours {data['span_hours_median']}, Bash text share {data['bash_text_share']}")
+        print("See --json for per-session results, handoffs and Bash output by size and command.")
     return 0
 
 
@@ -606,6 +620,9 @@ def self_test(run_main: Callable[[list[str]], int]) -> int:
         _build_fixture(root)
         base = ["--root", str(root), "--now", _NOW]
         split = run_json([*base, "--split-at", _SPLIT])
+        sessions = split.get("session_summary", {}).get("all", {})
+        expect("main sessions, copies deduplicated, one Bash call",
+               (sessions.get("sessions"), sessions.get("compactions"), sessions.get("bash_calls")), (3, 2, 1))
         groups = split.get("groups", {})
         before, after = groups.get("before", {}), groups.get("after", {})
         read = split.get("read", {})

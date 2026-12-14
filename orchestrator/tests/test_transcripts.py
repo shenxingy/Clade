@@ -479,3 +479,29 @@ def test_workflow_scorecard_polls_scans_main_thread_transcripts_from_every_root(
     assert out.returncode == 0, out.stderr
     rows = json.loads(out.stdout)
     assert [(r["session"], r["bash_calls"], r["polls"]) for r in rows] == [(SESSION, 4, 3)]
+
+
+def test_poll_summary_and_census_share_a_pinned_window(tmp_path):
+    home = tmp_path / "home"
+    root = home / ".claude" / "projects"
+    rows = [
+        {**_call(f"toolu_{n}", "Bash", {"command": "gh pr checks 7"}),
+         "entrypoint": "cli", "timestamp": f"2026-12-{day:02d}T00:00:00Z"}
+        for n, day in enumerate([1, 2, 2, 3])
+    ]
+    _write(root / "-project" / f"{SESSION}.jsonl", rows)
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    env["HOME"] = str(home)
+
+    def read(script, *args):
+        result = subprocess.run([sys.executable, str(_SCRIPTS / script), *args, "--since", "1",
+                                 "--now", "2026-12-03", "--json"], env=env, text=True,
+                                timeout=30, capture_output=True, check=True)
+        return json.loads(result.stdout)
+
+    polls = read("workflow-scorecard.py", "--polls", "--summary")
+    census = read("context-census.py", "--main-only")
+    assert polls["groups"] == census["session_summary"]
+    row = polls["groups"]["interactive"]
+    assert (row["bash_calls"], row["polls"], row["repeats"]) == (2, 2, 1)
+    assert len(census["sessions"]) == 1
