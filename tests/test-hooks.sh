@@ -464,10 +464,13 @@ jq -e '.hooks.SessionStart[] | select(.matcher=="startup|clear|fork")' "$SETTING
   || fail "SessionStart baseline still covers startup|clear|fork"
 
 # ─── type:prompt hooks must carry statusMessage ──────────────────────
-# Without it Claude Code renders the hook's ENTIRE prompt into the UI. The
-# rule was written down in 2026-04 and violated anyway by precompact-state-save,
-# whose prompt is ~900 chars — dumped at the exact moment context is scarce and
-# the user is least able to absorb it. Prose did not hold the line; this does.
+# Without it Claude Code renders the entire prompt in the UI.
+jq -e '[.hooks[][] | .hooks[] | .id] |
+  (index("precompact-state-save") == null and index("doc-align-check") == null
+   and index("precompact-script") != null and index("post-compact-reinject") != null)' \
+  "$SETTINGS" >/dev/null 2>&1 \
+  && pass "only the working compaction pair remains wired" \
+  || fail "only the working compaction pair remains wired"
 _missing=$(jq -r '
   .hooks | to_entries[] as $ev
   | $ev.value[]?.hooks[]?
@@ -951,7 +954,7 @@ fi
 # Every Edit|Write hook must agree on where the path lives, or the next one
 # written by copying a neighbour inherits whichever shape it copied.
 LCG_TOPLEVEL=0
-for h in post-edit-check doc-align-check linter-config-guard rule-injector skill-suggest; do
+for h in post-edit-check linter-config-guard rule-injector skill-suggest; do
   f="$REPO_ROOT/configs/hooks/$h.sh"
   [[ -f "$f" ]] || continue
   grep -q "tool_input" "$f" || LCG_TOPLEVEL=$((LCG_TOPLEVEL+1))

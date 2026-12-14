@@ -123,31 +123,32 @@ adapter, including its input normalization and result translation.
 | 18 | PostToolUse | `Edit\|Write` | `edit-shadow-detector.sh` | **ported** | Fire-and-forget is the desired data-only behavior; the adapter supplies `file_path` from Kimi's `path` (AH; Edit; Write). |
 | 19 | PostToolUse | `Edit\|Write` | `worker-checkpoint.sh` | **not applicable** | It is armed only by Clade's Claude worker environment (`CLADE_WORKER_SHADOW_DIR`), not by an interactive Kimi session. |
 | 20 | PostToolUse | `Edit\|Write` | `memory-sync.sh` | **ported** | Sync is a filesystem side effect and needs no result channel; `path` is normalized (AH; Edit; Write). |
-| 21 | PostToolUse | `Edit\|Write` | `doc-align-check.sh` | **not portable** | `systemMessage` is unsupported and fire-and-forget output reaches no model (AH; RH). |
-| 22 | PostToolUse | `Edit\|Write` | `skill-suggest.sh` | **not portable** | Its additionalContext suggestion is discarded by PostToolUse (AH, `fireAndForget`). |
-| 23 | PostToolUse | `Bash` | `failure-detector.sh` | **not portable** | Its debugging context is fire-and-forget. Kimi also supplies a string `tool_output`, not Claude's `tool_result` with an exit code (AH, `notifyPostToolUse`). |
-| 24 | PostToolUse | `Bash` | `rule-injector.sh` | **not portable** | Same lost context channel as row 17 (AH, `fireAndForget`). |
-| 25 | PostToolUse | `Bash` | `memory-sync.sh` | **ported** | The same data-only sync command is wired separately for Bash; event + matcher + command is therefore the idempotency key (AH). |
-| 26 | PostToolUse | `Bash` | `worker-checkpoint.sh` | **not applicable** | Same Claude-worker-only arming environment as row 19. |
-| 27 | PostToolUse | `*` | `mailbox-drain.sh` | **not portable** | AdditionalContext is discarded, and the orchestrator's Claude-worker mailbox environment is not a Kimi channel (AH). |
-| 28 | PostToolUse | `*` | `context-warning-drain.sh` | **not portable** | AdditionalContext is discarded; draining the one-shot file would falsely claim delivery (AH). |
-| 29 | Stop | — | `iloop-hook.sh` | **not portable** | An iterative loop cannot fit Kimi's single Stop continuation per turn, and the hook also requires Claude's transcript path (AH, `runStop`; MH). |
-| 30 | Stop | — | `stop-completeness-check` (`type: prompt`) | **not portable** | Kimi's strict hook schema has command hooks only; there is no prompt hook field (HT, `HookDefSchema`). |
-| 31 | Stop | — | `stop-check.sh` | **ported with adaptation** | Exit 2 becomes a Kimi block and the baseline is wired. One continuation per turn is compatible with the guard's circuit breaker (AH, `runStop`; RH). |
-| 32 | PreCompact | — | `precompact-state-save` (`type: prompt`) | **not portable** | Prompt hooks are not representable in Kimi's `[[hooks]]` schema (HT). |
-| 33 | PreCompact | — | `pre-compact.sh` | **not portable** | PreCompact awaits the script but ignores its output, and the companion post-compact context has no delivery channel (AH, `runPreCompact` and `notifyPostCompact`). |
-| 34 | Notification | `permission_prompt\|idle_prompt` | `notify-telegram.sh` | **not portable** | Notification is schema-declared but has no producer call site in the 2.6.0 bundle; Claude's two matcher values are not emitted (HT; AH). |
-| 35 | TaskCompleted | — | `verify-task-completed.sh` | **not portable** | Kimi declares TaskStarted, not TaskCompleted (HT, `HOOK_EVENT_TYPES`). |
-| 36 | UserPromptSubmit | — | `correction-detector.sh` | **ported with adaptation** | Prompt parts become a string, additionalContext becomes Kimi `message`, and the history filter preserves the `session_` underscore (AH; UH; Lifecycle). |
-| 37 | UserPromptSubmit | — | `prompt-tracker.sh` | **not applicable** | The same prompt/message adaptation could work, but this optional analytics hook is deliberately outside the requested correction-and-secret portable set; it is not wired. |
-| 38 | UserPromptSubmit | — | `secret-scanner.sh` | **ported with adaptation** | Prompt parts become a string and the non-blocking credential note becomes Kimi `message` (AH; UH). |
-| 39 | PostToolUseFailure | — | `post-tool-use-failure.sh` | **not portable** | Failure recovery hints are additionalContext on a fire-and-forget event (AH, `notifyPostToolUse`). |
-| 40 | PermissionRequest | — | `permission-request.sh` | **not portable** | PermissionRequest is fire-and-forget, so it cannot auto-allow; Kimi also has no `updatedPermissions` result field (AH, `registerPermissionHooks`; RH). |
-| 41 | PreToolUse | `Bash` | `wait-guard.sh` | **not portable** | Kimi lacks the PreToolUse advisory channel that delivers these suggestions. |
-| 42 | PostToolUse | `Bash` | `handoff-nudge.sh` | **not portable** | Requires Claude’s compaction count and successful landing event. |
+| 21 | PostToolUse | `Edit\|Write` | `skill-suggest.sh` | **not portable** | Its additionalContext suggestion is discarded by PostToolUse (AH, `fireAndForget`). |
+| 22 | PostToolUse | `Bash` | `failure-detector.sh` | **not portable** | Its debugging context is fire-and-forget. Kimi also supplies a string `tool_output`, not Claude's `tool_result` with an exit code (AH, `notifyPostToolUse`). |
+| 23 | PostToolUse | `Bash` | `rule-injector.sh` | **not portable** | Same lost context channel as row 17 (AH, `fireAndForget`). |
+| 24 | PostToolUse | `Bash` | `memory-sync.sh` | **ported** | The same data-only sync command is wired separately for Bash; event + matcher + command is therefore the idempotency key (AH). |
+| 25 | PostToolUse | `Bash` | `worker-checkpoint.sh` | **not applicable** | Same Claude-worker-only arming environment as row 19. |
+| 26 | PostToolUse | `*` | `mailbox-drain.sh` | **not portable** | AdditionalContext is discarded, and the orchestrator's Claude-worker mailbox environment is not a Kimi channel (AH). |
+| 27 | PostToolUse | `*` | `context-warning-drain.sh` | **not portable** | AdditionalContext is discarded; draining the one-shot file would falsely claim delivery (AH). |
+| 28 | Stop | — | `iloop-hook.sh` | **not portable** | An iterative loop cannot fit Kimi's single Stop continuation per turn, and the hook also requires Claude's transcript path (AH, `runStop`; MH). |
+| 29 | Stop | — | `stop-completeness-check` (`type: prompt`) | **not portable** | Kimi's strict hook schema has command hooks only; there is no prompt hook field (HT, `HookDefSchema`). |
+| 30 | Stop | — | `stop-check.sh` | **ported with adaptation** | Exit 2 becomes a Kimi block and the baseline is wired. One continuation per turn is compatible with the guard's circuit breaker (AH, `runStop`; RH). |
+| 31 | PreCompact | — | `pre-compact.sh` | **not portable** | PreCompact awaits the script but ignores its output, and the companion post-compact context has no delivery channel (AH, `runPreCompact` and `notifyPostCompact`). |
+| 32 | Notification | `permission_prompt\|idle_prompt` | `notify-telegram.sh` | **not portable** | Notification is schema-declared but has no producer call site in the 2.6.0 bundle; Claude's two matcher values are not emitted (HT; AH). |
+| 33 | TaskCompleted | — | `verify-task-completed.sh` | **not portable** | Kimi declares TaskStarted, not TaskCompleted (HT, `HOOK_EVENT_TYPES`). |
+| 34 | UserPromptSubmit | — | `correction-detector.sh` | **ported with adaptation** | Prompt parts become a string, additionalContext becomes Kimi `message`, and the history filter preserves the `session_` underscore (AH; UH; Lifecycle). |
+| 35 | UserPromptSubmit | — | `prompt-tracker.sh` | **not applicable** | The same prompt/message adaptation could work, but this optional analytics hook is deliberately outside the requested correction-and-secret portable set; it is not wired. |
+| 36 | UserPromptSubmit | — | `secret-scanner.sh` | **ported with adaptation** | Prompt parts become a string and the non-blocking credential note becomes Kimi `message` (AH; UH). |
+| 37 | PostToolUseFailure | — | `post-tool-use-failure.sh` | **not portable** | Failure recovery hints are additionalContext on a fire-and-forget event (AH, `notifyPostToolUse`). |
+| 38 | PermissionRequest | — | `permission-request.sh` | **not portable** | PermissionRequest is fire-and-forget, so it cannot auto-allow; Kimi also has no `updatedPermissions` result field (AH, `registerPermissionHooks`; RH). |
+| 39 | PreToolUse | `Bash` | `wait-guard.sh` | **not portable** | Kimi lacks the PreToolUse advisory channel that delivers these suggestions. |
+| 40 | PostToolUse | `Bash` | `handoff-nudge.sh` | **not portable** | Requires Claude’s compaction count and successful landing event. |
+| 41 | PreToolUse | `Bash` | `edit-shadow-detector.sh` | **not installed** | The shell snapshot requires the matching Bash completion events. |
+| 42 | PostToolUse | `Bash` | `edit-shadow-detector.sh` | **not installed** | The installed adapter records Edit and Write events only for this detector. |
+| 43 | PostToolUseFailure | `Bash` | `edit-shadow-detector.sh` | **not installed** | The failure path needs the same pre-command snapshot. |
 
-Totals: **7 ported, 5 ported with adaptation, 26 not portable, 4 not
-applicable** — 42 wirings accounted for, with 12 installed entries.
+Totals: **7 ported, 5 ported with adaptation, 24 not portable, 4 not
+applicable and 3 not installed**. The 43 wirings include 12 installed entries.
 
 ## Installed behavior
 

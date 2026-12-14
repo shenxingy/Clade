@@ -238,7 +238,6 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `edit-shadow-detector` | **Ported:** PostToolUse `^(Edit|Write)$`, async, 5 s | PostToolUse carries the same apply_patch command and aliases (`apply_patch.rs:403-418`); the adapter writes one absolute-path shadow record per affected path. |
 | `worker-checkpoint` (Edit/Write and Bash) | Excluded | Worker-only snapshots remain launcher-armed through `CLADE_WORKER_SHADOW_DIR`; this unit installs no global Codex worker checkpoint policy. |
 | `memory-sync-edit` and `memory-sync-bash` | **Ported:** PostToolUse `^(Edit|Write)$` and `^Bash$`, async, 10 s | Both Codex tool shapes are available (`apply_patch.rs:403-418`; `exec_command.rs:336-346`); async preserves the existing fire-and-forget trigger. |
-| `doc-align-check` | Excluded | Its advisory doc-drift delivery is not part of the reviewed data-only subset and needs a separate notification-policy decision. |
 | `skill-suggest` | Excluded | Claude's skill catalog and suggestion rules differ from the curated `$clade:*` plugin catalog; a native mapping is required first. |
 | `failure-detector` | Excluded | Claude-specific failure/output parsing has not been validated against Codex's `tool_response` shapes (`schema.rs:324-343`). |
 | `mailbox-drain` | Excluded | Orchestrator-worker-only mailbox delivery remains with its launcher, not a global Codex user hook. |
@@ -246,7 +245,6 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `iloop-continue` | Excluded | Claude iloop lifecycle and prompt re-feeding are not a native Codex loop contract. |
 | `stop-completeness-check` | Excluded | Codex 0.169.0 explicitly skips prompt handlers (`discovery.rs:782-799`). |
 | `stop-uncommitted-guard` (`stop-check.sh`) | **Ported:** Stop, no matcher, sync, 10 s | Stop input includes `stop_hook_active` (`schema.rs:587-602`); a block creates continuation feedback and resumes the turn with the flag set (`events/stop.rs:245-275`; `core/src/session/turn.rs:824-842`). |
-| `precompact-state-save` | Excluded | Prompt handlers are unsupported (`discovery.rs:782-799`). |
 | `precompact-script` | Excluded | Its Claude compact-state counterpart and post-compaction re-injection pipeline are not ported. |
 | `telegram-notify` | Excluded | Notification is not among Codex's command-hook output event contracts (`schema.rs:102-125`). |
 | `verify-task-completed` | Excluded | TaskCompleted is not a Codex 0.169.0 hook event (`schema.rs:102-125`). |
