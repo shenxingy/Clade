@@ -420,10 +420,10 @@ clade/
 ├── uninstall.sh             # Removes what install.sh deployed
 ├── configs/                 # ← THE PRODUCT CENTER
 │   ├── skills/              # 150 skill definitions
-│   ├── hooks/               # 38 event hooks
+│   ├── hooks/               # 39 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 46 shell + 95 Python utilities
+│   └── scripts/             # 46 shell + 96 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER

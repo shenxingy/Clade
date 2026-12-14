@@ -134,6 +134,11 @@ you next edit a matching file.
 ${COMPACT_CONTENT}"
 fi
 
+NUDGE=$(bash "${BASH_SOURCE[0]%/*}/handoff-nudge.sh" restore <<<"$INPUT" 2>/dev/null)
+if [ -n "$NUDGE" ]; then CTX="$CTX
+
+$NUDGE"; fi
+
 jq -n --arg ctx "$CTX" \
   '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":$ctx}}'
 
