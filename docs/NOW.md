@@ -15,7 +15,7 @@ neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
-| Harness friction and the execution queue | [Goal](goals/2026-12-13-harness-friction.md) · [Queue](../TODO.md#execution-queue) | Owner and agent sessions | Summary guidance, handoff, poll warnings, fan-out advice and offline replay shipped. Live samples and owner decisions remain in [TODO](../TODO.md#2026-12-13-harness-friction-goal). |
+| Harness friction and the execution queue | [Goal](goals/2026-12-13-harness-friction.md) · [Queue](../TODO.md#execution-queue) | Owner and agent sessions | Correction replay, rule evidence checks, ETA updates and internal page warnings shipped. The queue tracks guardian parity and evidence storage. Live samples and owner decisions remain in [TODO](../TODO.md#2026-12-13-harness-friction-goal). |
 
 ## Needs a decision
 
