@@ -144,12 +144,25 @@ gd_rm_catastrophic() {
 # "required" variable that is always set.
 RM_VAR_HEAD='^[$][{]?([A-Za-z_][A-Za-z0-9_]*)'
 gd_rm_unresolved() {
-  # A delete written inside a single-quoted string is text, not a command, and
-  # rewriting it would corrupt the string. Count the quotes that open before the
-  # first rm; an odd number means we are inside one.
-  _pre_rm=$(printf '%s' "$COMMAND" | sed -E 's/(^|[^A-Za-z0-9_-])rm([^A-Za-z0-9_-].*)?$/\1rm/')
-  _quotes=$(printf '%s' "$_pre_rm" | tr -cd "'" | wc -c | tr -d ' ')
-  (( _quotes % 2 == 0 )) || return 0
+  # sed below works line by line. An apostrophe in a later line (even a
+  # heredoc body) used to flip its verdict on the very first command.
+  # A leading rm is unquoted by construction. Conversely a single literal
+  # echo argument is data, provided no later line mentions another rm.
+  # Do not extend that exemption to interpreters or compound commands.
+  local direct='^[[:blank:]]*(/usr/bin/|/bin/)?rm[[:blank:]]'
+  local literal="^[[:blank:]]*echo[[:blank:]]+'[^']*'[[:blank:]]*$"
+  if [[ "$RM_STATEMENTS" != *$'\n'* && "$RM_STATEMENTS" =~ $literal &&
+        "$COMMAND" == "$RM_STATEMENTS"$'\n'* ]]; then
+    return 0
+  fi
+  if [[ ! "$COMMAND" =~ $direct ]]; then
+    # A delete written inside a single-quoted string is text, not a command, and
+    # rewriting it would corrupt the string. Count the quotes that open before the
+    # first rm; an odd number means we are inside one.
+    _pre_rm=$(printf '%s' "$COMMAND" | sed -E 's/(^|[^A-Za-z0-9_-])rm([^A-Za-z0-9_-].*)?$/\1rm/')
+    _quotes=$(printf '%s' "$_pre_rm" | tr -cd "'" | wc -c | tr -d ' ')
+    (( _quotes % 2 == 0 )) || return 0
+  fi
   # Shell-owned names are always set, so requiring them proves nothing. $HOME
   # is on this list and is also blocked outright above; that block wins.
   _SHELL_OWNED=" HOME PWD OLDPWD TMPDIR XDG_RUNTIME_DIR CLAUDE_PROJECT_DIR "

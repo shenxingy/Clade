@@ -37,10 +37,11 @@ full text and line numbers. A parent can have children in other lanes.
 - [ ] 🟡 **Compare paired fixtures for the remaining guardian disagreements.**
   A past replay found 160 disagreements in 20,111 commands. Of those,
   48 involved a missing Codex self-termination check. eb019712 added
-  that check. A fresh replay found 73 differences, including 43 warnings
-  in the shell hook only. Separate intended differences from defects.
-  Pin each defect with a synthetic pair before changing how either hook
-  treats newlines, quoted data or heredocs.
+  that check. Of 73 differences in a new sample, 12 were one-sided
+  rewrites of multiline inputs. Separate quoted data from commands that
+  would actually run. Check the nine PR and gate refusals against the
+  intended coverage of each runtime. Pin each defect with a synthetic
+  pair before changing either hook.
   See the [original breakdown](#guardian-replay-baseline).
 - [ ] 🟡 **Establish an independent reference for evidence verification.**
   A disposable worker could open the task database for writing. Define
@@ -682,11 +683,22 @@ longer available, label a fresh sample as a new baseline. The paired tests in
 `tests/test-pre-tool-guardian.sh` now cover self-terminating pkill commands.
 On 2026-12-14 both hooks read 2,921 distinct main-thread Bash inputs
 mentioning rm or pkill from the previous 30 days. No commands ran. The
-hooks differed on 73 inputs. Besides the 43 warnings, the shell hook alone
-blocked nine and rewrote seven, the Python hook alone rewrote five, and
-nine were rewritten differently. The sample includes mentions in plain
-text and uses a neutral working directory. It cannot establish a change
-from October or tell which verdict was correct.
+hooks differed on 73 inputs.
+
+- 43 were warnings from the shell hook only. Shell traps accounted for
+  40, ephemeral paths for two and a shared checkout for one.
+- Nine rewrites matched after normalizing the hook name in the diagnostic.
+- The shell hook alone refused six PR checks and three gate checks.
+- The shell hook alone rewrote seven inputs and the Python hook alone
+  rewrote five. All 12 contained newlines, single quotes and `<<`.
+  Those markers alone cannot identify executable shell syntax.
+
+Paired synthetic tests uncovered a separate defect. An apostrophe on
+a later line could suppress the check on a leading delete or cause a
+literal example printed by `echo` to be rewritten. The focused correction
+preserved all 2,921 recorded verdict pairs, including the 12 one-sided
+rewrites. The sample includes mentions in plain text and uses a neutral
+working directory. It cannot establish a change from October.
 The remaining work is in the [execution queue](#execution-queue).
 
 - [ ] 🟡 **What the force-push walk still cannot see.** Measured on the fixed
