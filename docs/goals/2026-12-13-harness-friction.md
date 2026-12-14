@@ -30,6 +30,10 @@
 
 ## Bottom line
 
+Fix four measured frictions in Clade, in the order W0 → W1 and W2 → W3 → W4.
+W0–W3 need nothing from the owner and start now. W4 waits on two of the
+owner's decisions ([Needs the owner](#needs-the-owner)).
+
 Four problems, each measured over the 30 days to 2026-12-13 on the author's
 machine (scope in [How the numbers were measured](#how-the-numbers-were-measured)):
 
@@ -48,7 +52,7 @@ machine (scope in [How the numbers were measured](#how-the-numbers-were-measured
    24.0%.
 4. **Every session opens heavy.** A fresh session in this repository holds 81.4k
    tokens before any work, and an interactive session's first reply carries a
-   median 106.3k. Every turn re-reads that opening.
+   median 106.3k. Every model call re-reads that opening.
 
 The order is W0 (instruments, so that "fixed" can be checked) → W1 and W2 (the
 largest effect, all reversible) → W3 → W4 (owner-gated, checked by replay).
@@ -83,10 +87,10 @@ the baseline.
 |---|---|---|---|---|
 | W1 | Main-thread compactions whose summary gets Clade's instructions | none: `pre-compact.sh` prints two HTML comments | every one | hook test, then a sample of summaries |
 | W1 | Restores whose task section holds the owner's own words | 0 of 25 checked (2026-09-18 → 10-26) | every restore of a session that has an owner message | W1.2's tests, then a sample |
-| W1 | Interactive sessions with 11 or more compactions, per 30 days | 37 of 176 | at most 10 | `context-census.py` (W0.1) |
+| W1 | Interactive sessions that compact 11 times or more, at the same compaction window | 21% (37 of 176) | at most 6% | `context-census.py` (W0.1) |
 | W1 | Hand-off nudges followed by `/handoff` or a session end within 30 min | no nudge exists; `/handoff` ran 4 times | at least half | nudge log |
 | W2 | Poll-like share of main-thread Bash calls | 14.5% (21,159 of 145,753) | at most 5% | `workflow-scorecard.py --polls` (W0.2) |
-| W2 | Repeat polls of one target within 15 minutes | 5,701 | at most 1,000 | same |
+| W2 | Repeat polls of one target within 15 minutes, per 30 days | 5,701 | at most 1,000 | same |
 | W2 | Poll turns' share of main-thread processed context tokens | 13.3% | at most 5% | same |
 | W3 | Outlived share of Workflow makespan | 12.6% (479 runs) | at most 9% (≥ 100 runs after W3) | `workflow-scorecard.py` |
 | W3 | Runs losing 15% or more to stragglers | 40% (191 of 479) | at most 25% | same |
@@ -262,8 +266,9 @@ failed and why. Work the user has not asked for in this session is out of scope.
   state the goal and the delivery state.
 - Every restore of a session that has an owner message shows that message
   verbatim in the task section. W1.2's own tests cover the provenance rules.
-- Over 30 days, at most 10 interactive sessions compact 11 times or more (from
-  37 of 176). The nudge log shows `/handoff`, or a session end within 30
+- Over 30 days, at most 6% of interactive sessions compact 11 times or more
+  (from 21%, 37 of 176). The comparison holds the compaction window fixed: if
+  the #175 trial changes `autoCompactWindow`, this target is re-based first. The nudge log shows `/handoff`, or a session end within 30
   minutes, after at least half the nudges.
 - A fresh session in each of the five repositories shows a "Current work"
   block.

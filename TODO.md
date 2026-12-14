@@ -5290,9 +5290,9 @@ and W4 last on the owner's yes. Nothing in it deletes a hook, skill or rule (#23
   session under the runtime directory. A PostToolUse hook adds one line when
   `land-pr.py` or `gh pr merge` succeeds after two or more compactions: run
   `/handoff`, then `/clear` or start a new session. The third compaction's
-  restore carries it once. Never in a subagent or a worker. Target: at most 10
-  interactive sessions with 11 or more compactions per 30 days (37 of 176
-  measured).
+  restore carries it once. Never in a subagent or a worker. Target: at most 6%
+  of interactive sessions compact 11 times or more (21%, 37 of 176, measured at
+  `autoCompactWindow` 350000; re-base it if the #175 trial changes the window).
 - [ ] 🟡 **W1.4 NOW.md in the five most-prompted repositories, on the owner's
   go.** They got 1,357 of the owner's 1,503 main-thread prompts in the window,
   and none has a NOW.md; this repository, sixth with 64, does. Each file comes
