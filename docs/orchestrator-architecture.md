@@ -75,6 +75,7 @@ eval_candidates.py   ← validated identifiers + digests for quarantined eval ca
 eval_metrics.py      ← read-only, denominator-explicit evidence/eval quality metrics
     ↑
 # Mid-tier
+verify_evidence.py   ← offline backup verification against a separately retained receipt (imports evidence_bundle)
 github_sync.py       ← gh CLI wrappers (issues, push, sync)
 task_schema.py       ← tasks.db DDL: table creation + additive ALTER migrations (leaf; task_queue imports it)
 task_queue.py        ← SQLite tasks + append-only evidence persistence
@@ -132,6 +133,7 @@ mutation_scan.py  ← surviving mutant → task
 | `agent_runtime.py` | Agent-runtime identity and fail-closed selection shared by routing/settings/factory |
 | `cascade_policy.py` | Pure default-off verifier-cascade policy, escalation signals, and retry contract projection |
 | `evidence_bundle.py` | Immutable `clade.evidence/v1` snapshots, lifecycle validation, and digest-chain verification |
+| `verify_evidence.py` | Read-only CLI that checks the full attempt history and compares its final digest with an independent receipt |
 | `task_schema.py` | `ensure_schema` — every CREATE TABLE and additive migration for tasks.db, split out of `task_queue._ensure_db` |
 | `task_queue.py` | SQLite CRUD for tasks, loops, messages, interventions, and append-only attempt evidence |
 | `routing_break_even.py` | Read-only production EvidenceBundle aggregation for observational routing break-even metrics |
