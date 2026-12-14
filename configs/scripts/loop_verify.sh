@@ -329,7 +329,7 @@ node_verify() {
 
   if [ -z "$changed_files" ]; then
     log_info "No changed files to verify"
-    echo '{"passed": true, "items": [], "summary": "no changes"}'
+    echo '{"passed": null, "items": [], "summary": "no changes"}'
     return
   fi
 
