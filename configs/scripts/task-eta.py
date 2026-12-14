@@ -685,7 +685,8 @@ def _selftest_body(tmp, cfg, check, io, random):
           .turn_end(_T0 + 9000))
     line, est = line_at(wf, _T0 + 20 * MIN)
     check(line == '20m workflow', 'Workflow in flight after its turn: %r' % line)
-    check(isinstance(est['bg']['range'], dict), 'fixture: the lookup ran: %r' % (est['bg']['range'],))
+    band = est.get('bg', {}).get('range')
+    check(isinstance(band, dict), 'fixture: the lookup ran: %r' % (band,))
     narrow = json.loads(json.dumps(model))         # a history whose background jobs all took ~10-20 min
     narrow['bg']['global'] = [None if c is None else [600.0, 900.0, 1200.0] + c[3:] for c in narrow['bg']['global']]
     line, est = line_at(wf, _T0 + 20 * MIN, mdl=narrow)
@@ -720,7 +721,7 @@ def _selftest_body(tmp, cfg, check, io, random):
            .result(_T0 + 6000, 'm1', taskId='t-m1').turn_end(_T0 + 9000))
     line, est = line_at(mon, _T0 + 12 * MIN)
     check(line == '12m monitor', 'Monitor in flight: %r' % line)
-    check(est['bg']['range'] is None, 'a Monitor carries no range in the estimate either')
+    check(est.get('bg', {}).get('range', 'missing') is None, 'a Monitor carries no range in the estimate either')
     mon20 = (_Synth().prompt(_T0).tool(_T0 + 5000, 'm1', 'Monitor', command='tail -f x')
              .result(_T0 + 6000, 'm1', taskId='t-m1', timeoutMs=20 * MIN).turn_end(_T0 + 9000))
     line, est = line_at(mon20, _T0 + 12 * MIN)
@@ -735,7 +736,7 @@ def _selftest_body(tmp, cfg, check, io, random):
     busy = (_Synth().prompt(_T0).tool(_T0 + 1000, 'b1', 'Bash', command='serve', run_in_background=True)
             .result(_T0 + 1500, 'b1', backgroundTaskId='bt1').tool(_T0 + 60000, 'r1', 'Read', file_path='x'))
     line, est = line_at(busy, _T0 + 5 * MIN)
-    check(line == '5m' and est['bg']['kind'] == 'bash', 'a running turn hides the job beside it: %r' % line)
+    check(line == '5m' and est.get('bg', {}).get('kind') == 'bash', 'a running turn hides the job beside it: %r' % line)
     # 9. An interrupt ends the turn; a launch a day old with no completion is not in flight.
     intr = _Synth().prompt(_T0).tool(_T0 + 2000, 'b1', 'Bash', command='x').interrupt(_T0 + 60000)
     line, est = line_at(intr, _T0 + 5 * MIN)
@@ -772,6 +773,8 @@ def _selftest_body(tmp, cfg, check, io, random):
     forms = fmt_forms(line_at(mon20, _T0 + 12 * MIN)[1])
     check(forms == ['12m monitor ≤8m left', '12m'], 'two forms, the job then the time: %r' % forms)
     check(fmt_forms(line_at(fg, _T0 + 5 * MIN)[1]) == ['5m'], 'a running turn has one form')
+    partial = estimate_records([json.loads(fg.lines[0])], False, model, _T0 + 5 * MIN)
+    check(fmt_forms(partial) == ['5m+'], 'elapsed time is a lower bound without a start')
     check(fmt_forms(line_at(intr, _T0 + 5 * MIN)[1]) == [], 'idle has none')
     durs = [fmt_dur(x) for x in (59, 3569, 3590, 35800, 35900, 86000)]
     check(durs == ['59s', '59m', '1.0h', '9.9h', '10h', '1.0d'], 'durations round into the next unit: %r' % durs)
@@ -895,7 +898,7 @@ def _selftest_body(tmp, cfg, check, io, random):
     rc, out = run(['--stdin', '--forms'], json.dumps({'transcript_path': wfp}))
     check(rc == 0 and out.split('\n') == ['20m workflow', '20m'], '--forms prints two lines, longest first: %r' % out)
     rc, out = run(['--stdin', '--json'], json.dumps({'transcript_path': wfp}))
-    check(rc == 0 and isinstance(json.loads(out)['bg']['range'], dict), 'with a model, the estimate has a band')
+    check(rc == 0 and isinstance(json.loads(out).get('bg', {}).get('range'), dict), 'with a model, the estimate has a band')
     os.environ['CLAUDE_CONFIG_DIR'] = os.path.join(tmp, 'no-such-dir')
     rc, out = run(['--transcript', wfp])
     rc2, js = run(['--transcript', wfp, '--json'])
@@ -904,10 +907,27 @@ def _selftest_body(tmp, cfg, check, io, random):
           'a missing config dir: the line prints, --json carries no band: %r %r' % (out, js))
     rc, out = run(['--transcript', wfp, '--json'])
     check(rc == 0 and json.loads(out).get('bg', {}).get('kind') == 'workflow', '--json prints the estimate')
-    bad = _Synth()
-    bad.lines = wf.lines[:2] + ['{"type":"user","message":', '\x00\xff garbage'] + wf.lines[2:]
-    rc, out = run(['--transcript', bad.write(os.path.join(tmp, 'live', 'bad.jsonl'))])
+    bad = os.path.join(tmp, 'live', 'bad.jsonl')
+    prompt = _Synth().prompt(_T0 + 10 * MIN).lines[0].encode()
+    with open(bad, 'wb') as f:
+        f.write(('\n'.join(wf.lines) + '\n').encode())
+        f.write(b'{"type":"user","message":\n')
+        f.write(prompt.replace(b'synthetic', b'\xff') + b'\n')
+    rc, out = run(['--transcript', bad])
     check(rc == 0 and out == '20m workflow', 'malformed lines are skipped: %r' % out)
+    # The last complete record alone exceeds the read budget. Do not parse a
+    # fragment or reach back across the cap for the previous prompt.
+    with open(bad, 'ab') as f:
+        f.write(b'{"type":"user","message":{"content":"')
+        block = b'x' * (1 << 20)
+        for _ in range(task_eta_tail.TAIL_CAP // len(block)):
+            f.write(block)
+        f.write(b'"}}\n')
+    check(read_tail_records(bad) == ([], False), 'a final record over the tail cap leaves no complete lines')
+    with open(bad, 'ab') as f:
+        f.write(prompt + b'\n')
+    records, found = read_tail_records(bad)
+    check(found and records == [json.loads(prompt)], 'the next complete prompt restores the tail')
     empty = os.path.join(tmp, 'live', 'empty.jsonl')
     open(empty, 'w').close()
     for argv, stdin, what in ((['--stdin'], 'not json', 'stdin not JSON'),

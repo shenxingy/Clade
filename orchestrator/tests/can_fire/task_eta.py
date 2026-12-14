@@ -29,6 +29,9 @@ FIT = "configs/scripts/task_eta_fit.py"
 
 MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
   S: [
+    ("a missing task start marks elapsed time as a lower bound",
+     " + ('' if est.get('found_start') else '+')",
+     ""),
     ("background work in flight — an idle task never shows its Workflow",
      "    inflight = live_background(tl, T)",
      "    inflight = []"),
@@ -208,9 +211,11 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
      "            if False:"),
   ],
   FIT: [
+    # Only the episode model has a task median. Keep the background lookup
+    # intact so this mutation reaches the held-out assertion without crashing.
     ("the survival lookup — every task gets the global median",
      "    got = survival_quantiles(block, elapsed_s)\n",
-     "    got = ([block['p0_median_s']] * 3, block['n_items'])\n"),
+     "    got = ([block['p0_median_s']] * 3, block['n_items']) if kind == 'episode' else survival_quantiles(block, elapsed_s)\n"),
     ("the 4 h horizon — a number prints where held-out items were never within 2x",
      "    if elapsed_s >= HORIZON_S:\n        return BEYOND\n",
      ""),
