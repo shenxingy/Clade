@@ -58,4 +58,20 @@ rm_word_cases() {
     "git commit -m 'x-rm-y'; rm -rf \"\$OUT/x\"" \
     "git commit -m 'x-rm-y'; rm -rf \"\${OUT:?pre-tool-guardian: refusing a recursive delete on unset OUT}/x\""
   assert_parity "the same rewrite, quoted x-rm" "git commit -m 'x-rm-y'; rm -rf \"\$OUT/x\""
+
+  # A single apostrophe in a later line is data. It cannot quote a
+  # command at the very beginning of the input. Never execute a fixture.
+  local tail cmd want
+  tail=$'\ncat <<\'NOTE\'\nToday\'s report\nNOTE'
+  cmd='rm -rf "$OUT/work"'
+  want='rm -rf "${OUT:?pre-tool-guardian: refusing a recursive delete on unset OUT}/work"'
+  assert_rewrite "a later heredoc does not hide a leading variable target" "$cmd$tail" "$want$tail"
+  assert_parity "variable rewrite preserves the later heredoc" "$cmd$tail"
+  assert_both "a later apostrophe does not hide a leading glob" $'  /bin/rm -rf ./*\necho "it\'s done"' BLOCK
+  assert_both "a quoted example is still data" "echo 'rm -rf \"\$OUT/work\"'$tail" ALLOW
+  assert_both "a literal temporary target needs no rewrite" "rm -rf /tmp/example/work$tail" ALLOW
+  # A second statement must still be checked. The first line alone cannot
+  # exempt it. Use the same glob fixture as the direct-call case above.
+  assert_verdict "a printed example does not excuse a later glob" \
+    "echo 'rm -rf /tmp/example/work'"$'\nrm -rf ./*'"$tail" BLOCK
 }
