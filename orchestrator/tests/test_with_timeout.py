@@ -144,17 +144,8 @@ BARE = re.compile(
     r"""(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*g?timeout\s+(?:-|\d|\$|")"""
 )
 
-# Suites this change could not reach, each with its exact count of bare calls.
-# A count that falls means the suite was fixed: drop its entry.
-#   test-loop.sh       — owned by another branch at the time; fails on a Mac.
-#   test-ci-local.sh   — owned by another branch at the time; its one call sits
-#                        behind `command -v timeout`, so a Mac runs it unbounded.
-#   test-pre-tool-guardian.sh, lib/guardian-trap-cases.sh — each match is a
-#                        quoted guardian input (`'x=$(timeout 600 tail …)'`),
-#                        never executed.
+# Only quoted guardian inputs remain, never executed by the suite.
 KNOWN = {
-    "test-loop.sh": 16,
-    "test-ci-local.sh": 1,
     "test-pre-tool-guardian.sh": 1,
     "lib/guardian-trap-cases.sh": 1,
 }

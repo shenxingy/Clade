@@ -144,9 +144,10 @@ adapter, including its input normalization and result translation.
 | 39 | PostToolUseFailure | — | `post-tool-use-failure.sh` | **not portable** | Failure recovery hints are additionalContext on a fire-and-forget event (AH, `notifyPostToolUse`). |
 | 40 | PermissionRequest | — | `permission-request.sh` | **not portable** | PermissionRequest is fire-and-forget, so it cannot auto-allow; Kimi also has no `updatedPermissions` result field (AH, `registerPermissionHooks`; RH). |
 | 41 | PreToolUse | `Bash` | `wait-guard.sh` | **not portable** | Kimi lacks the PreToolUse advisory channel that delivers these suggestions. |
+| 42 | PostToolUse | `Bash` | `handoff-nudge.sh` | **not portable** | Requires Claude’s compaction count and successful landing event. |
 
-Totals: **7 ported, 5 ported with adaptation, 25 not portable, 4 not
-applicable** — 41 wirings accounted for, with 12 installed entries.
+Totals: **7 ported, 5 ported with adaptation, 26 not portable, 4 not
+applicable** — 42 wirings accounted for, with 12 installed entries.
 
 ## Installed behavior
 
@@ -327,6 +328,13 @@ configuration untouched. This swarm finding comes from the 2.6.0 source, not
 a live swarm run.
 
 ## Attribution and verification
+
+For a headless worker, set `CLADE_WORKER_TASK_ID` on the launch command.
+The second-opinion agent sets it automatically. On Linux with readable
+procfs, the correction hook also recognizes a direct `kimi -p` through up
+to two intervening shells. It checks the executable name and first flag.
+A missing process record or a different argument order leaves attribution
+unchanged. Secret scanning runs in either case.
 
 Kimi's `session_<UUID>` survives intact in correction and revert history. The
 shared correction shadow already accepted underscores; the two history-record

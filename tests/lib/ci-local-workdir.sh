@@ -17,7 +17,7 @@
 
 WD="$SANDBOX/workdir"; WD_OUT="$SANDBOX/workdir-out"
 mkdir -p "$WD/.github/workflows" "$WD/wf" "$WD/job" "$WD/step/sub" "$WD/wsx" "$WD_OUT"
-cat > "$WD/.github/workflows/dirs.yml" <<'YAML'
+ci_test_workflow > "$WD/.github/workflows/dirs.yml" <<'YAML'
 name: Dirs
 on: [push, pull_request]
 
@@ -28,14 +28,14 @@ defaults:
 jobs:
   workflow_dir:
     name: Workflow Dir
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - name: Where
         run: pwd -P > "$WD_OUT/workflow-dir"
   job_dir:
     name: Job Dir
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     defaults:
       run:
         working-directory: job   # beats the workflow's
@@ -47,7 +47,7 @@ jobs:
         run: pwd -P > "$WD_OUT/step-dir"
   shell_only:
     name: Job Shell Only
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     defaults:
       run:
         shell: bash
@@ -56,28 +56,28 @@ jobs:
         run: pwd -P > "$WD_OUT/shell-only"
   workspace:
     name: Workspace Expr
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Where
         working-directory: ${{ github.workspace }}/wsx
         run: pwd -P > "$WD_OUT/workspace"
   flow:
     name: Flow Defaults
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     defaults: {run: {working-directory: job}}
     steps:
       - name: Where
         run: pwd -P > "$WD_OUT/flow"
 YAML
 # No defaults here: on the old runner these two crashed the whole run.
-cat > "$WD/.github/workflows/steps.yml" <<'YAML'
+ci_test_workflow > "$WD/.github/workflows/steps.yml" <<'YAML'
 name: Step Dirs
 on: [push, pull_request]
 
 jobs:
   runner_expr:
     name: Runner Expr
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Built first
         run: pwd -P > "$WD_OUT/before-runner-expr"
@@ -86,7 +86,7 @@ jobs:
         run: pwd -P > "$WD_OUT/runner-expr"
   missing:
     name: Missing Dir
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Into nowhere
         working-directory: nope
@@ -161,8 +161,6 @@ ci_local_workdir_mutations() {
     'if st.working_directory is None:' 'if True:'
   mutation red "working-directory being a modelled default" \
     '_RUN_DEFAULT_KEYS = frozenset({"shell", "working-directory"})' '_RUN_DEFAULT_KEYS = frozenset({"shell"})'
-  mutation red "a non-bash default shell being unproven" \
-    'if settings.get("shell", "bash") != "bash":' 'if False:'
   mutation red "\${{ github.workspace }} being the checkout" \
     'lambda _: str(repo)' 'lambda _: ""'
   mutation red "a runner-context working-directory being unknowable" \

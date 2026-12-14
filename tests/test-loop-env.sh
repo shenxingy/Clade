@@ -309,14 +309,18 @@ if should_run "setsid"; then
 section "setsid --wait Verification"
 
 # Critical: setsid without --wait causes workers to appear to succeed instantly
-TESTS_RUN=$((TESTS_RUN + 1))
 if command -v setsid &>/dev/null; then
+  TESTS_RUN=$((TESTS_RUN + 1))
   if setsid --help 2>&1 | grep -q "\-\-wait"; then
     pass "setsid --wait is available"
   else
     fail "setsid exists but --wait flag missing" "workers may not wait for completion"
   fi
+elif [[ "$(uname -s)" == Darwin ]]; then
+  LOOP_ENV_SKIPPED=$((${LOOP_ENV_SKIPPED:-0} + 1))
+  echo "  SKIP setsid --wait availability (macOS does not ship util-linux)"
 else
+  TESTS_RUN=$((TESTS_RUN + 1))
   fail "setsid not found" "install util-linux for process group isolation"
 fi
 fi

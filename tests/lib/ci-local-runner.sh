@@ -5,7 +5,7 @@
 #
 # Sourced by that suite, never run on its own: it uses the suite's helpers
 # (pass, fail, assert_*, section), its $RUNNER and $SANDBOX, check_json from
-# tests/lib/ci-local-flaky.sh, and — for ci_local_runner_mutations, called from
+# the suite, and — for ci_local_runner_mutations, called from
 # the suite's mutation table — its `mutation` function. Split out because
 # test-ci-local.sh sits at the edge of the 1500-line cap.
 #
@@ -39,39 +39,38 @@
 # happened, not what was printed about it.
 
 # ─── Fixtures ────────────────────────────────────────────────────────
-# The suite runs on Linux (its other cases expect "needs Darwin"); the
-# architecture is whichever this host has.
+# Keep OS and architecture mismatches independent on either platform.
 RL_HERE_ARCH=$(python3 -c "
 import platform; m = platform.machine().lower()
 print('X64' if m in ('x86_64', 'amd64') else 'ARM64' if m in ('aarch64', 'arm64') else 'ARM')")
 if [[ "$RL_HERE_ARCH" == X64 ]]; then RL_OTHER_ARCH=ARM64; else RL_OTHER_ARCH=X64; fi
 
 LABELS="$SANDBOX/labels"; mkdir -p "$LABELS/.github/workflows"
-cat > "$LABELS/.github/workflows/labels.yml" <<YAML
+ci_test_workflow > "$LABELS/.github/workflows/labels.yml" <<YAML
 name: Labels
 on: [push, pull_request]
 jobs:
-  self_mac:
-    name: Self-hosted Mac
-    runs-on: [self-hosted, macOS, macserver-public]
+  self_other:
+    name: Self-hosted Other
+    runs-on: [self-hosted, $CI_TEST_OTHER_LABEL, custom-server]
     steps:
-      - name: Mac only
-        run: touch .self-mac-ran
-  self_linux:
-    name: Self-hosted Linux
-    runs-on: [self-hosted, LINUX, castor]
+      - name: Other OS
+        run: touch .self-other-ran
+  self_here:
+    name: Self-hosted Here
+    runs-on: [self-hosted, $CI_TEST_LABEL, custom-server]
     steps:
-      - name: Linux
-        run: touch .self-linux-ran
+      - name: Local OS
+        run: touch .self-here-ran
   other_arch:
     name: Other Arch
-    runs-on: [self-hosted, Linux, $RL_OTHER_ARCH]
+    runs-on: [self-hosted, $CI_TEST_LABEL, $RL_OTHER_ARCH]
     steps:
       - name: Another architecture
         run: touch .other-arch-ran
   same_arch:
     name: Same Arch
-    runs-on: [self-hosted, linux, $(tr '[:upper:]' '[:lower:]' <<< "$RL_HERE_ARCH")]
+    runs-on: [self-hosted, $CI_TEST_LABEL, $(tr '[:upper:]' '[:lower:]' <<< "$RL_HERE_ARCH")]
     steps:
       - name: This architecture
         run: touch .same-arch-ran
@@ -79,7 +78,7 @@ jobs:
     name: Block List
     runs-on:
       - self-hosted
-      - MacOS
+      - $CI_TEST_OTHER_LABEL
     steps:
       - name: A list below the key
         run: touch .block-list-ran
@@ -89,7 +88,7 @@ jobs:
       group: macserver-private
       labels:
         - self-hosted
-        - macOS
+        - $CI_TEST_OTHER_LABEL
     steps:
       - name: A mapping below the key
         run: touch .group-labels-ran
@@ -101,26 +100,26 @@ jobs:
         run: touch .flow-group-ran
   commented:
     name: Commented
-    runs-on: self-hosted  # was macos-latest
+    runs-on: self-hosted  # was $CI_TEST_FOREIGN
     steps:
       - name: The comment is not a label
         run: touch .commented-ran
   hosted_upper:
     name: Hosted Upper
-    runs-on: MACOS-15
+    runs-on: $CI_TEST_OTHER_UPPER
     steps:
       - name: Upper-case image
         run: touch .hosted-upper-ran
 YAML
 
 FILES="$SANDBOX/files"; mkdir -p "$FILES/.github/workflows"
-cat > "$FILES/.github/workflows/files.yml" <<'YAML'
+ci_test_workflow > "$FILES/.github/workflows/files.yml" <<'YAML'
 name: Files
 on: [push, pull_request]
 jobs:
   writer:
     name: Runner Files
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       CI_LOCAL_T_JOBVAL: job
     steps:
@@ -158,7 +157,7 @@ jobs:
         run: touch .output-read-ran
   next:
     name: Next Job
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Sees none of it
         run: |
@@ -168,7 +167,7 @@ jobs:
           r job-temp 'test -d "$RUNNER_TEMP" && test -z "$(ls -A "$RUNNER_TEMP")"'
   bad_env:
     name: Bad Env File
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Writes a line the runner rejects
         run: echo "NO_EQUALS_SIGN" >> "$GITHUB_ENV"
@@ -176,7 +175,7 @@ jobs:
         run: touch .after-bad-env-ran
   open_heredoc:
     name: Open Heredoc
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Never closes its heredoc
         run: printf 'CI_LOCAL_T_X<<END\nvalue\n' >> "$GITHUB_ENV"
@@ -198,13 +197,13 @@ npm_caller() {
     CI_LOCAL_T_NPMG="$NPMG" PATH="$NPMG/bin:$PATH" TMPDIR="$NPM_TMP" "$@"
 }
 NPMW="$SANDBOX/npm-env"; mkdir -p "$NPMW/.github/workflows"
-cat > "$NPMW/.github/workflows/npm.yml" <<'YAML'
+ci_test_workflow > "$NPMW/.github/workflows/npm.yml" <<'YAML'
 name: Npm
 on: [push, pull_request]
 jobs:
   first:
     name: Npm Prefix
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Installs into its own prefix
         run: |
@@ -247,7 +246,7 @@ jobs:
           r env-file-wins 'test "$NPM_CONFIG_PREFIX" = npm-env-file-prefix'
   second:
     name: Npm Next Job
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Starts from an empty prefix
         run: |
@@ -257,7 +256,7 @@ jobs:
           r host-bins-kept 'test "$(ci-local-t-npmbin)" = host-global'
   expr:
     name: Npm Expression Prefix
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       NPM_CONFIG_PREFIX: ${{ runner.temp }}/npm
     steps:
@@ -277,13 +276,13 @@ chmod +x "$NPM_PKG/hello.js"
 for c in a b; do
   mkdir -p "$SANDBOX/npm-$c/.github/workflows"
   tar -czf "$SANDBOX/npm-$c/ci-local-t-pkg.tgz" -C "$SANDBOX/npm-pkg" package
-  cat > "$SANDBOX/npm-$c/.github/workflows/npm.yml" <<'YAML'
+  ci_test_workflow > "$SANDBOX/npm-$c/.github/workflows/npm.yml" <<'YAML'
 name: Npm Install
 on: [push, pull_request]
 jobs:
   install:
     name: Npm Install
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Install a CLI globally
         run: npm install -g --offline --no-audit --no-fund ./ci-local-t-pkg.tgz
@@ -359,13 +358,13 @@ export NVM_DIR="$PWD/nvm-stub"
 echo "script-e node=${CI_LOCAL_T_NODE:-host}"
 SH
 chmod +x "$NVMW/tools/use-node.sh" "$NVMW/tools/use-node-e.sh"
-cat > "$NVMW/.github/workflows/nvm.yml" <<'YAML'
+ci_test_workflow > "$NVMW/.github/workflows/nvm.yml" <<'YAML'
 name: Nvm
 on: [push, pull_request]
 jobs:
   sources:
     name: Nvm Sources
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Sources nvm.sh and nothing else
         run: |
@@ -377,7 +376,7 @@ jobs:
           r sourced-bins-on-path 'case ":$PATH:" in *"/npm-prefix/bin:"*) true ;; *) false ;; esac'
   by_name:
     name: Nvm By Name
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Loads nvm under another name and runs it
         run: |
@@ -388,7 +387,7 @@ jobs:
           r by-name-ran 'true'
   mentions:
     name: Nvm Mentions Only
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Mentions nvm without using it
         run: |
@@ -420,7 +419,7 @@ jobs:
           r mentions-dot 'test -n "$NPM_CONFIG_PREFIX" && test "$NPM_CONFIG_PREFIX" != "$CI_LOCAL_T_NPMG"'
   fails:
     name: Nvm Fails
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Uses nvm, then fails
         run: |
@@ -430,7 +429,7 @@ jobs:
           exit 3
   indirect:
     name: Nvm Indirect
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Runs a script that loads nvm, with no -e
         run: ./tools/use-node.sh | tee -a .nvm-indirect
@@ -448,13 +447,13 @@ jobs:
           echo "env host=${NODE_SEEN_host:-unset} stub=${NODE_SEEN_stub:-unset}, path:${p:- none}" > .nvm-indirect-left
   own:
     name: Nvm Own Prefix
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Exports a prefix of its own, then loads nvm
         run: NPM_CONFIG_PREFIX="$PWD/own-prefix" ./tools/use-node-e.sh
   slow:
     name: Nvm Slow
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Sources nvm.sh, then hangs
         run: |
@@ -463,7 +462,7 @@ jobs:
           exec sleep 30
   slow_refused:
     name: Nvm Slow Refused
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Evals its nvm command, then hangs
         run: |
@@ -476,7 +475,7 @@ YAML
 # with nothing else in the step that could match.
 NVM_POS_NAMES=()
 {
-  printf '  positions:\n    name: Nvm Positions\n    runs-on: ubuntu-latest\n    steps:\n'
+  printf '  positions:\n    name: Nvm Positions\n    runs-on: %s\n    steps:\n' "$CI_TEST_IMAGE"
   while IFS='~' read -r label cmd; do
     NVM_POS_NAMES+=("Runs nvm $label")
     printf '      - name: Runs nvm %s\n        run: |\n          export NVM_DIR="$PWD/nvm-bare"\n          . "$CI_LOCAL_T_NVM_LOAD"\n          %s\n          true\n' "$label" "$cmd"
@@ -501,13 +500,13 @@ POS
 } >> "$NVMW/.github/workflows/nvm.yml"
 # A caller with no PATH at all (`env -u PATH`, as from cron or `env -i`).
 NOPATH="$SANDBOX/npm-nopath"; mkdir -p "$NOPATH/.github/workflows"
-cat > "$NOPATH/.github/workflows/p.yml" <<'YAML'
+ci_test_workflow > "$NOPATH/.github/workflows/p.yml" <<'YAML'
 name: No Path
 on: [push, pull_request]
 jobs:
   p:
     name: No Path
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Records its PATH
         run: printf '%s\n' "${PATH-UNSET}" > .path-seen
@@ -518,7 +517,7 @@ TAGS="$SANDBOX/tags"; mkdir -p "$TAGS/.github/workflows"
 # Each job of a run may work in its own copy of the checkout, so a job marks
 # that it ran outside it, where every copy writes and the test reads.
 export TAGS_MARKS="$SANDBOX/tags-marks"; mkdir -p "$TAGS_MARKS"
-cat > "$TAGS/.github/workflows/release.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/release.yml" <<'YAML'
 name: Release
 on:
   push:
@@ -527,12 +526,12 @@ on:
 jobs:
   release:
     name: Tag Release
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Only on a tag
         run: touch "$TAGS_MARKS/.tag-release-ran"
 YAML
-cat > "$TAGS/.github/workflows/block.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/block.yml" <<'YAML'
 name: Block Tags
 on:
   push:
@@ -543,23 +542,23 @@ on:
 jobs:
   block:
     name: Block Tag Tier
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Block style
         run: touch "$TAGS_MARKS/.block-tag-ran"
 YAML
-cat > "$TAGS/.github/workflows/flow.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/flow.yml" <<'YAML'
 name: Flow Tags
 on: {push: {tags-ignore: [nightly*]}, release: {types: [published]}}
 jobs:
   flow:
     name: Flow Tag Tier
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Flow style, tags-ignore
         run: touch "$TAGS_MARKS/.flow-tag-ran"
 YAML
-cat > "$TAGS/.github/workflows/branches.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/branches.yml" <<'YAML'
 name: Branches
 on:
   push:
@@ -568,23 +567,23 @@ on:
 jobs:
   branches:
     name: Branches And Tags
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: A branch push starts it
         run: touch "$TAGS_MARKS/.branches-ran"
 YAML
-cat > "$TAGS/.github/workflows/pr.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/pr.yml" <<'YAML'
 name: PR
 on: {push: {tags: [v*]}, pull_request: {}}
 jobs:
   pr:
     name: Tags And PRs
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: A pull request starts it
         run: touch "$TAGS_MARKS/.tags-pr-ran"
 YAML
-cat > "$TAGS/.github/workflows/called.yml" <<'YAML'
+ci_test_workflow > "$TAGS/.github/workflows/called.yml" <<'YAML'
 name: Called
 on:
   push:
@@ -593,7 +592,7 @@ on:
 jobs:
   called:
     name: Tags And Call
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: A caller on any push may start it
         run: touch "$TAGS_MARKS/.tags-call-ran"
@@ -601,19 +600,20 @@ YAML
 git -C "$TAGS" init -q && git -C "$TAGS" add -A \
   && git -C "$TAGS" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base
 
+if cl_cases runner-labels; then
 # ─── Runner labels ───────────────────────────────────────────────────
-section "runner labels match case-insensitively: a self-hosted macOS job is a platform skip"
+section "runner labels match case-insensitively: a foreign self-hosted job is a platform skip"
 OUT="$(python3 "$RUNNER" --repo "$LABELS" --list 2>&1)"
 lafter() { grep -A1 -F -- "] $1 " <<< "$OUT"; }
-assert_contains "$(lafter 'Self-hosted Mac')" "needs Darwin; this machine is Linux" \
-  "[self-hosted, macOS, macserver-public] needs Darwin, as the label macOS says"
-assert_contains "$(lafter 'Block List')" "needs Darwin" "a block list below runs-on: is read (- MacOS)"
-assert_contains "$(lafter 'Group Labels')" "needs Darwin" "a group mapping's labels: list is read, its group is not a label"
+assert_contains "$(lafter 'Self-hosted Other')" "needs $CI_TEST_OTHER; this machine is $CI_TEST_HOST" \
+  "[self-hosted, $CI_TEST_OTHER_LABEL, custom-server] needs $CI_TEST_OTHER, as its OS label says"
+assert_contains "$(lafter 'Block List')" "needs $CI_TEST_OTHER" "a block list below runs-on: is read (- $CI_TEST_OTHER_LABEL)"
+assert_contains "$(lafter 'Group Labels')" "needs $CI_TEST_OTHER" "a group mapping's labels: list is read, its group is not a label"
 assert_contains "$(lafter 'Flow Group')" "needs Windows" "a flow mapping {group, labels: [...]} is read"
-assert_contains "$(lafter 'Hosted Upper')" "needs Darwin" "an upper-case hosted image (MACOS-15) is macOS"
+assert_contains "$(lafter 'Hosted Upper')" "needs $CI_TEST_OTHER" "upper-case $CI_TEST_OTHER_UPPER identifies $CI_TEST_OTHER"
 assert_contains "$(lafter 'Other Arch')" "needs $RL_OTHER_ARCH; this machine is $RL_HERE_ARCH" \
   "an architecture label for another CPU is a platform skip"
-for j in 'Self-hosted Linux' 'Same Arch' 'Commented'; do
+for j in 'Self-hosted Here' 'Same Arch' 'Commented'; do
   assert_contains "$(lafter "$j")" "[run ] $j" "$j runs here"
 done
 assert_lacks "$OUT" "UNPROVEN" "a platform skip is reasoned, never an unproven lane"
@@ -621,16 +621,18 @@ rm -f "$LABELS"/.*-ran
 OUT="$(python3 "$RUNNER" --repo "$LABELS" 2>&1)"; RC=$?
 assert_eq "$RC" "0" "the label fixture passes"
 assert_contains "$OUT" "ci-local: 3/3 job(s) passed" "exactly the three jobs for this platform ran, and the verdict is green"
-for m in self-mac block-list group-labels flow-group hosted-upper other-arch; do
+for m in self-other block-list group-labels flow-group hosted-upper other-arch; do
   if [[ -e "$LABELS/.$m-ran" ]]; then fail "the .$m-ran job did not execute on the wrong platform" "it ran"
   else pass "the .$m-ran job did not execute on the wrong platform"; fi
 done
 # Round 1 ran `--job "Release-script tests"`: a named job is still planned in full.
-OUT="$(python3 "$RUNNER" --repo "$LABELS" --job "Self-hosted Mac" 2>&1)"
-assert_contains "$OUT" "skipped Self-hosted Mac: needs Darwin" "--job on a self-hosted macOS job skips it on Linux"
-if [[ -e "$LABELS/.self-mac-ran" ]]; then fail "--job did not run the macOS job's steps here" "it ran"
-else pass "--job did not run the macOS job's steps here"; fi
+OUT="$(python3 "$RUNNER" --repo "$LABELS" --job "Self-hosted Other" 2>&1)"
+assert_contains "$OUT" "skipped Self-hosted Other: needs $CI_TEST_OTHER" "--job on a foreign self-hosted job skips it here"
+if [[ -e "$LABELS/.self-other-ran" ]]; then fail "--job did not run the foreign job's steps here" "it ran"
+else pass "--job did not run the foreign job's steps here"; fi
+fi
 
+if cl_cases runner-files; then
 # ─── The files every step gets ───────────────────────────────────────
 section "each job gets RUNNER_TEMP, GITHUB_WORKSPACE and the command files a runner gives"
 files_reset() { rm -f "$FILES"/.files-results "$FILES"/.*-ran; }
@@ -684,7 +686,9 @@ if f.get("first_exit") is not None:
     problems.append("rerun: first_exit=%r" % f.get("first_exit"))
 ')
 assert_eq "$CHECK" "ok" "JSON: a heredoc with no closing delimiter fails, with the reason, and is not rerun"
+fi
 
+if cl_cases runner-npm; then
 # ─── npm's global prefix ─────────────────────────────────────────────
 section "each job gets an npm global prefix of its own, never the host's"
 npm_result() { grep -E "^$1 (ok|BAD)$" "$NPMW/.npm-results" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
@@ -724,7 +728,9 @@ if [[ "$RC" == 0 && "$NP_SEEN" =~ $NP_RE && "${BASH_REMATCH[1]}" == "${BASH_REMA
   pass "a caller with no PATH: the step finds bash, its PATH is the prefix's bins, then os.defpath"
 else fail "a caller with no PATH: the step finds bash, its PATH is the prefix's bins, then os.defpath" \
   "rc=$RC PATH '$NP_SEEN': $(echo "$OUT" | tail -2 | tr '\n' ' ')"; fi
+fi
 
+if cl_cases runner-nvm; then
 section "a step that uses nvm runs without the prefix nvm refuses, and its output says so"
 nvm_result() { grep -E "^$1 (ok|BAD)$" "$NVMW/.nvm-results" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 NVM_WHY="runs without the job's npm prefix: it uses nvm, which refuses NPM_CONFIG_PREFIX, so its global installs go wherever nvm puts them, on this host"
@@ -836,7 +842,9 @@ if ("exceeded the 2s step timeout" not in slow.get("reason", "")
     problems.append("failed=%r no_npm_prefix=%r" % (slow, d.get("no_npm_prefix")))
 ')
 assert_eq "$CHECK" "ok" "nvm's refusal in a step that then timed out does not run it again"
+fi
 
+if cl_cases runner-npm; then
 section "two gates at once, each running npm install -g: both pass, the host prefix is untouched"
 if command -v npm >/dev/null 2>&1; then
   NPM_BEFORE="$(npm_manifest "$NPMG")"
@@ -875,7 +883,9 @@ if d.get("verdict") != "pass" or d.get("passed") != ["Npm Install"]:
 else
   echo -e "  ${YELLOW}-${NC} not run: npm is not on PATH, so no real npm install -g was gated (the env cases above still ran)"
 fi
+fi
 
+if cl_cases runner-tags; then
 # ─── Tag-only tiers ──────────────────────────────────────────────────
 section "a workflow only a tag push starts is a tag tier: skipped on a head with no tag"
 tags_reset() { rm -f "$TAGS_MARKS"/.*-ran; }
@@ -929,12 +939,14 @@ else fail "a tagged head runs the tag tiers, as its tag push would" "a marker is
 OUT="$(python3 "$RUNNER" --repo "$TAGS" --all --job "Tag Release" 2>&1)"
 assert_lacks "$OUT" "· Tag Release" "--all on a tagged head does not announce the tag tier: it would run anyway"
 git -C "$TAGS" tag -d v1.0.0 >/dev/null
+fi
 
 # ─── Mutations ───────────────────────────────────────────────────────
 # Called from the suite's mutation table, where `mutation` is defined. Each
 # anchor matches ci-local.py or ci_local_runner.py exactly once.
 ci_local_runner_mutations() {
   # Runner labels.
+  mutation_group runner-labels
   mutation red "the platform check at its call site in skip_reason" \
     'need = runner.platform_need(job.runs_on, local_platform(), platform.machine())' 'need = None'
   mutation red "labels compared case-insensitively" \
@@ -950,6 +962,7 @@ ci_local_runner_mutations() {
   mutation red "a comment after runs-on: not being a label" \
     'line = _uncomment(raw).strip()' 'line = raw.strip()'
   # The files every step gets.
+  mutation_group runner-files
   mutation red "the runner files reaching a step's first attempt" \
     'rc, elapsed, out, timed_out = attempt(script, cwd, {**env, **files.begin_step()}, timeout)' \
     'rc, elapsed, out, timed_out = attempt(script, cwd, env, timeout)'
@@ -980,6 +993,7 @@ ci_local_runner_mutations() {
     '"GITHUB_STEP_SUMMARY": "step_summary", "GITHUB_STATE": "save_state"}' \
     '"GITHUB_STEP_SUMMARY": "step_summary"}'
   # npm's global prefix.
+  mutation_group runner-npm
   mutation red "the job's npm prefix at its call site in run_job" \
     '        why = runner.isolate_npm_global(env, files.npm_prefix, [
             *files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], step.run)
@@ -1018,6 +1032,7 @@ ci_local_runner_mutations() {
   mutation red "a caller with no PATH getting os.defpath after the prefix" \
     'env.get("PATH") or os.defpath' 'env.get("PATH", "")'
   # nvm steps.
+  mutation_group runner-nvm
   mutation red "the step's text reaching the nvm check at its call site" \
     '*files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], step.run)' \
     '*files.env, *(k for k, v in step.env.items() if not _EXPR.search(v))], "")'
@@ -1099,6 +1114,7 @@ ci_local_runner_mutations() {
     'command=step.run, output_tail=tail, first_exit=first_exit, npm_note=why,' \
     'command=step.run, output_tail=tail, first_exit=first_exit,'
   # Tag-only tiers.
+  mutation_group runner-tags
   mutation red "the tag-tier skip at its call site in skip_reason" \
     'if job.tag_tier and not head_tags and not include_conditional:' 'if False:'
   mutation red "a branches: filter keeping a workflow off the tag tier" \

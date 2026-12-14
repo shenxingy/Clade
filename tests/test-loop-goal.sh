@@ -86,6 +86,22 @@ mkdir -p "$REPO/.claude" "$TEST_ROOT/bin"
   git commit -q -m "test: initialize fixture"
 )
 
+# The verifier must distinguish an empty diff from a successful check.
+if (
+  cd "$REPO" || exit 1
+  log_info() { :; }
+  log_warn() { :; }
+  log_success() { :; }
+  _timeout() { return 1; }
+  # shellcheck source=../configs/scripts/loop_verify.sh
+  . "$ROOT/configs/scripts/loop_verify.sh" || exit 1
+  verdict=$(node_verify)
+  ! _verify_passed "$verdict" && python3 -c 'import json,sys
+d=json.load(sys.stdin)
+sys.exit(0 if d["passed"] is None and d["summary"] == "no changes" else 1)' <<<"$verdict"
+); then pass "a clean iteration reports no verification"
+else fail "a clean iteration reports no verification"; fi
+
 cat > "$TEST_ROOT/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 args="$*"
@@ -144,7 +160,7 @@ contains "$(cat "$REPO/.claude/fail-goal.md")" "- [ ] exact item" "failed task l
 
 # A worker that exits 0 having changed nothing — the Tier-2 "skip, log,
 # continue" path every task brief prescribes — used to count as a success. With
-# no changed files node_verify returns "no changes" as a pass, every gate is
+# no changed files node_verify returned "no changes" as a pass, every gate was
 # green, and the coordinator checked the item off: the loop could report
 # CONVERGED having done nothing. Both worker runners are covered, because the
 # loop picks run-tasks.sh at --max-workers 1 and run-tasks-parallel.sh above it.
@@ -163,6 +179,7 @@ for workers in 1 2; do
   else
     pass "a no-op iteration does not converge (--max-workers $workers)"
   fi
+  contains "$output" "exact item" "the withheld item is identified (--max-workers $workers)"
   contains "$output" "changed nothing" "the withheld item is named in the log (--max-workers $workers)"
 done
 
@@ -224,12 +241,12 @@ LEDGER_HEADING="## Prior attempts that did not land"
 nth_prompt() { awk -v want="$2" '/^=====PROMPT=====$/{n++} n==want' "$1"; }
 
 # End to end, parallel runner: one item lands every iteration so the run keeps
-# going, its sibling never lands. The sibling's worker must run 3 times, not
+# going, its sibling never lands, and an unplanned item keeps the goal open. The sibling's worker must run 3 times, not
 # once per iteration. (--max-workers also caps tasks per iteration, so this
 # mixed shape needs two workers.) The ledger is pre-seeded with three misses for
 # the same item: a fresh run that inherited them would drop the task from
 # iteration 1 and run it 0 times.
-printf '# Goal\n\n- [ ] exact item\n- [ ] second item\n' > "$REPO/.claude/ledger-goal.md"
+printf '# Goal\n\n- [ ] exact item\n- [ ] second item\n- [ ] still eligible\n' > "$REPO/.claude/ledger-goal.md"
 seed='{"iteration":1,"task":1,"description":"old run","goal_items":["second item"],"outcome":"failed","landed":false,"reason":"worker failed"}'
 printf '%s\n%s\n%s\n' "$seed" "$seed" "$seed" > "$REPO/.claude/ledger-state-attempts.jsonl"
 rm -f "$REPO/.claude/skipped.md"
@@ -267,13 +284,21 @@ contains "$prompt2" "skipped: could not do it" "iteration 2's supervisor sees th
 # Serial runner (--max-workers 1): its outcome line carries a relative,
 # per-attempt log path; the worker's reason must still reach iteration 2.
 printf '# Goal\n\n- [ ] exact item\n' > "$REPO/.claude/ledger-serial-goal.md"
+serial_rc=0
 output=$(
   cd "$REPO" || exit
   PATH="$TEST_ROOT/bin:$PATH" MOCK_WORKER_NOOP=true MOCK_PROMPT_LOG="$TEST_ROOT/prompts-serial.log" \
     with_timeout --kill-after=5s 90s \
-    bash "$RUNNER" .claude/ledger-serial-goal.md --max-iter 2 --max-workers 1 \
+    bash "$RUNNER" .claude/ledger-serial-goal.md --max-iter 8 --max-workers 1 \
     --state .claude/ledger-serial-state.json --log-dir logs/ledger-serial-loop 2>&1
-) || true
+) || serial_rc=$?
+if [[ $serial_rc == 2 && $(grep -c '^=====PROMPT=====$' "$TEST_ROOT/prompts-serial.log") == 3 ]]; then
+  pass "after three misses the loop gives up without a fourth supervisor call"
+else
+  fail "all items parked should give up after three calls (exit $serial_rc)"
+fi
+contains "$(cat "$REPO/logs/ledger-serial-loop/last-progress")" "Exit: attempts_exhausted" "report distinguishes exhaustion from stalls"
+contains "$(cat "$REPO/.claude/ledger-serial-state.json")" "attempts_exhausted" "state records all items parked"
 prompt2=$(nth_prompt "$TEST_ROOT/prompts-serial.log" 2)
 contains "$prompt2" "$LEDGER_HEADING" "serial: iteration 2's supervisor sees iteration 1's miss"
 contains "$prompt2" "skipped: could not do it" "serial: the worker's reason is read from its per-attempt log"
@@ -355,13 +380,12 @@ if [[ "${STUB_KILL_PARENT:-false}" == "true" ]]; then kill -TERM "$PPID"; exit 0
 exit 2
 EOF
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_ROOT/bin/gh"
-# start.sh refuses to start at 95% disk use, and that is the HOST's disk: on a
-# 3.6 TB volume 95% full (186 GB free) these four checks failed on every run
-# while passing everywhere else. A stub df keeps them about the goal handling.
+# Keep the fixture independent of the host volume. Use the same units on
+# Darwin and Linux and exercise the real startup decision before goal handling.
 cat > "$TEST_ROOT/bin/df" <<'DF'
 #!/usr/bin/env bash
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-echo "stub 1000 500 500 50% /"
+echo "stub 3900702720 3705667584 ${STUB_FREE_KIB-195035136} ${STUB_PERCENT-50}% /"
 DF
 chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh" "$TEST_ROOT/bin/df"
 run_start() {
@@ -371,10 +395,26 @@ run_start() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
-      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >"$TEST_ROOT/start-output" 2>&1
   ) || true
 }
 
+STUB_PERCENT=95 STUB_FREE_KIB=195035136 run_start --goal "large volume"
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "large volume" "95% with 186 GiB available warns and starts"
+contains "$(cat "$TEST_ROOT/start-output")" "Disk usage at 95%" "a large reserve keeps the warning"
+STUB_PERCENT=95 STUB_FREE_KIB=33554432 run_start --goal "at reserve"
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "at reserve" "the absolute reserve is inclusive"
+for free_kib in 33554431 0 -1 unknown; do
+  STUB_PERCENT=95 STUB_FREE_KIB=$free_kib run_start --goal "must abort"
+  contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "low or invalid reserve is diagnosed"
+  if [[ -e "$TEST_ROOT/stub-argv" ]]; then
+    fail "95% with $free_kib KiB available must stop"
+  else
+    pass "95% with $free_kib KiB available stops before worker launch"
+  fi
+done
+STUB_PERCENT=100 STUB_FREE_KIB=195035136 run_start --goal "must abort"
+contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "a reported full disk always stops"
 run_start --goal "make the widget faster"
 contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "- [ ] make the widget faster" \
   "start.sh writes a string goal as a '- [ ]' item"

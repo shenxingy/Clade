@@ -1078,6 +1078,80 @@ def report_mode(args: argparse.Namespace, roots: list[Path], skills: dict[str, s
 # ─── Entry point ────────────────────────────────────────────────────────────
 
 
+# Only names in these fixed vocabularies reach the report. Even the executable
+# name or a custom git alias could otherwise disclose private project details.
+_COMMANDS = frozenset("rg grep find ls cat head tail sed awk jq diff pytest ruff mypy shellcheck tsc".split())
+_SUBCOMMANDS = {
+    "git": "status diff log show fetch switch checkout add commit push pull branch merge rebase worktree",
+    "npm": "ci install test run build",
+    "pnpm": "install test run build",
+    "cargo": "test build check fmt clippy",
+    "go": "build test vet fmt",
+    "gh": "pr run issue repo",
+}
+
+
+def _command_shape(command: object) -> str | None:
+    """Classify the first command only. Unknown or dynamic invocations break a sequence."""
+    if not isinstance(command, str):
+        return None
+    words = command.split(maxsplit=3)
+    if not words:
+        return None
+    first = words[0]
+    if first in _COMMANDS:
+        return first
+    if first in ("python", "python3") and len(words) >= 3 and words[1] == "-m" and words[2] in ("pytest", "ruff", "mypy"):
+        return words[2]
+    if len(words) >= 2 and words[1] in _SUBCOMMANDS.get(first, "").split():
+        return first + " " + words[1]
+    return None
+
+
+def procedure_report(roots: list[Path], project: str, since: int) -> dict[str, Any]:
+    """Three consecutive Bash calls, counted once per main session, in one project.
+
+    Tool IDs occur again in forked history. Do not treat a copied prefix as
+    independent evidence. A match describes calls, never success or time saved.
+    """
+    today = _today()
+    sessions: set[str] = set()
+    seen: set[str] = set()
+    matches: dict[tuple[str, ...], set[str]] = {}
+    tally: dict[str, int] = {}
+    unreadable = 0
+    for path in find_transcripts(roots, since + 1):
+        if path.parent.name != project:
+            continue
+        try:
+            events = tool_events(iter_records(path, tally))
+        except OSError:
+            unreadable += 1
+            continue
+        window: list[str] = []
+        for event in events:
+            if event.name != "Bash":
+                continue
+            when = _stamp(event.timestamp)
+            if not when or not 0 <= (today - when.astimezone(datetime.timezone.utc).date()).days < since:
+                window.clear()
+                continue
+            session = path.stem
+            sessions.add(session)
+            shape = _command_shape(event.input.get("command"))
+            if not shape or event.id in seen:
+                window.clear()
+                continue
+            seen.add(event.id)
+            window = [*window[-2:], shape]
+            if len(window) == 3:
+                matches.setdefault(tuple(window), set()).add(session)
+    rows = [{"steps": list(steps), "sessions": len(ids)} for steps, ids in
+            sorted(matches.items(), key=lambda pair: (-len(pair[1]), pair[0])) if len(ids) >= 3]
+    return {"sessions": len(sessions), "unreadable": unreadable, "malformed": tally.get("malformed", 0),
+            "truncated": tally.get("truncated", 0), "sequences": rows}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="harness-usage.py",
@@ -1086,6 +1160,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", type=int, default=DEFAULT_SINCE, metavar="DAYS",
                         help="Window in whole UTC days, today included (default 30). Past the transcript "
                              "retention, days come from the ledger or are reported PARTIAL.")
+    parser.add_argument("--procedures", metavar="PROJECT_SLUG",
+                        help="Read-only: list Bash triples seen in 3+ main sessions under one projects/ directory. "
+                             "Uses only fixed command labels. Frequency alone does not justify automation.")
     parser.add_argument("--include-subagents", action="store_true",
                         help="Also count subagent transcripts (default: main thread only).")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of a report.")
@@ -1104,6 +1181,20 @@ def main(argv: list[str] | None = None) -> int:
         return harness_usage_selftest.run(main)
     if args.since < 1:
         parser.error("--since must be at least 1")
+    if args.procedures is not None:
+        if args.ledger or args.ledger_path or args.include_subagents:
+            parser.error("--procedures cannot be combined with ledger or subagent options")
+        if not args.procedures or Path(args.procedures).name != args.procedures or args.procedures == "..":
+            parser.error("--procedures needs one project directory name")
+        report = procedure_report(default_roots(), args.procedures, args.since)
+        if args.json:
+            print(json.dumps(report))
+        else:
+            print(f"Bash calls across {report['sessions']} main sessions. Unreadable files: {report['unreadable']}. "
+                  f"Malformed records: {report['malformed']}. Truncated records: {report['truncated']}.")
+            for row in report["sequences"]:
+                print(f"{row['sessions']} sessions  " + " → ".join(row["steps"]))
+        return int(report["unreadable"] > 0)
     repo = Path(args.repo).expanduser()
     if not (repo / "configs" / "settings-hooks.json").is_file() or not (repo / "configs" / "skills").is_dir():
         print(f"harness-usage: {repo} is not a Clade checkout (no configs/settings-hooks.json and configs/skills/). "
