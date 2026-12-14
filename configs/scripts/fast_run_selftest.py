@@ -319,7 +319,7 @@ def compile_plan() -> Callable[..., Any]:
 def happy_path_with_a_dependency(root: Path) -> None:
     w = World(root, "happy")
     (w.repo / ".venv").mkdir()
-    w.commit_push({"CLAUDE.md": '# test\n- Env bootstrap: echo "$CLADE_FAST_RUN_TASK" >> ../bootstrap.log\n'},
+    w.commit_push({"AGENTS.md": '# test\n- Env bootstrap: echo "$CLADE_FAST_RUN_TASK" >> ../bootstrap.log\n'},
                   "docs: an env bootstrap line")
     run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
     e = w.run(run_dir)
@@ -1351,6 +1351,10 @@ def git_paths_and_env_links(root: Path) -> None:
     check(gitops.head(detached) == later and gitops.registered_ref(repo, detached) == "",
           f"a base worktree left at {base[:12]} was reused for {later[:12]}: HEAD {gitops.head(detached)[:12]}")
     check(gitops.is_ancestor(repo, base, later) and not gitops.is_ancestor(repo, later, base), "is_ancestor misjudged")
+    (repo / "AGENTS.md").write_text("- Env bootstrap: make agents\n")
+    (repo / "CLAUDE.md").write_text("# Only general instructions\n")
+    check(gitops.env_bootstrap_command(repo) == "make agents", "missed fallback to AGENTS.md")
+    # An explicit opt-out in the higher-priority file still wins.
     for line, want in (("- Env bootstrap: [the command]", None), ("- Env bootstrap: N/A", None),
                        ("- Env bootstrap: make deps", "make deps")):
         (repo / "CLAUDE.md").write_text(f"# x\n{line}\n")
