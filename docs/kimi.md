@@ -143,9 +143,10 @@ adapter, including its input normalization and result translation.
 | 38 | UserPromptSubmit | — | `secret-scanner.sh` | **ported with adaptation** | Prompt parts become a string and the non-blocking credential note becomes Kimi `message` (AH; UH). |
 | 39 | PostToolUseFailure | — | `post-tool-use-failure.sh` | **not portable** | Failure recovery hints are additionalContext on a fire-and-forget event (AH, `notifyPostToolUse`). |
 | 40 | PermissionRequest | — | `permission-request.sh` | **not portable** | PermissionRequest is fire-and-forget, so it cannot auto-allow; Kimi also has no `updatedPermissions` result field (AH, `registerPermissionHooks`; RH). |
+| 41 | PreToolUse | `Bash` | `wait-guard.sh` | **not portable** | Kimi lacks the PreToolUse advisory channel that delivers these suggestions. |
 
-Totals: **7 ported, 5 ported with adaptation, 24 not portable, 4 not
-applicable** — 40 wirings accounted for, with 12 installed entries.
+Totals: **7 ported, 5 ported with adaptation, 25 not portable, 4 not
+applicable** — 41 wirings accounted for, with 12 installed entries.
 
 ## Installed behavior
 

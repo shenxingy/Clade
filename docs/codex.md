@@ -222,6 +222,7 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `workflow-preflight` | Excluded | Claude Workflow has no Codex matcher alias in the reviewed tool table (`core/src/tools/hook_names.rs:27-51`). |
 | `linter-config-guard` | **Ported:** PreToolUse `^(Edit|Write)$`, sync, 5 s | Edit/Write aliases match apply_patch (`events/common.rs:158-166`); synchronous deny blocks the call (`events/pre_tool_use.rs:119-150`). |
 | `ask-while-live` | Excluded | Claude's AskUserQuestion and transcript background-task model are not Codex's `request_user_input` contract; no alias is declared (`core/src/tools/hook_names.rs:27-51`). |
+| `wait-guard` | Excluded | Uses Claude Bash foreground markers, session IDs and completion notices. Codex shell waits use a different protocol. |
 | `monitor-preflight` | Excluded | It reads Claude's Monitor tool and Bash `run_in_background` input. Monitor has no Codex matcher alias in the reviewed tool table (`core/src/tools/hook_names.rs:27-51`), and a Codex counterpart for a background shell watcher has not been reviewed. |
 | `post-edit-check` | Excluded in this unit | Its delivery needs Claude `asyncRewake`; Codex drops async Feedback (`command_runner.rs:147-165`). The path-scoped rule channel it also waited on was re-measured and kept (TODO.md, 2026-11-16 and 2026-11-26), so the `asyncRewake` gap is the remaining reason. |
 | `post-tool-use-lint` | Excluded | Its per-profile `verify_cmd` and 30 s synchronous edit-path policy need a separate Codex configuration and latency design. |

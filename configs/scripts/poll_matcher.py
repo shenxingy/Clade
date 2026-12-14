@@ -8,7 +8,7 @@ import re
 
 POLL = re.compile(
     r"^(sleep\b|until\b|while\b.*sleep|watch\b)|\bsleep \d|gh (pr|run) (checks|view|status|watch)"
-    r"|tail -[nf]? ?\d*.*\.(log|output|out)\b|\bcat .*\.output\b"
+    r"|\btail\s+.*\.(log|output|out)\b|\bcat .*\.output\b"
 )
 SLEEP_PREFIX = re.compile(r"\bsleep\s+\d+\s*(&&|;)\s*")
 
