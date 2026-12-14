@@ -65,6 +65,8 @@ fi
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
+export CLADE_RUNTIME_DIR="$TMP_ROOT/runtime"
+unset CLADE_WORKER_TASK_ID CLADE_FAST_RUN_TASK
 PROJ="$TMP_ROOT/proj"
 mkdir -p "$PROJ/.claude/sessions"
 SID="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -267,6 +269,53 @@ TESTS_RUN=$((TESTS_RUN + 1))
 if [[ "$WITH_TASK" == "$OUT" ]]; then pass "task contents never reach the instructions"
 else fail "task contents never reach the instructions" "stdout changed"; fi
 assert_empty "$(CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" <<<'{')" "unknown event stays quiet"
+
+section "handoff after repeated main-thread compactions"
+NUDGE="$REPO_ROOT/configs/hooks/handoff-nudge.sh"
+record_compaction() {
+  compact_in "$1" compact | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" >/dev/null
+}
+landing() {
+  jq -n --arg s "$1" --arg cmd "$2" --arg out "${3:-}" --argjson rc "${4:-0}" --arg id "${5:-}" \
+    '{session_id:$s, agent_id:$id, hook_event_name:"PostToolUse",tool_name:"Bash",
+      tool_input:{command:$cmd},tool_response:{exitCode:$rc,stdout:$out}}' | bash "$NUDGE"
+}
+restore() {
+  compact_in "$1" compact | CLAUDE_PROJECT_DIR="$PROJ" bash "$HOOK" | ctx_of
+}
+wiring=$(jq -r '.hooks.PostToolUse[] | select(.matcher=="Bash") | .hooks[] |
+  select(.id=="handoff-nudge" and .async!=true) | .command' "$REPO_ROOT/configs/settings-hooks.json")
+assert_contains "$wiring" "~/.claude/hooks/handoff-nudge.sh" "synchronous Bash hook is wired"
+HSID=handoff-main
+merge="gh pr merge 42 --merge"
+land="python3 configs/scripts/land-pr.py 43 --method merge"
+result="land-pr: merged (merge) at 2026-12-14T00:00:00Z: PR #43 head 123456789abc: gate green"
+record_compaction "$HSID"
+CLADE_WORKER_TASK_ID=w1 record_compaction "$HSID"
+assert_empty "$(landing "$HSID" "$merge")" "one main compaction plus a worker is still one"
+record_compaction "$HSID"
+assert_not_contains "$(restore "$HSID")" "/handoff" "second restore stays quiet"
+assert_contains "$(landing "$HSID" "$merge" | ctx_of)" "compacted 2 times and just landed #42" "direct merge at two"
+assert_contains "$(landing "$HSID" "$land" "$result" | ctx_of)" "landed #43. Run /handoff" "land-pr confirms the PR"
+assert_contains "$(landing "$HSID" 'gh pr merge --squash 45' | ctx_of)" "landed #45" "method before PR"
+assert_empty "$(landing another "$merge")" "separate session"
+assert_empty "$(CLADE_WORKER_TASK_ID=task landing "$HSID" "$merge")" "worker"
+assert_empty "$(landing "$HSID" "$merge" '' 0 child)" "subagent"
+assert_empty "$(landing "$HSID" "$merge" refused 1)" "failed merge"
+assert_empty "$(landing "$HSID" "$merge --auto")" "queued merge"
+assert_empty "$(landing "$HSID" "$land --dry-run" "$result")" "dry run"
+assert_empty "$(landing "$HSID" "$land" 'land-pr: refused')" "no proof of landing"
+assert_empty "$(landing "$HSID" "echo $merge")" "quoted example"
+assert_empty "$(landing "$HSID" "$merge || echo ignored")" "swallowed failure"
+record_compaction "$HSID"
+assert_not_contains "$(CLADE_WORKER_TASK_ID=w1 restore "$HSID")" "/handoff" "worker cannot consume the restore"
+assert_contains "$(restore "$HSID")" "/handoff, then /clear" "third restore"
+assert_not_contains "$(restore "$HSID")" "/handoff" "same restore only once"
+record_compaction "$HSID"
+assert_not_contains "$(restore "$HSID")" "/handoff" "later restores"
+assert_not_contains "$(cat "$CLADE_RUNTIME_DIR/handoff-nudges.jsonl")" "$HSID" "private log omits session IDs"
+assert_empty "$(bash "$NUDGE" <<<'{')" "malformed input"
+assert_empty "$(CLADE_RUNTIME_DIR="$STATE" landing "$HSID" "$merge")" "unavailable storage fails open"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""

@@ -99,6 +99,7 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
 # Only static instructions reach the summarizer. Without a parseable event
 # the snapshot above still works, but we cannot rule out a subagent.
 if $_main; then
+  bash "${BASH_SOURCE[0]%/*}/handoff-nudge.sh" count <<<"$INPUT" >/dev/null 2>&1 || :
   echo "Compaction instructions from Clade (main thread).
 Keep, in the user's own words where possible:
 - the current goal and its acceptance criteria;
