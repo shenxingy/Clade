@@ -78,6 +78,21 @@ def head_of(repo: Path) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+def resolve_head(repo: Path, value: str) -> str | None:
+    """Expand a unique commit prefix. A branch with a hex name cannot redirect the lookup."""
+    value = value.lower()
+    if SHA_RE.fullmatch(value):
+        return value
+    if not re.fullmatch(r"[0-9a-f]{4,63}", value):
+        return None
+    matches = _git(repo, "rev-parse", "--disambiguate=" + value)
+    head = matches.stdout.strip()
+    if matches.returncode or not SHA_RE.fullmatch(head):
+        return None
+    kind = _git(repo, "cat-file", "-t", head)
+    return head if kind.returncode == 0 and kind.stdout.strip() == "commit" else None
+
+
 def record_dir(repo: Path) -> Path | None:
     out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(out.stdout.strip()) / "clade-gate" if out.returncode == 0 and out.stdout.strip() else None
@@ -242,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--branch", required=True)
             p.add_argument("--remote", default="origin")
         else:
-            p.add_argument("--head", help="commit to ask about (default HEAD)")
+            p.add_argument("--head", help="full commit SHA or unique prefix (default HEAD)")
         if name == "check":
             p.add_argument("--allow-partial", action="store_true",
                            help="accept a PARTIAL verdict whose lanes are proven elsewhere")
@@ -253,9 +268,9 @@ def main(argv: list[str] | None = None) -> int:
         if message:
             print(message, file=sys.stderr)
         return code
-    head = args.head or head_of(repo)
+    head = head_of(repo) if args.head is None else resolve_head(repo, args.head)
     if not head:
-        print(f"gate_record: no commit at {repo}", file=sys.stderr)
+        print(f"gate_record: no unique commit for {args.head!r} at {repo}", file=sys.stderr)
         return 1
     if args.cmd == "path":
         path = record_path(repo, head)

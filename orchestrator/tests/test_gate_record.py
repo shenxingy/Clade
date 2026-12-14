@@ -205,3 +205,26 @@ def test_save_prunes_records_older_than_the_window(repo: Path) -> None:
     os.utime(old, (stale, stale))
     assert gr.save(repo, {"head": head, "dirty": False, "verdict": "pass"}).startswith("gate record saved")
     assert not old.exists() and record_at(repo, head).exists()
+
+
+def test_abbreviated_head_and_path_use_the_same_record(repo: Path) -> None:
+    head = git(repo, "rev-parse", "HEAD")
+    short = head[:9]
+    _write(repo, head)
+    git(repo, "commit", "--allow-empty", "-qm", "next")
+    git(repo, "branch", short)
+    assert check(repo).returncode == 1
+    assert check(repo, "--head", short).returncode == 0
+    assert check(repo, "--head", short.upper()).returncode == 0
+    path = subprocess.check_output([sys.executable, str(GATE_RECORD), "path", "--repo", str(repo),
+                                    "--head", short], text=True)
+    assert Path(path.strip()) == record_at(repo, head)
+    _write(repo, head, verdict="fail")
+    assert check(repo, "--head", short).returncode == 1
+
+
+def test_prefix_rejects_missing_objects_non_commits_and_revisions(repo: Path) -> None:
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    for value in (tree[:10], "0123456789abcdef", "HEAD", "HEAD~", "../file", "", "abc"):
+        result = check(repo, "--head", value)
+        assert result.returncode == 1 and "no unique commit" in result.stderr
