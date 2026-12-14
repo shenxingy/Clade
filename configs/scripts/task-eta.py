@@ -50,6 +50,11 @@ better than about 60/40. Past 4 h elapsed, and wherever fewer than
 timeout is the one hard bound, and the one thing about what is left that the
 line prints: ``≤<time> left``.
 
+For a running Workflow, the JSON job range uses past Workflows when at
+least ``MIN_N`` survived the elapsed grid point. An older fit or a thinner
+cell falls back to the pooled job history. This does not change the task
+estimate, the Monitor timeout or the text printed on the status line.
+
 The model and its refit
 -----------------------
 ``<config dir>/task-eta-model.json`` (config dir = ``$CLAUDE_CONFIG_DIR`` or
@@ -113,7 +118,7 @@ from task_eta_tail import (  # noqa: E402
     CACHE_STATS, CHUNK, LIGHT_MIN, TAIL_EPISODES, Timeline, read_all_records, read_tail_records,
     tail_cache_dir)
 from task_eta_fit import (  # noqa: E402
-    BEYOND, FIT_WINDOW_DAYS, GRID_S, MODEL_VERSION, fit_model, load_model, lookup,
+    BEYOND, FIT_WINDOW_DAYS, GRID_S, MODEL_VERSION, background_range, fit_model, load_model, lookup,
     survival_quantiles, write_model)
 
 # ─── Constants ───
@@ -343,7 +348,7 @@ def estimate_records(recs, found, model, now_ms):
         launch, kind, expire = min(inflight, key=lambda x: (rank.get(x[1], len(rank)), x[0]))
         age = (T - launch) / 1000.0
         out['bg'] = {'kind': kind, 'age_s': age, 'more': len(inflight) - 1,
-                     'range': None if kind == 'monitor' else lookup(model, 'bg', age),
+                     'range': None if kind == 'monitor' else background_range(model, kind, age),
                      'left_max_s': None if expire is None else (expire - T) / 1000.0}
     return out
 
@@ -688,6 +693,7 @@ def _selftest_body(tmp, cfg, check, io, random):
     check(isinstance(est['bg']['range'], dict), 'fixture: the lookup ran: %r' % (est['bg']['range'],))
     narrow = json.loads(json.dumps(model))         # a history whose background jobs all took ~10-20 min
     narrow['bg']['global'] = [None if c is None else [600.0, 900.0, 1200.0] + c[3:] for c in narrow['bg']['global']]
+    narrow['workflow'] = narrow['bg']
     line, est = line_at(wf, _T0 + 20 * MIN, mdl=narrow)
     check(line == '20m workflow' and est['bg']['range']['p75'] <= 2 * est['bg']['range']['p25'],
           'no band prints, however narrow: %r' % line)
@@ -768,6 +774,13 @@ def _selftest_body(tmp, cfg, check, io, random):
     # 10. No model yet: elapsed only.
     line, est = line_at(wf, _T0 + 20 * MIN, mdl=None)
     check(line == '20m workflow' and est['bg']['range'] is None, 'no model, elapsed only: %r' % line)
+    # Deliberately different populations. Old fits had only a pooled grid.
+    split = dict(model, workflow=narrow['workflow'])
+    _, tagged = line_at(wf, _T0 + 5000 + 20 * MIN, mdl=split)
+    band = tagged.get('bg', {}).get('range')
+    check(model.get('workflow', {}).get('n_items') == n_bg and
+          isinstance(band, dict) and band.get('p50') == 900,
+          'a Workflow uses its own durations when the cell has enough survivors')
     # 10b. The two forms, longest first.
     forms = fmt_forms(line_at(mon20, _T0 + 12 * MIN)[1])
     check(forms == ['12m monitor ≤8m left', '12m'], 'two forms, the job then the time: %r' % forms)
