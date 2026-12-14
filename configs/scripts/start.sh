@@ -281,13 +281,13 @@ _post_convergence_scan() {
     if [[ -x "$script" ]]; then
       local output
       output=$(_timeout 120s bash "$script" . 2>/dev/null || true)
-      if echo "$output" | grep -q "^===TASK===$"; then
+      if grep -q "^===TASK===$" <<<"$output"; then
         findings="${findings}${output}"$'\n'
       fi
     fi
   done
 
-  if [[ -n "$findings" ]] && echo "$findings" | grep -q "^===TASK===$"; then
+  if [[ -n "$findings" ]] && grep -q "^===TASK===$" <<<"$findings"; then
     local finding_count
     finding_count=$(echo "$findings" | grep -c "^===TASK===$") || finding_count=0
     _log "Post-convergence scan found $finding_count new task(s) — injecting into next iteration"
@@ -371,7 +371,7 @@ _patrol() {
       [[ -x "$script" ]] || continue
       local output
       output=$(_timeout 120s bash "$script" "$project_dir" 2>/dev/null || true)
-      if echo "$output" | grep -q "^===TASK===$"; then
+      if grep -q "^===TASK===$" <<<"$output"; then
         # Tag tasks with project
         local tagged
         tagged=$(echo "$output" | sed "s/^===TASK===$/===TASK===\nproject: ${project_name}/")
@@ -561,15 +561,21 @@ fi
 
 # ── Startup health check (disk/memory) ──
 _check_startup_health() {
-  # Disk pressure check
-  local disk_usage
-  disk_usage=$(df -P . 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
-  if [[ -n "$disk_usage" ]]; then
-    if [[ "$disk_usage" -ge 95 ]]; then
+  # On multi-terabyte volumes even 95% can leave hundreds of GiB free.
+  # Keep the high-usage warning. Refuse a full volume or an unknown reserve
+  # at the old stop threshold. -k fixes the unit on both BSD and GNU df.
+  local disk_usage free_kib reserve_kib=33554432  # 32 GiB
+  read -r disk_usage free_kib < <(
+    LC_ALL=C df -Pk . 2>/dev/null | awk 'NR==2 {sub(/%$/, "", $5); print $5, $4}'
+  )
+  if [[ "$disk_usage" =~ ^[0-9]+$ ]]; then
+    if (( 10#$disk_usage >= 100 )) || {
+      (( 10#$disk_usage >= 95 )) && { [[ ! "$free_kib" =~ ^[0-9]+$ ]] || (( 10#$free_kib < reserve_kib )); }
+    }; then
       echo "ERROR: Disk usage at ${disk_usage}% — aborting to prevent data loss." >&2
       echo "  Free up space and retry." >&2
       exit 1
-    elif [[ "$disk_usage" -ge 90 ]]; then
+    elif (( 10#$disk_usage >= 90 )); then
       echo "⚠ Disk usage at ${disk_usage}% — running low."
       if [[ -t 0 ]]; then
         read -t 15 -p "  Continue anyway? (Y/n, auto-Y in 15s): " _answer || _answer="y"
@@ -704,7 +710,7 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
     _log "Found [fix] annotations in verify-issues.md — processing batch feedback"
     # NOTE: top-level loop, not a function — `local` here is a bash error (SC2168)
     bf_output=$(bash "$SCRIPTS_DIR/scan-verify-issues.sh" . 2>/dev/null || true)
-    if echo "$bf_output" | grep -q "^===TASK===$"; then
+    if grep -q "^===TASK===$" <<<"$bf_output"; then
       echo "$bf_output" > .claude/filtered-tasks.md
       BATCH_FEEDBACK_PENDING=true
       CURRENT_FEATURE="batch-feedback"
@@ -728,7 +734,7 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
       # converges by ticking '- [ ]' lines and refuses a goal with none, so the
       # bare string could never finish (every run ended INCOMPLETE). A string
       # that already carries checklist lines is written as given.
-      if printf '%s\n' "$GOAL" | grep -q '^- \['; then
+      if grep -q <<<"$GOAL" '^- \['; then
         printf '%s\n' "$GOAL" > .claude/filtered-tasks.md
       else
         printf -- '- [ ] %s\n' "$GOAL" > .claude/filtered-tasks.md

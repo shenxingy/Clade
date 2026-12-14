@@ -217,7 +217,7 @@ _parse_failed_count() {
   n=$(printf '%s' "$out" | grep -oE '[0-9]+ (failed|error)' 2>/dev/null \
         | grep -oE '^[0-9]+' 2>/dev/null | awk '{s+=$1} END{if(NR)print s}') || true
   # No failure tokens, but a recognizable test summary → 0 failed (suite is green).
-  if [ -z "$n" ] && printf '%s' "$out" | grep -qE '[0-9]+ passed'; then
+  if [ -z "$n" ] && grep -qE <<<"$out" '[0-9]+ passed'; then
     n=0
   fi
   printf '%s' "$n"
@@ -329,7 +329,7 @@ node_verify() {
 
   if [ -z "$changed_files" ]; then
     log_info "No changed files to verify"
-    echo '{"passed": true, "items": [], "summary": "no changes"}'
+    echo '{"passed": null, "items": [], "summary": "no changes"}'
     return
   fi
 

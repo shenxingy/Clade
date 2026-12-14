@@ -177,7 +177,10 @@ prompt shows the misses for every still-open goal item, so it can change the
 approach instead of re-planning the same task. A goal item gets 3 attempts that
 do not land (one attempt plus two refinements, ScientistTwo's budget before it
 prunes an idea). Then the loop parks it in `.claude/skipped.md` and drops any
-task bound to it. A fresh run starts an empty ledger; `--resume` keeps it. Commit
+task bound to it. When every remaining item is parked, the loop reports
+`attempts_exhausted` and exits 2 before asking the supervisor for another plan.
+A clean iteration reports verification as unknown (`passed: null`, no changes).
+A fresh run starts an empty ledger. `--resume` keeps it. Commit
 progress counts commits created directly by workers as well as the final sweep.
 If the supervisor runtime is unavailable, Loop preserves its raw response,
 reports `supervisor_failed`, and leaves the checkpoint resumable instead of
