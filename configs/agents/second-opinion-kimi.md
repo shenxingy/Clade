@@ -29,7 +29,7 @@ Then STOP. Do not attempt to answer the question yourself.
 2. Run the question through Kimi, non-interactively and read-only:
 
 ```bash
-kimi -p "<the question, verbatim>" --agent explore < /dev/null
+CLADE_WORKER_TASK_ID=second-opinion-kimi kimi -p "<the question, verbatim>" --agent explore < /dev/null
 ```
 
 - ALWAYS use `--agent explore` — Kimi's built-in `explore` agent is
