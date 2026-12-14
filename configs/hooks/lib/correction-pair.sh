@@ -69,6 +69,35 @@ cp_shadow_file() {
   printf '%s/session-%s.jsonl' "$CP_SHADOW_DIR" "$1"
 }
 
+# Store the boundary in the same append stream as the edits. Arrival order
+# also distinguishes events within a single second. It is observational:
+# async shadow writes may arrive late. Never infer intent or suppress a
+# correction on this evidence alone. The marker contains no user text.
+cp_mark_prompt() {
+  local sid file
+  [[ -n "${CP_SHADOW_DIR:-}" ]] || return 0
+  sid=$(printf '%s' "$1" | jq -er '
+    select((.agent_id // "") == "" and (.isMeta // false) == false)
+    | .session_id | strings | select(test("^[A-Za-z0-9_-]{1,160}\\z"))') || return 0
+  file=$(cp_shadow_file "$sid") || return 0
+  mkdir -p "$CP_SHADOW_DIR" || return 0
+  printf '%s\n' '{"user_turn":true}' >> "$file"
+}
+
+# Count distinct exact path matches observed after the latest prompt in the
+# same bounded window as cp_recent_files. A missing marker or corrupt input
+# is unknown. Do not silently convert it to a negative observation.
+cp_turn_hits() {
+  local file
+  [[ "$1" =~ ^[A-Za-z0-9_-]{1,160}$ ]] || return 1
+  file=$(cp_shadow_file "$1") || return 1
+  [[ -f "$file" ]] || return 1
+  tail -n 80 "$file" | jq -cs --argjson matched "$2" '
+    (map(.user_turn == true) | rindex(true)) as $start
+    | if $start == null then null
+      else [.[$start+1:][] | .file | strings | select(. as $f | $matched | index($f))] | unique | length end'
+}
+
 # cp_recent_files <session_key> [limit] — echo recent DISTINCT files Claude touched
 # this session, most-recent last, newline-separated (default limit 10).
 cp_recent_files() {
