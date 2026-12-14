@@ -3,7 +3,8 @@
 fast-run.py and its seven fast_run_*.py modules share one self-test
 (configs/scripts/fast_run_selftest.py, which also runs the base check's scenarios
 from fast_run_selftest_base.py), and each of the eight runs it when given the
-flag, so a mutation in any one of them is judged by the whole suite. The
+flag. The CLI runs the full unmutated control. The seven forwarding modules
+run plan_rules as a positive control in addition to their own mutations. The
 self-test runs a real dispatcher over scratch repositories with a bare remote,
 with fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
 ci-local.py; nothing touches the network, the owner's git config or systemd.
