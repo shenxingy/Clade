@@ -23,11 +23,11 @@ count_rules() {
 # A rule field is category__topic. Keep old topics intact, and never
 # treat an unclassified rule as evidence about another unclassified event.
 # test_rule_domains.py checks this list against the file classifier.
-rule_category() {
+is_rule_category() {
   case "$1" in
     academic|android|backend|cli|devops|frontend|ios|ml|mobile|schema|security|systems|unknown)
-      printf '%s' "$1" ;;
-    *) printf 'unknown' ;;
+      return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -67,7 +67,10 @@ if index is not None:
 parse_rules() {
   local file="${1:-}"
   RULE_DATES=()
+  # The conflict checker groups by the exact original field. Collapsing
+  # legacy topics to "unknown" there compares every unrelated pair.
   RULE_DOMAINS=()
+  RULE_CATEGORIES=()
   RULE_TOPICS=()
   local field category topic
   RULE_ROOT_CAUSES=()
@@ -81,12 +84,14 @@ parse_rules() {
     if [[ "$line" =~ ^-\ \[([0-9]{4}-[0-9]{2}-[0-9]{2})\]\ ([a-zA-Z0-9_-]+)\ \(([a-zA-Z0-9_-]+)\):\ (.+)$ ]]; then
       RULE_DATES+=("${BASH_REMATCH[1]}")
       field="${BASH_REMATCH[2]}"
-      category=$(rule_category "${field%%__*}")
+      category="${field%%__*}"
+      is_rule_category "$category" || category=unknown
       topic="$field"
       if [[ "$field" == "${category}__"?* ]]; then
         topic="${field#*__}"
       fi
-      RULE_DOMAINS+=("$category")
+      RULE_DOMAINS+=("$field")
+      RULE_CATEGORIES+=("$category")
       RULE_TOPICS+=("$topic")
       RULE_ROOT_CAUSES+=("${BASH_REMATCH[3]}")
       RULE_TEXTS+=("${BASH_REMATCH[4]}")

@@ -56,8 +56,8 @@ def test_legacy_topics_and_classifier_agree(fixture):
     path = store / "rules.md"
     path.write_text("".join(f"- [2026-01-02] {f} (edge-case): rule text\n" for f in fields))
     script = '''source "$1/rule-utils.sh"; parse_rules "$2"
-for i in "${!RULE_DOMAINS[@]}"; do
-    echo "${RULE_DOMAINS[i]}|${RULE_TOPICS[i]}|${RULE_TEXTS[i]}"
+for i in "${!RULE_CATEGORIES[@]}"; do
+    echo "${RULE_CATEGORIES[i]}|${RULE_TOPICS[i]}|${RULE_TEXTS[i]}"
 done'''
     result = run("-c", script, "test", LIB, path).splitlines()
     assert result == [c + "|file-layout|rule text" for c in categories] + [
@@ -95,3 +95,18 @@ def test_unicode_requires_real_overlap(fixture, text, expected):
     run(CONFIG / "hooks/correction-detector.sh", text=json.dumps({"prompt": text, "session_id": "zh"}))
     evidence = store / "rule-effectiveness.json"
     assert bool(evidence.exists() and json.loads(evidence.read_text())) == expected
+
+
+def test_contradictions_keep_exact_topics_separate(fixture):
+    run, _, store = fixture
+    rules = store / "rules.md"
+    rules.write_text(
+        "- [2026-01-01] legacy-a (edge-case): always rotate logs\n"
+        "- [2026-01-02] legacy-b (edge-case): never rotate logs\n"
+        "- [2026-01-03] cli__install (edge-case): always check paths\n"
+        "- [2026-01-04] cli__export (edge-case): never check paths\n"
+        "- [2026-01-05] cli__install (edge-case): never check paths\n")
+    script = '''source "$1/contradiction-detect.sh"; detect_contradictions "$2"
+printf '%s\\n' "${CONTRADICTIONS[@]}"'''
+    assert run("-c", script, "test", LIB, rules).splitlines() == [
+        "cli__install: [2026-01-03] vs [2026-01-05]"]

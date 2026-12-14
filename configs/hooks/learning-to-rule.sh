@@ -72,7 +72,8 @@ run_learning_promotion() {
       local domain category
       # An old learning may predate this session. Never attribute it to the
       # files currently open without metadata from the learning itself.
-      category=$(rule_category "$(jq -r '.domain // "unknown"' <<< "$entry")")
+      category=$(jq -r '.domain // "unknown"' <<< "$entry")
+      is_rule_category "$category" || category=unknown
       case "$type" in
         pitfall)      domain="workflow" ;;
         preference)   domain="workflow" ;;

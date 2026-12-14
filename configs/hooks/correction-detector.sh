@@ -467,8 +467,8 @@ _candidates=()
 for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "$PROJECT/.claude/corrections/rules.md"; do
   [[ -f "$rf" && "$DOMAIN" != unknown ]] || continue
   parse_rules "$rf" 2>/dev/null || continue
-  for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
-    if [[ "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
+  for (( _i=0; _i<${#RULE_CATEGORIES[@]}; _i++ )); do
+    if [[ "${RULE_CATEGORIES[$_i]}" == "$DOMAIN" ]]; then
       _candidates+=("${RULE_TEXTS[$_i]}")
     fi
   done
