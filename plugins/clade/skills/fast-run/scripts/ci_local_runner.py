@@ -737,14 +737,9 @@ def host_mutation(script: str) -> HostMutation | None:
 # prefix: nvm was loaded where the text does not show it (a script the step
 # runs, an eval), so that attempt is discarded, failed or passed, and the step
 # runs again without the variable, on fresh runner files: the discarded
-# attempt's $GITHUB_ENV and $GITHUB_PATH writes are dropped. Two shapes still
-# go wrong. Not found: a step that hides nvm's stderr (`2>/dev/null`) and has
-# no -e. It runs on whatever node is left, and passes or fails on it. Found,
-# and still failed: a step that loads nvm out of sight (`run: ./ci/build.sh`,
-# which sources nvm.sh) and is not safe to run twice. Nothing but its runner
-# files is undone, so what its first attempt did before nvm refused (a
-# `mkdir out`) fails the second run, and the flake rerun after it. A runner
-# runs the step once, and passes it.
+# attempt's $GITHUB_ENV and $GITHUB_PATH writes are dropped. Look inside a
+# directly invoked shell entrypoint first so a quiet nvm refusal cannot pass
+# on the wrong Node, and a non-repeatable setup need not be replayed.
 _SH_COMMENT = re.compile(r"(^|\s)#.*$", re.M)
 _NVM_USE = re.compile(
     r"nvm\.sh|(?:^|[;&|(`{!]|\b(?:then|do|else|elif|if|while|until|time|command)\s)\s*nvm(?![\w./=-])",
@@ -758,6 +753,41 @@ NVM_REFUSED = ("ran again without the job's npm prefix: nvm refused NPM_CONFIG_P
 def uses_nvm(script: str) -> bool:
     """Whether a step's run text sources nvm.sh or runs `nvm`, comments aside."""
     return bool(_NVM_USE.search(_SH_COMMENT.sub(r"\1", script)))
+
+
+def entry_loads_nvm(script: str, cwd: Path, workspace: Path) -> bool:
+    """Inspect one literal shell entrypoint in the checkout, never arbitrary shell text.
+
+    An incorrect match removes npm isolation. Stop at the first unrecognised
+    statement, including conditionals, pipelines, heredocs and multiline data.
+    """
+    match = re.fullmatch(r"(?:(?:bash|sh)[ \t]+|(?=\./))([\w./-]+\.(?:ba)?sh)", script.strip())
+    if not match or match[1].startswith(("-", "/")):
+        return False
+    try:
+        target = (cwd / match[1]).resolve(strict=True)
+        if not target.is_relative_to(workspace.resolve()) or not target.is_file():
+            return False
+        with target.open("rb") as stream:
+            data = stream.read(65537)
+        if len(data) > 65536 or b"\0" in data:
+            return False
+        for line in data.decode("utf-8").split("\n"):
+            if line.rstrip().endswith("\\") or "<<" in line:
+                return False
+            words = shlex.split(line, comments=True)
+            if not words:
+                continue
+            if words[0] in (".", "source") and len(words) >= 2:
+                return (words[1] == "nvm.sh" or words[1].endswith("/nvm.sh")) and all(
+                    word in ("--no-use", "2>/dev/null", ">/dev/null") for word in words[2:])
+            if words[0] not in ("set", "export", "mkdir") and not _ASSIGNMENT.fullmatch(words[0]):
+                return False
+            if any(c in line for c in ";&|`"):
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return False
 
 
 def nvm_refused(output: str, prefix: Path) -> bool:
@@ -929,6 +959,11 @@ def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFil
     rerun after it runs without it too. Not after a timeout, like the flake
     rerun, and not a rerun: --no-rerun leaves it alone. `say`, when given,
     is where the line saying it ran again goes."""
+    if env.get("NPM_CONFIG_PREFIX") == str(files.npm_prefix) and entry_loads_nvm(script, cwd, files.workspace):
+        env.pop("NPM_CONFIG_PREFIX")
+        if say:
+            say(f"{NVM_NOTE} … ", end="")
+        return (*attempt(script, cwd, {**env, **files.begin_step()}, timeout), NVM_NOTE)
     rc, elapsed, out, timed_out = attempt(script, cwd, {**env, **files.begin_step()}, timeout)
     if timed_out or not nvm_refused(out, files.npm_prefix):
         return rc, elapsed, out, timed_out, ""

@@ -102,12 +102,12 @@ refuses the variable. Such a step runs without it: from the start when its
 text shows nvm, and once more when its output shows nvm's refusal of the job's
 prefix. That is not a flake rerun, so --no-rerun leaves it on, but a step that
 timed out is not run again. Its output says so, and the JSON lists each such
-step under `no_npm_prefix`. Two shapes still go wrong. A step that hides nvm's
-stderr and has no -e is not caught: it runs on whatever node is left. A step
-that loads nvm where its text does not show it (`run: ./ci/build.sh`, which
-sources nvm.sh) and is not safe to run twice fails here and passes on a
-runner: what its first attempt did before nvm refused (a `mkdir out`) is still
-there, so the second run fails on it, and so does the flake rerun.
+step under `no_npm_prefix`. For a literal shell entrypoint such as
+`./ci/build.sh` or `bash build.sh`, the runner also checks for a direct
+nvm.sh load in its setup lines before execution. This avoids rerunning a
+mkdir or silently using the wrong Node. Nested scripts, shell pipelines
+and dynamic paths still depend on seeing the refusal in the output. A retry
+resets runner files only, so other side effects of the first attempt remain.
 
 A job's actions/setup-python gets a venv made by the pythonX.Y on PATH its
 `python-version` names; with none here the job runs on this interpreter, and
