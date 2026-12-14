@@ -61,6 +61,7 @@ import fast_run_git as gitops
 import fast_run_ledger as ledgers
 import fast_run_plan as plans
 import fast_run_procs as procs
+import fast_run_quota as quota
 
 ACTIVE = ("queued", "preparing", "working", "verifying", "gate_wait", "gating", "base_wait", "landing")
 TERMINAL = ("merged", "blocked", "failed")
@@ -163,6 +164,7 @@ class Engine(basecheck.BaseCheck):
         self.last_shed = 0.0
         self.host: dict[str, Any] = {}
         commands = self.settings.get("commands") or {}
+        self.usage = quota.Usage()
         self.commands = commands
         self.exes = agents.available(commands, self.settings["slots"])
         here = Path(__file__).absolute().parent
@@ -470,6 +472,9 @@ class Engine(basecheck.BaseCheck):
         open_ = [r for r in cool if free.get(r, 0) > 0]
         if not open_:
             return None, f"a free slot on {', '.join(cool)}"
+        # Custom commands need not use the login of the CLI on PATH.
+        if len(open_) > 1 and not any(r in self.commands for r in open_):
+            open_ = self.usage.prefer(open_, self.env, now)
         current = t.get("runtime")
         if current in open_ and not (t["fail_streak"] >= 2 and len(open_) > 1):
             return current, ""

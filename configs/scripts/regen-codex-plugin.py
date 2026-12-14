@@ -291,6 +291,7 @@ DECLARED_RESOURCES = {
             "fast_run_ledger.py",
             "fast_run_plan.py",
             "fast_run_procs.py",
+            "fast_run_quota.py",
             "fast_run_selftest.py",
             "fast_run_selftest_base.py",
             "fast_run_selftest_runs.py",

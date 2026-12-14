@@ -81,6 +81,13 @@ daemon admits workers by memory and load, so a slot the host cannot hold just
 waits. `start` prints the run id and returns; from here the run does not need
 this session.
 
+For unpinned work with multiple free standard runtimes, the dispatcher
+checks recent Claude and Kimi usage caches and reads Codex account limits
+through codex-usage on POSIX (three-second timeout, once a minute at most).
+It avoids an exhausted runtime when another has measured capacity. A pinned
+task, a custom command or a lack of usable alternatives keeps normal routing.
+No accounts or runtime slots are added.
+
 Tell the owner, in their language and in a few lines: the run id, how many
 tasks in how many levels, the widest level, the runtimes, and the command to
 watch it (`python3 ~/.claude/scripts/fast-run.py status --run <id>`). Then
