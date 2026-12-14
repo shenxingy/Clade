@@ -84,9 +84,9 @@ these phases:
 | `preparing` | The project's `Env bootstrap` command (its CLAUDE.md line) runs in the new worktree. Ignored environment directories such as `.venv` and `node_modules` are linked from the main checkout and excluded from git. |
 | `working` | A headless worker runs the brief: `claude -p`, `codex exec` or `kimi -p`. |
 | `verifying` | The dispatcher checks the tree, then runs `verify`. |
-| `gate_wait`, `gating` | Pushed, a pull request opened (body ends with `Review depth:` and `Could not verify:`), then the repository's full gate runs once on that head: `ci-local.py --json` by default. |
+| `gate_wait`, `gating` | Before any push, the repository's full gate runs on the submitted commit, `ci-local.py --json` by default. |
 | `base_wait` | The gate failed on named steps, and the commit the branch was built on is being gated too, once per run: [a red base](#a-red-base). |
-| `landing` | `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18), or a land that fails on a passing forge error, waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
+| `landing` | Push the gated commit and open or update its pull request with the gate result. Transient publication errors retry here with the same record. Then `land-pr.py` merges the pull request into the current default branch. A merge the forge refuses (exit 18), or a land that fails on a passing forge error, waits here and is landed again with the same gate record, for up to `land_refused_minutes`. |
 | `merged` | Accepted in the ledger; the worktree and branches are removed; dependents become ready. |
 | `blocked` | Needs a human: the reason and the exact `unblock` command are in `blockers.md`. |
 | `failed` | `max_attempts` attempts did not pass. |
@@ -141,6 +141,13 @@ pass. So with `check_base` on, the dispatcher fetches the base branch and gates
 run, in a detached worktree under `<worktree_root>/<run_id>/.bases/`, holding a
 gate slot and shed like a gate, its record in `gates/base-<sha12>.json`. Every
 task that failed on that commit waits for the one result in `base_wait`.
+
+Before reserving a base slot, the default gate checks the latest
+`mainline-ci.py` result under the shared Git directory (`clade-mainline/`).
+The branch, Git tree and platform must match. The original ci-local log must
+confirm the verdict and name any failing steps. A rerun must agree. Missing,
+incomplete or conflicting evidence falls back to the normal base gate.
+Custom gates and the candidate's own gate always run independently.
 
 - **The base passes, or the base gate could not say** (it timed out, it was
   killed from outside, by a signal as the OOM killer kills or with its whole

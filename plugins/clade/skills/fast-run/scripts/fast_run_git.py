@@ -7,7 +7,8 @@ scope), publishing a branch, opening or reusing its pull request. Long work (the
 worker, verify, the gate, the merge) runs as a detached job instead.
 
 The worktree environment follows run-tasks-parallel.sh: the project's
-"- Env bootstrap: <command>" line in CLAUDE.md runs first, then the main
+"- Env bootstrap: <command>" line in CLAUDE.md (falling back to AGENTS.md)
+runs first, then the main
 checkout's `.venv` and `node_modules` directories (at the root and one level down)
 are symlinked into the worktree where it has none. Those links are listed in the
 repository's info/exclude as exact anchored paths: a trailing-slash ignore rule
@@ -232,9 +233,10 @@ def remove_worktree(repo: Path, path: Path, branch: str | None, remote: str | No
     return problems
 
 
-def push(repo: Path, remote: str, branch: str, env: dict[str, str] | None = None) -> tuple[str, str]:
-    """Push HEAD to remote `branch`, never forced. ('ok'|'rejected'|'error', detail)."""
-    out = run(["git", "push", "--porcelain", remote, f"HEAD:refs/heads/{branch}"], cwd=repo,
+def push(repo: Path, remote: str, branch: str, head_sha: str,
+         env: dict[str, str] | None = None) -> tuple[str, str]:
+    """Push the gated commit to remote `branch`, never forced. ('ok'|'rejected'|'error', detail)."""
+    out = run(["git", "push", "--porcelain", remote, f"{head_sha}:refs/heads/{branch}"], cwd=repo,
               timeout=300, env=env)
     text = (out.stdout + out.stderr).strip()
     if out.returncode == 0:
@@ -248,15 +250,20 @@ def push(repo: Path, remote: str, branch: str, env: dict[str, str] | None = None
 
 def env_bootstrap_command(root: Path) -> str | None:
     """The project's '- Env bootstrap: <command>' line; placeholders ([...]) and N/A are absent."""
-    try:
-        text = (root / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in text.splitlines():
-        match = re.match(r"^[-*\s]*Env bootstrap:\s*(.*)$", line)
-        if match:
-            command = match.group(1).strip()
-            return None if command in ("", "N/A") or command.startswith("[") else command
+    # Stop at the first declaration, even for an explicit opt-out. Running a
+    # second command from another file could undo the project’s choice.
+    for filename in ("CLAUDE.md", "AGENTS.md"):
+        try:
+            text = (root / filename).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        for line in text.splitlines():
+            match = re.match(r"^[-*\s]*Env bootstrap:\s*(.*)$", line)
+            if match:
+                command = match.group(1).strip()
+                return None if command in ("", "N/A") or command.startswith("[") else command
     return None
 
 

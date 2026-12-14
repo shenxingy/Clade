@@ -40,10 +40,10 @@ def oid(seed: str) -> str:
 
 def pr(number: int, title: str, day: float, author: str = "owner", files: tuple[str, ...] = ("src/x.py",),
        reviews: tuple[tuple[str, str], ...] = (), open_hours: float = 1.0, base: str = "main",
-       t0: datetime.datetime = T) -> dict[str, Any]:
+       t0: datetime.datetime = T, body: str = "") -> dict[str, Any]:
     """A PR as `gh pr list --json` prints it: files and reviews already lists."""
     return {
-        "number": number, "title": title, "author": {"login": author},
+        "number": number, "body": body, "title": title, "author": {"login": author},
         "createdAt": iso(day, -open_hours, t0), "mergedAt": iso(day, t0=t0),
         "mergeCommit": {"oid": oid(f"pr{number}")}, "baseRefName": base,
         "additions": number * 10, "deletions": number,
@@ -93,13 +93,13 @@ def write_fixture(root: Path, files_cap: int, gh_limit: int) -> None:
         pr(5, "feat: before the window", -3),
         pr(10, "feat: alpha", 0, files=("src/alpha.py",), open_hours=2),
         pr(11, "feat: beta", 0, files=("src/beta.py",), open_hours=3),
-        pr(12, "feat: gamma", 0, files=("src/gamma.py",), open_hours=4),
-        pr(13, "feat: delta", 0, files=("src/delta.py", "TODO.md"), reviews=(("alice", "APPROVED"),), open_hours=5),
-        pr(14, "feat: epsilon", 0, files=("src/eps.py", *book), open_hours=6),
-        pr(15, "feat: zeta", 0, files=("src/zeta.py",), open_hours=7),
-        pr(16, "feat: eta", 0, files=("src/eta.py",), open_hours=8),
-        pr(17, "feat: theta", 27, files=("src/theta.py",), open_hours=9),
-        pr(18, "feat: iota", 0, author="Owner", files=("src/iota.py",), reviews=(("OWNER", "COMMENTED"),),
+        pr(12, "feat: gamma", 0, files=("src/gamma.py",), open_hours=4, body="Review depth: skimmed"),
+        pr(13, "feat: delta", 0, files=("src/delta.py", "TODO.md"), reviews=(("alice", "APPROVED"),), open_hours=5, body="Review depth: read-in-full"),
+        pr(14, "feat: epsilon", 0, files=("src/eps.py", *book), open_hours=6, body="Review depth: none | skimmed | read-in-full"),
+        pr(15, "feat: zeta", 0, files=("src/zeta.py",), open_hours=7, body="Review depth: read in full (by @me)"),
+        pr(16, "feat: eta", 0, files=("src/eta.py",), open_hours=8, body="Review depth: none"),
+        pr(17, "feat: theta", 27, files=("src/theta.py",), open_hours=9, body="Review depth: read-in-full"),
+        pr(18, "feat: iota", 0, author="Owner", files=("src/iota.py",), reviews=(("OWNER", "COMMENTED"),), body="Review depth: typo",
            open_hours=10),
         pr(19, "feat: kappa", 4, files=("src/kappa.py",), reviews=(("bob", "PENDING"),), open_hours=11),
         pr(27, "feat: lambda", 0, files=("src/lambda.py",), open_hours=12),
@@ -163,7 +163,7 @@ def write_fixture(root: Path, files_cap: int, gh_limit: int) -> None:
     # gh pr list times out on a big monorepo (a gateway error): read through the search instead, two pages.
     (root / "repos/acme/heavy").mkdir(parents=True, exist_ok=True)
     (root / "repos/acme/heavy/prs.search.json").write_text("".join(search_pages([
-        pr(40, "feat: heavy", 0, files=("src/heavy.py",), reviews=(("alice", "APPROVED"),)),
+        pr(40, "feat: heavy", 0, files=("src/heavy.py",), reviews=(("alice", "APPROVED"),), body="Review depth: skimmed"),
         pr(43, "feat: heavy part two", 0, files=("src/heavy.py",)),
         # The same number as acme/app's fix #77, credited here for two PRs: pooled by number alone, the total
         # would read one fix credited for five.
@@ -259,7 +259,7 @@ def write_fake_gh(bindir: Path, now: datetime.datetime) -> Path:
     (bindir / "gh").write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
                                f'{shlex.quote(str(bindir / "fake_gh.py"))} "$@"\n', encoding="utf-8")
     (bindir / "gh").chmod(0o755)
-    heavy = [pr(40, "feat: heavy", -3, files=("src/heavy.py",), reviews=(("alice", "APPROVED"),), t0=now),
+    heavy = [pr(40, "feat: heavy", -3, files=("src/heavy.py",), reviews=(("alice", "APPROVED"),), t0=now, body="Review depth: skimmed"),
              pr(42, "fix: heavy", -2, author="bob", files=("src/heavy.py",), t0=now)]
     routes = {
         "api user": {"stdout": json.dumps({"login": "owner", "id": 1})},

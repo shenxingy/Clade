@@ -575,3 +575,38 @@ def test_codex_session_context_emits_read_only_repository_guidance(tmp_path) -> 
     assert "not a DONE caveat" in output["additionalContext"]
     assert "Uncommitted changes" in output["additionalContext"]
     assert not (tmp_path / ".clade").exists()
+
+
+def test_generated_skill_cache_stamp_is_checked_and_idempotent(tmp_path, monkeypatch):
+    generator = _load_module("clade_stamp_test", GENERATOR)
+    root = tmp_path / "plugin"
+    manifest = root / ".codex-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name":"clade","version":"0.3.1+codex.20261101110000"}\n')
+    dest = root / "skills"
+    source = tmp_path / "source"
+    source.write_text("first")
+
+    def render(path):
+        path.mkdir(exist_ok=True)
+        (path / "SKILL.md").write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(generator, "PLUGIN_ROOT", root)
+    monkeypatch.setattr(generator, "DEFAULT_DEST", dest)
+    monkeypatch.setattr(generator, "generate", render)
+    monkeypatch.setattr(generator, "_read_manifest", lambda: ["example"])
+    monkeypatch.setattr(sys, "argv", [str(GENERATOR)])
+    assert generator.main() == 0
+    original = manifest.read_bytes()
+    assert generator.main() == generator.check() == 0
+    assert manifest.read_bytes() == original
+    source.write_text("second")
+    render(dest)  # staged content matches the generator, but the cache key is stale
+    assert generator.check() == 1
+    monkeypatch.setattr(sys, "argv", [str(GENERATOR), str(tmp_path / "preview")])
+    assert generator.main() == 0
+    assert manifest.read_bytes() == original
+    monkeypatch.setattr(sys, "argv", [str(GENERATOR)])
+    assert generator.main() == generator.check() == 0
+    assert manifest.read_bytes() != original
+    assert json.loads(manifest.read_text())["version"].startswith("0.3.1+codex.")

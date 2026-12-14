@@ -9,12 +9,12 @@ through these phases, each in its own worktree and branch, without a human:
   preparing  the project's env bootstrap command runs in the new worktree
   working    a worker (claude -p, codex exec or kimi -p) runs the task
   verifying  the DISPATCHER runs the task's verify command (worker reports are not evidence)
-  gate_wait  submitted and pushed; its pull request waits for a gate slot
+  gate_wait  submitted locally, waiting for a gate slot
   gating     the repository's full gate (ci-local.py --json, or a configured command)
   base_wait  the gate failed on named steps; the commit the branch was built on is gated
              once per run (fast_run_base.py): red on the same steps holds the task as
              blocked, reported once per red base, and anything else sends it back
-  landing    land-pr.py merges the pull request into the current default branch
+  landing    publish the gated commit, then land-pr.py merges the pull request into the current default branch
   merged     accepted in the ledger; dependents become ready, worktree removed
   blocked    needs a human (the reason and the unblock command are in blockers.md)
   failed     max_attempts attempts did not pass
@@ -899,13 +899,12 @@ class Engine(basecheck.BaseCheck):
         t["submitted_head"], t["submitted_by"] = t["head"], session
         self.setphase(t, "gate_wait", gate=None)
         self.event(t["key"], "submitted", detail=f"{t['head'][:12]} by {session}")
-        self.publish(t, now)
 
     def publish(self, t: dict[str, Any], now: float) -> bool:
         """Push the branch and open (or reuse) its pull request. False when it must wait or retry."""
         wt = Path(t["worktree"])
         if t.get("pushed_head") != t["head"]:
-            state, detail = gitops.push(wt, self.remote, t["branch"], self.env)
+            state, detail = gitops.push(wt, self.remote, t["branch"], t["head"], self.env)
             if state == "rejected":
                 self.request_changes(t, "the push was rejected: the branch no longer contains what was pushed")
                 self.retry(t, "Your branch rewrote history that was already pushed, so the push was rejected:\n"
@@ -954,7 +953,7 @@ class Engine(basecheck.BaseCheck):
             gate_line = f"PARTIAL at `{t['head'][:12]}`, accepted by allow_partial"
             unverified = gate.get("unproven") or "lanes the gate could not run here"
         else:
-            gate_line, unverified = "pending", "the repository gate (running after this PR opened)"
+            raise ValueError("cannot publish without an accepted gate")
         owns = ", ".join(f"`{p}`" for p in spec.owns)
         added = t.get("owns_added") or []
         if added:
@@ -1004,8 +1003,6 @@ class Engine(basecheck.BaseCheck):
         slots = int(self.settings["gate_slots"]) - self.gate_jobs()   # base gates hold slots too
         for t in self.state["tasks"].values():
             if t["phase"] != "gate_wait" or t["not_before"] > now:
-                continue
-            if not self.publish(t, now):
                 continue
             if slots <= 0:
                 t["waiting_for"] = "a free gate slot"
@@ -1083,8 +1080,7 @@ class Engine(basecheck.BaseCheck):
         verdict = result["verdict"]
         self.event(t["key"], "gated", detail=result["summary"])
         if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):
-            self.publish(t, now)    # refresh the body with the gate's line
-            self.setphase(t, "landing", job=None, land_tries=0, land_refused_tries=0,
+            self.setphase(t, "landing", job=None, publish_pending=True, land_tries=0, land_refused_tries=0,
                           land_refused_since=None, land_refusals=0)
             return
         if verdict in ("fail", "flaky"):
@@ -1111,6 +1107,13 @@ class Engine(basecheck.BaseCheck):
             if t["phase"] != "landing" or t.get("job") or t["not_before"] > now:
                 continue
             wt = Path(t["worktree"])
+            # Keep transient push and forge retries here so they reuse the gate.
+            # Older runs already opened the PR before they entered landing.
+            if t.get("publish_pending") or not t.get("pr"):
+                if not self.publish(t, now):
+                    continue
+                t["publish_pending"] = False
+                t["waiting_for"] = None
             try:
                 pr = gitops.pr_state(self.gh, wt, t["pr"], self.env)
             except (gitops.GitError, ValueError) as exc:
