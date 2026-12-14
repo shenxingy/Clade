@@ -329,6 +329,13 @@ a live swarm run.
 
 ## Attribution and verification
 
+For a headless worker, set `CLADE_WORKER_TASK_ID` on the launch command.
+The second-opinion agent sets it automatically. On Linux with readable
+procfs, the correction hook also recognizes a direct `kimi -p` through up
+to two intervening shells. It checks the executable name and first flag.
+A missing process record or a different argument order leaves attribution
+unchanged. Secret scanning runs in either case.
+
 Kimi's `session_<UUID>` survives intact in correction and revert history. The
 shared correction shadow already accepted underscores; the two history-record
 filters now accept them too, without changing the treatment of Claude UUIDs or

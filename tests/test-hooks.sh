@@ -1155,11 +1155,19 @@ printf 'SYNC_BACKEND=nfs\nSYNC_DIR=%s\n' "$PV_DIR" > "$PV_HOME/.claude/.sync-con
   printf '# rules\n' > CLAUDE.md
   git add -A; git -c core.hooksPath=/dev/null commit -qm base
 ) >/dev/null 2>&1
+# A read-only match on one line says nothing about a second command.
+permission_hook="$REPO_ROOT/configs/hooks/permission-request.sh"
+assert_contains "$(bash "$permission_hook" <<<'{"tool_name":"Bash","tool_input":{"command":"git status"}}')" \
+  '"allow"' "a read-only permission request still matches"
+assert_eq "$(bash "$permission_hook" <<<'{"tool_name":"Bash","tool_input":{"command":"git status\necho next"}}')" "" \
+  "a multiline request stays with the user"
 printf '/Users/u/Code/_local/persona\n' > "$PV_HOME/.claude/private-projects"
 printf '# literal strings, one per line\nPERSONA-NAME\n' > "$PV_HOME/.claude/private-keywords"
 printf '{"project":"/home/u/work","rule_text":"work row 2"}\n{"project":"/Users/u/Code/_local/persona","rule_text":"private row"}\n' \
   >> "$PV_DIR/corrections/cross-project-rules.jsonl"
 printf -- '- a rule that names PERSONA-NAME\n' >> "$PV_DIR/CLAUDE.md"
+# An early match must survive more than one pipe buffer of later additions.
+awk 'BEGIN { for (i=0;i<20000;i++) print "ordinary trailing content",i }' >> "$PV_DIR/CLAUDE.md"
 printf 'ordinary note\n' > "$PV_DIR/memory/note.md"
 PV_ERR=$(HOME="$PV_HOME" bash "$REPO_ROOT/configs/scripts/sync-push.sh" 2>&1 >/dev/null || true)
 PV_LOG=$(cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null)

@@ -300,7 +300,13 @@ printf '%s\n' "$*" >> "$GIT_TRACE_LOG"
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$T/log-git/git"
+# Without origin/main, HEAD points at a stale, unrelated checkout. Only
+# local main contains the change that conflicts with radar/conflict.
+git -C "$UPKEEP_REPO" checkout -qb other-checkout "$MERGED_TIP"
 PATH="$T/log-git:$PATH" REAL_GIT="$REAL_GIT" GIT_TRACE_LOG="$T/upkeep-git.log" run_upkeep 2026-03-02
+check "without origin/main, upkeep compares against local main and leaves HEAD alone" \
+  '[[ "$(git -C "$UPKEEP_REPO" symbolic-ref --short HEAD)" == other-checkout && "$(git -C "$UPKEEP_REPO" rev-parse HEAD)" == "$MERGED_TIP" ]] && grep -Fq "branch --no-merged main " "$T/upkeep-git.log"'
+git -C "$UPKEEP_REPO" checkout -q main
 check "a clean behind branch has a new tip" \
   '[[ "$(git -C "$UPKEEP_REPO" rev-parse radar/behind)" != "$BEHIND_TIP" ]]'
 check "the rebased branch descends from main" \
@@ -362,12 +368,28 @@ REAL_GIT=$(command -v git)
 mkdir -p "$T/old-git"
 cat > "$T/old-git/git" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${GIT_TRACE_LOG:-}" ]]; then printf '%s\n' "$*" >> "$GIT_TRACE_LOG"; fi
 for arg in "$@"; do
   [[ "$arg" == --write-tree ]] && exit 129
 done
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$T/old-git/git"
+# Compare the same tips before advancing main. Pin the actual probe used
+# on each side, so running the fallback twice cannot establish parity.
+if git -C "$UPKEEP_REPO" merge-tree --write-tree main main >/dev/null 2>&1; then
+  check "modern Git probed the conflicting branch with merge-tree" \
+    'grep -Fq "merge-tree --write-tree --name-only main radar/conflict" "$T/upkeep-git.log"'
+  probe_rows() {
+    awk -F '\t' '$1=="radar/clean" || $1=="radar/conflict" {print $1,$2,$4,$6}' "$UPKEEP_STATE"
+  }
+  modern_rows=$(probe_rows)
+  PATH="$T/old-git:$PATH" REAL_GIT="$REAL_GIT" GIT_TRACE_LOG="$T/fallback.log" run_upkeep 2026-03-10
+  check "fallback probes the same clean and conflicting tips with the same outcome and paths" \
+    'grep -Fq "merge --no-commit --no-ff main" "$T/fallback.log" && [[ "$modern_rows" == *radar/clean* && "$modern_rows" == *radar/conflict* && "$(probe_rows)" == "$modern_rows" ]]'
+else
+  skip "compare both merge probes" "this Git lacks merge-tree --write-tree"
+fi
 git -C "$UPKEEP_REPO" checkout -qb radar/fallback main
 printf 'fallback work\n' > "$UPKEEP_REPO/fallback.txt"
 git -C "$UPKEEP_REPO" add . && git -C "$UPKEEP_REPO" commit -qm fallback

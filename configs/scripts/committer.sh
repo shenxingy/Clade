@@ -144,7 +144,7 @@ done
 # inline fallback keeps committer standalone on machines without checks.sh)
 if [[ -n "$CHECKS_SH" ]]; then
   bash "$CHECKS_SH" commit-msg "$MSG" || exit 1
-elif ! echo "$MSG" | head -1 | grep -qE '^(feat|fix|refactor|test|chore|docs|perf|style|ci|build)(\(.+\))?: .+'; then
+elif ! grep -qE <<<"${MSG%%$'\n'*}" '^(feat|fix|refactor|test|chore|docs|perf|style|ci|build)(\(.+\))?: .+'; then
   echo "Error: Commit message must follow conventional commit format." >&2
   echo "  Pattern: <type>(<scope>): <description>" >&2
   echo "  Types:   feat fix refactor test chore docs perf style ci build" >&2

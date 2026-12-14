@@ -380,13 +380,12 @@ if [[ "${STUB_KILL_PARENT:-false}" == "true" ]]; then kill -TERM "$PPID"; exit 0
 exit 2
 EOF
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_ROOT/bin/gh"
-# start.sh refuses to start at 95% disk use, and that is the HOST's disk: on a
-# 3.6 TB volume 95% full (186 GB free) these four checks failed on every run
-# while passing everywhere else. A stub df keeps them about the goal handling.
+# Keep the fixture independent of the host volume. Use the same units on
+# Darwin and Linux and exercise the real startup decision before goal handling.
 cat > "$TEST_ROOT/bin/df" <<'DF'
 #!/usr/bin/env bash
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-echo "stub 1000 500 500 50% /"
+echo "stub 3900702720 3705667584 ${STUB_FREE_KIB-195035136} ${STUB_PERCENT-50}% /"
 DF
 chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh" "$TEST_ROOT/bin/df"
 run_start() {
@@ -396,10 +395,26 @@ run_start() {
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
-      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >/dev/null 2>&1
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >"$TEST_ROOT/start-output" 2>&1
   ) || true
 }
 
+STUB_PERCENT=95 STUB_FREE_KIB=195035136 run_start --goal "large volume"
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "large volume" "95% with 186 GiB available warns and starts"
+contains "$(cat "$TEST_ROOT/start-output")" "Disk usage at 95%" "a large reserve keeps the warning"
+STUB_PERCENT=95 STUB_FREE_KIB=33554432 run_start --goal "at reserve"
+contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "at reserve" "the absolute reserve is inclusive"
+for free_kib in 33554431 0 -1 unknown; do
+  STUB_PERCENT=95 STUB_FREE_KIB=$free_kib run_start --goal "must abort"
+  contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "low or invalid reserve is diagnosed"
+  if [[ -e "$TEST_ROOT/stub-argv" ]]; then
+    fail "95% with $free_kib KiB available must stop"
+  else
+    pass "95% with $free_kib KiB available stops before worker launch"
+  fi
+done
+STUB_PERCENT=100 STUB_FREE_KIB=195035136 run_start --goal "must abort"
+contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "a reported full disk always stops"
 run_start --goal "make the widget faster"
 contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "- [ ] make the widget faster" \
   "start.sh writes a string goal as a '- [ ]' item"
