@@ -111,7 +111,9 @@ Hard limits (not overridable by LLM):
   "withheld … changed nothing"), so a run cannot converge on no-op tasks
 - A goal item gets 3 attempts that do not land; then it is parked in
   `.claude/skipped.md` and any task bound to it is dropped. Misses, with the
-  worker's own last message, reach the next supervisor prompt
+  worker's own last message, reach the next supervisor prompt unless all
+  remaining items are parked. In that case the loop stops before planning
+  again and reports `attempts_exhausted` with exit status 2
   (`<state>-attempts.jsonl`; fresh runs start it empty, `--resume` keeps it)
 - Iteration progress counts commits made directly by workers, not only files
   left over for the final commit sweep

@@ -56,8 +56,8 @@ EOF
 printf 'name: CI\non: [push]\njobs:\n' > "$FL/.github/workflows/ci.yml"
 for fl_job in long:"Long Fail" many:"Many Fails" longline:"Long Line" shapes:"Shapes" \
     intail:"Fail In Tail"; do
-  printf '  %s:\n    name: %s\n    runs-on: ubuntu-latest\n    steps:\n      - name: Emit\n        run: bash emit.sh %s\n' \
-    "${fl_job%%:*}" "${fl_job#*:}" "${fl_job%%:*}" >> "$FL/.github/workflows/ci.yml"
+  printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n      - name: Emit\n        run: bash emit.sh %s\n' \
+    "${fl_job%%:*}" "${fl_job#*:}" "${fl_job%%:*}" | ci_test_workflow >> "$FL/.github/workflows/ci.yml"
 done
 git -C "$FL" init -q && git -C "$FL" add -A \
   && git -C "$FL" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base

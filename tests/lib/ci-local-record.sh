@@ -13,8 +13,8 @@
 # which commit it tested and whether the tree held more than that commit.
 section "the JSON is a gate record: head and dirty"
 REC="$SANDBOX/record-repo"; mkdir -p "$REC/.github/workflows"
-printf 'name: CI\non: [push]\njobs:\n  ok:\n    name: Ok\n    runs-on: ubuntu-latest\n    steps:\n      - name: Pass\n        run: "true"\n' \
-  > "$REC/.github/workflows/ci.yml"
+printf 'name: CI\non: [push]\njobs:\n  ok:\n    name: Ok\n    runs-on: TEST_HOST\n    steps:\n      - name: Pass\n        run: "true"\n' \
+  | ci_test_workflow > "$REC/.github/workflows/ci.yml"
 git -C "$REC" init -q && git -C "$REC" add -A \
   && git -C "$REC" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base
 REC_HEAD="$(git -C "$REC" rev-parse HEAD)"

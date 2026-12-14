@@ -176,6 +176,28 @@ Matchers are regex strings:
 }
 ```
 
+## Handing off a long session
+
+The main Claude thread counts compactions in its private runtime directory.
+After two, a successful `land-pr.py` or direct `gh pr merge NUMBER` call
+suggests `/handoff` followed by `/clear` or a fresh session. The third restore
+also shows the suggestion once. It never starts a handoff or clears state.
+Subagents, dispatched workers, dry runs and queued merges get no suggestion.
+The local `handoff-nudges.jsonl` records a timestamp, session digest, count
+and trigger for the follow-up sample. It contains no commands or task text.
+
+## Direct pull requests
+
+In a checkout with GitHub Actions workflows, the Claude Bash guardian
+checks a direct `gh pr create` against the same local CI record as
+`/create-pr`. Run `ci-local.py --json` on the clean commit before opening
+the PR. A draft also starts CI. A dry run or a help request stays available.
+
+The check covers the current directory or a preceding literal
+`cd DIR &&`. An explicit `--head` must name a local branch. The hook does
+not query GitHub, verify a remote fork, or interpret arbitrary shell scripts.
+The CLI and other runtimes still rely on their own delivery workflow.
+
 ## Foreground waits
 
 `wait-guard.sh` advises Claude Code main sessions and headless workers on

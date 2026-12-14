@@ -216,6 +216,7 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `sync-health` | Excluded | Claude sync-store reporting needs a separate Codex context/noise policy; it is not a portable data-only detector. |
 | `commit-archeology` | Excluded | Repository-specific advisory context is outside this unit and needs its own context-budget review. |
 | `post-compact-reinject` | Excluded | Depends on the Claude compact-state pipeline and the excluded PreCompact checkpoint below. |
+| `handoff-nudge` | Excluded | Depends on the same Claude PreCompact count and SessionStart restore. |
 | `session-end-cleanup` | **Ported:** SessionEnd, no matcher, sync, 3 s | SessionEnd supplies `session_id` (`schema.rs:515-524`); Codex forces sync and caps the timeout at 3 s (`discovery.rs:678-684,946-968`). |
 | `pre-tool-guardian` | **Plugin-owned** | The plugin already runs `pre_tool_guardian.py` on `^Bash$`; wiring the shell hook again would run the guardian twice. |
 | `revert-detector` | **Ported:** PreToolUse `^Bash$`, async, 5 s | Shell `tool_input.command` is a string (`core/src/tools/handlers/unified_exec/exec_command.rs:336-346`). PreToolUse async is supported, preserving Claude's pre-command, data-only recording (`dispatcher.rs:143-153`). |

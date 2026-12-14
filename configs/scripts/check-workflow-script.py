@@ -25,6 +25,9 @@ Rules (each finding names its line):
                            call names a cut. A cut word in a prompt or a
                            phase() title does not count: it describes the
                            task, not the truncation.
+  fan-out-sizing     WARN  one parallel call with no pipeline.
+  multi-barrier      WARN  repeated parallel calls without a pipeline or a
+                           line comment explaining the barrier.
   placeholder-args   DENY  an args leaf or key that is a sentinel, not data.
   stringified-args   WARN  args is a JSON-encoded string of an object/array.
   quota              WARN  the profile's usage cache is fresh (< 10 min) and
@@ -144,6 +147,7 @@ class Script:
         self.src = src
         self.toks: List[Tok] = []
         self.frames: List[Frame] = []
+        self.barrier_reason = False
         self._nl = [i for i, ch in enumerate(src) if ch == "\n"]
         self._lex()
         self._by_open = {fr.open_tok: i for i, fr in enumerate(self.frames)}
@@ -212,6 +216,9 @@ class Script:
                 continue
             if src.startswith("//", i):
                 j = src.find("\n", i)
+                comment = src[i + 2:n if j == -1 else j]
+                if re.match(r"\s*barrier:\s*\S", comment):
+                    self.barrier_reason = True
                 i = n if j == -1 else j
                 continue
             if src.startswith("/*", i):
@@ -606,7 +613,27 @@ def _short(text: str, n: int) -> str:
 
 def check_source(src: str) -> List[Finding]:
     """Every script rule over one JavaScript source."""
-    return rule_silent_truncation(Script(src[:MAX_SCRIPT_BYTES]))
+    script = Script(src[:MAX_SCRIPT_BYTES])
+    return rule_fanout(script) + rule_silent_truncation(script)
+
+
+def rule_fanout(s: Script) -> List[Finding]:
+    """Use real calls and line comments, ignoring examples in strings and regexes."""
+    calls = [fr for fr in s.frames if fr.kind == "(" and fr.close_tok >= 0]
+    parallel = [fr for fr in calls if fr.callee == "parallel"]
+    if not parallel or any(fr.callee == "pipeline" for fr in calls):
+        return []
+    line = s.line_of(s.toks[parallel[0].open_tok].start)
+    sizing = ("Queue more units than slots, largest first. Split units expected to take over twice "
+              "the median. Detach long external jobs and return their handles and result paths")
+    if len(parallel) == 1:
+        return [Finding("fan-out-sizing", line, "one parallel() call", sizing)]
+    if s.barrier_reason:
+        return []
+    return [Finding("multi-barrier", line, f"{len(parallel)} parallel() calls",
+                    "In 27 similar runs one unit ran alone for 24% of total elapsed time. "
+                    "Stream independent stages with pipeline(units, implement, verify). "
+                    "If every result is needed together, explain why in // barrier: <reason>. " + sizing)]
 
 
 # ─── Rule: placeholder and stringified args ───────────────────────────
@@ -1054,7 +1081,7 @@ def survey(roots: Sequence[str], as_json: bool) -> int:
         return 0
     print("check-workflow-script survey: %d file(s), %d unique script(s) by sha256" % (len(files), len(by_hash)))
     print("%-20s %8s %8s" % ("rule", "scripts", "sites"))
-    for rule in ("silent-truncation",):
+    for rule in ("silent-truncation", "fan-out-sizing", "multi-barrier"):
         print("%-20s %8d %8d" % (rule, len(scripts.get(rule, ())), sites.get(rule, 0)))
     print("(args and quota rules read a launch, not a script: they run only in --hook mode)")
     return 0
@@ -1093,6 +1120,22 @@ def self_test() -> int:
 
     def run(tool_input: Dict[str, Any], **extra: Any) -> Tuple[str, str]:
         return _decision(hook_main(_payload(tool_input, **extra), env))
+
+    one = "await parallel(units)\n"
+    two = one * 2
+    for script in (one, two):
+        for phrase in ("more units than slots", "largest first", "twice the median", "Detach long external jobs"):
+            expect("sizing on every fan-out", run({"script": script}), "warn", phrase)
+    expect("one wave", run({"script": one}), "warn", "fan-out-sizing")
+    expect("two barriers", run({"script": two}), "warn", "pipeline(units, implement, verify)")
+    expect("historical cost", run({"script": two}), "warn", "24%")
+    expect("stages stream", run({"script": two + "await pipeline(xs, f, g)"}), "allow")
+    expect("explained", run({"script": two + "// barrier: compare every candidate"}), "allow")
+    expect("empty reason", run({"script": two + "// barrier:  "}), "warn", "multi-barrier")
+    expect("text is not a reason", run({"script": two + "log('// barrier: example')"}), "warn", "multi-barrier")
+    expect("commented pipeline", run({"script": two + "// pipeline(xs)"}), "warn", "multi-barrier")
+    expect("unrelated method", run({"script": "client.parallel(xs)"}), "allow")
+    expect("comment and string", run({"script": "// parallel(a)\nlog('parallel(b)')"}), "allow")
 
     cut = "const r = await agent('a')\nawait agent(`check:\\n${JSON.stringify(r).slice(0, 6000)}`)\n"
     expect("truncation in a prompt warns with its line", run({"script": cut}), "warn", "line 2")
@@ -1187,9 +1230,9 @@ def self_test() -> int:
                "deny", "placeholder")
     expect("deny names the leaf path", run({"script": "return 1", "args": {"deploy_ids": ["__RESOLVED_AND_PARTIAL__"]}}),
            "deny", "args.deploy_ids[0]")
-    two = run({"script": "return 1", "args": {"a": "__FILL__", "b": ["ok", "(see packet file)"]}})
-    expect("deny names every placeholder leaf, not only the first", two, "deny", "args.b[1]")
-    expect("…including the first", two, "deny", "args.a")
+    placeholders = run({"script": "return 1", "args": {"a": "__FILL__", "b": ["ok", "(see packet file)"]}})
+    expect("deny names every placeholder leaf, not only the first", placeholders, "deny", "args.b[1]")
+    expect("…including the first", placeholders, "deny", "args.a")
     expect("a JSON-encoded string is decoded before it is matched",
            run({"script": "return 1", "args": '"\\u2026"'}), "deny", "ellipsis")
     # 50 placeholder leaves under long keys plus a 40-site script: the reason

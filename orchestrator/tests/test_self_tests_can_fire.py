@@ -682,6 +682,13 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
 # preflight claims; its --self-test drives every control through hook_main /
 # check_paths, the entry points the hook and the CLI use.
 MUTATIONS["configs/scripts/check-workflow-script.py"] = [
+    ("sizing for one call", "    if len(parallel) == 1:", "    if False:"),
+    ("multi-barrier threshold", "    if len(parallel) == 1:", "    if len(parallel) <= 2:"),
+    ("streamed stages", 'any(fr.callee == "pipeline" for fr in calls)', "False"),
+    ("barrier with a reason", "    if s.barrier_reason:", "    if False:"),
+    ("a blank barrier reason does not count", r'barrier:\s*\S', r'barrier:\s*'),
+    ("unit sizing", "largest first. Split units", "Split units"),
+    ("job detachment", "Detach long external jobs and return", "Return"),
     ("the logged-cut exemption — an owned truncation would be reported",
      "    if cut_is_logged(s):\n        return []",
      "    if False:\n        return []"),

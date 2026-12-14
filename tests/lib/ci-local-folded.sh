@@ -16,13 +16,13 @@
 # executes it.
 
 FOLDED="$SANDBOX/folded"; mkdir -p "$FOLDED/.github/workflows"
-cat > "$FOLDED/.github/workflows/folded.yml" <<'YAML'
+ci_test_workflow > "$FOLDED/.github/workflows/folded.yml" <<'YAML'
 name: Folded
 on: [push, pull_request]
 jobs:
   secretive:
     name: Folded Secret
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Build
         run: echo built
@@ -32,7 +32,7 @@ jobs:
           https://example.invalid/deploy
   failing:
     name: Folded Failure
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Exit three
         run: > # a comment after the indicator; the command is the next two lines
@@ -43,7 +43,7 @@ jobs:
   # Last in the file, so its block is still open when the file ends.
   folded:
     name: Folded Run
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Write by folded lines
         run: >-

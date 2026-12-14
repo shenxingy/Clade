@@ -1244,7 +1244,7 @@ mutation red "removing the state file when nothing conflicts" $L "conflict" \
 mutation red "the conflict log" $L "conflict" \
   '  log_once_today conflict "$1"' '  :'
 mutation red "the conflict log's once-a-day dedup" $L "conflict" \
-  '  if grep -F "[$TODAY " "$CONFLICT_LOG" 2>/dev/null | grep -qF -- "] $line"; then' '  if false; then'
+  '  if grep -F "[$TODAY " "$CONFLICT_LOG" 2>/dev/null | grep -aF -- "] $line" >/dev/null; then' '  if false; then'
 mutation red "the .project-path and .project-paths traversal guard" $L "limits remote" \
   '  case "/$line/" in */../*) return 1 ;; esac' '  :'
 mutation red "remote scheme stripping" $L "remote" \

@@ -69,7 +69,12 @@ def parse_results(output: str) -> dict[str, bool]:
 
 # ─── Command normalization ────────────────────────────────────────────────────
 
-_QUIET_FLAGS_RE = re.compile(r"(?<!\S)(-q|--quiet|--no-header)(?=\s|$)")
+# Match a module or an executable (including a quoted path) as a whole.
+# Do not split a launcher such as /opt/pytest-env/bin/python.
+_PYTEST_RE = re.compile(
+    r"""(?<!\S)(?:(?:[^\s'"]*/)?pytest|'(?:[^']*/)?pytest'|"(?:[^"]*/)?pytest")(?=\s|$)"""
+)
+_QUIET_FLAGS_RE = re.compile(r"(?<!\S)(?:-q|--quiet|--no-header)(?=\s|$)[ \t]*")
 
 
 def force_verbose(cmd: str) -> str:
@@ -79,13 +84,12 @@ def force_verbose(cmd: str) -> str:
     command carrying both is silently non-verbose. Non-pytest commands pass
     through untouched.
     """
-    if "pytest" not in cmd:
+    match = _PYTEST_RE.search(cmd)
+    if not match:
         return cmd
-    cmd = _QUIET_FLAGS_RE.sub("", cmd)
-    cmd = re.sub(r"\s{2,}", " ", cmd).strip()
-    if " -v" not in f" {cmd}":
-        cmd = cmd.replace("pytest", "pytest -v", 1)
-    return cmd
+    args = _QUIET_FLAGS_RE.sub("", cmd[match.end():]).rstrip()
+    verbose = "" if re.search(r"(?<!\S)-v+(?=\s|$)", args) else " -v"
+    return cmd[:match.end()] + verbose + args
 
 
 # ─── Process environment ──────────────────────────────────────────────────────

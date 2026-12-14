@@ -714,6 +714,15 @@ fi
 source "$GD_LIB/guard-gate-exit.sh" 2>/dev/null
 declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
 
+# A direct PR starts hosted CI just as an update to an open PR does.
+# The helper consults the same record as /create-pr and never invokes gh.
+if [[ "$COMMAND" == *gh*pr*create* ]]; then
+  if ! _pr_reason=$(python3 -BIS "$GD_LIB/../../scripts/guard-pr-create.py" "${HOOK_CWD:-$PWD}" \
+      <<< "$COMMAND" 2>/dev/null); then
+    gd_deny "${_pr_reason:-Clade cannot check the PR gate. Verify the installed scripts and Python.}"
+  fi
+fi
+
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
 # pu""sh is a push) or a $'…' string could spell it. Only then is its lib read.
