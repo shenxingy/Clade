@@ -193,13 +193,16 @@ expire after 30 days, and the baselines above came from one-off scripts.
 - **The hand-off rule does not fire.** `/handoff` ran 4 times in the window.
   The global file's rule, "context ~80% full → run `/handoff`", is prose, and
   nothing prompts it at the right moment.
-- **Reading, not polling, fills the window.** Tool results put 371.7M
-  characters into main threads:
+- **Command output fills the window, and most of it is reads.** Tool results
+  put 371.7M characters into main threads:
   - Bash output is 85.0% of that, MCP tools 7.2% and Read 6.4%.
   - By command, `sed` is 24.0%, `git` 15.1%, `cat` 10.7%, `grep` 10.1% and
     `python3` 9.5%.
   - By size, results of 1–20k characters carry 83% of the Bash text. Results
     over 20k carry 7.5%.
+  - Poll output is small. It was 5.5% of tool-result text when measured on
+    2026-12-12, over records dated 2026-11-11 onward. A poll costs its turn
+    (W2), not its output.
 - **Where the owner works most, there is no NOW.md.** The owner typed 1,503
   prompts in the window. 1,357 of them (90%) went to five repositories, and
   none of the five has a `docs/NOW.md`. This repository was sixth, with 64
@@ -268,8 +271,9 @@ failed and why. Work the user has not asked for in this session is out of scope.
   verbatim in the task section. W1.2's own tests cover the provenance rules.
 - Over 30 days, at most 6% of interactive sessions compact 11 times or more
   (from 21%, 37 of 176). The comparison holds the compaction window fixed: if
-  the #175 trial changes `autoCompactWindow`, this target is re-based first. The nudge log shows `/handoff`, or a session end within 30
-  minutes, after at least half the nudges.
+  the #175 trial changes `autoCompactWindow`, this target is re-based first.
+- The nudge log shows `/handoff`, or a session end within 30 minutes, after at
+  least half the nudges.
 - A fresh session in each of the five repositories shows a "Current work"
   block.
 
@@ -472,8 +476,9 @@ land)
     the listing, a rule glob, a hook's output;
   - runs the replay on the full file and on the file minus this group.
 - **W4.5 This repository's CLAUDE.md.** The history move continues under its
-  existing item, one group per PR. The pins in `check-ci-checklist.py` and
-  `check-arch-map.py` move with the text.
+  existing item, one group per PR. Any check or test that pins a moved passage
+  moves with it. `check-ci-checklist.py` and `check-arch-map.py` did that when
+  the CI and architecture sections left this file on 2026-11-16.
 - **W4.6 The private tail, outside this repository.** The machine map and the
   CI-hardware table move into private files that the skills needing them
   already read. The line that defines what "artifact" means stays always
