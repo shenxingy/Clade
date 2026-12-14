@@ -233,9 +233,10 @@ def remove_worktree(repo: Path, path: Path, branch: str | None, remote: str | No
     return problems
 
 
-def push(repo: Path, remote: str, branch: str, env: dict[str, str] | None = None) -> tuple[str, str]:
-    """Push HEAD to remote `branch`, never forced. ('ok'|'rejected'|'error', detail)."""
-    out = run(["git", "push", "--porcelain", remote, f"HEAD:refs/heads/{branch}"], cwd=repo,
+def push(repo: Path, remote: str, branch: str, head_sha: str,
+         env: dict[str, str] | None = None) -> tuple[str, str]:
+    """Push the gated commit to remote `branch`, never forced. ('ok'|'rejected'|'error', detail)."""
+    out = run(["git", "push", "--porcelain", remote, f"{head_sha}:refs/heads/{branch}"], cwd=repo,
               timeout=300, env=env)
     text = (out.stdout + out.stderr).strip()
     if out.returncode == 0:

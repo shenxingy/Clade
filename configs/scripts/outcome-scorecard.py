@@ -112,6 +112,7 @@ import json
 import math
 import os
 import re
+import runpy
 import socket
 import statistics
 import subprocess
@@ -387,6 +388,33 @@ def review_load(pulls: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# Use the same declaration parser as /retro. Keep only a category, never
+# a body, reviewer name or free-form verification note in scorecard output.
+_review_parser = runpy.run_path(str(Path(__file__).with_name("pr-verification-gaps.py")))["parse_body"]
+
+
+def review_depth(body: object) -> str:
+    parsed = _review_parser(body)["review_depth"]
+    return str(parsed.get("depth") or parsed["state"])
+
+
+def by_review_depth(pulls: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    groups = {}
+    for depth in ("none", "skimmed", "read-in-full", "missing", "unfilled", "unparsed"):
+        rows = [row for row in pulls if row["review_depth"] == depth]
+        if not rows:
+            continue
+        settled = [row for row in rows if row["settled"]]
+        kept = sum(row["status"] == KEPT for row in settled)
+        fixed = sum(row["status"] == FIXED for row in settled)
+        groups[depth] = {
+            "prs": len(rows), "settled": len(settled), "kept": kept, "fixed_forward": fixed,
+            "kept_rate": _rate(kept, len(settled)), "fixed_forward_rate": _rate(fixed, len(settled)),
+            "reviewed_by_other": sum(row["reviewed_by_other"] for row in rows),
+        }
+    return groups
+
+
 def summarise(pulls: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts, the kept rate over settled PRs, and review load, for one repository or the total."""
     counts = {status: sum(1 for row in pulls if row["status"] == status) for status in STATUSES}
@@ -420,6 +448,7 @@ def summarise(pulls: list[dict[str, Any]]) -> dict[str, Any]:
         "kept_rate": _rate(counts[KEPT], settled),
         "fixed_forward_non_markdown": non_md,
         "review": review_load(pulls),
+        "by_review_depth": by_review_depth(pulls),
         "fix_forward_top_shared": sorted(shared.items(), key=lambda item: (-item[1], item[0]))[:3],
         "fix_forward_fan_in": fan_in,
     }
@@ -512,14 +541,14 @@ _SEARCH_QUERY = """query($q: String!, $endCursor: String) {
   search(query: $q, type: ISSUE, first: %d, after: $endCursor) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number title createdAt mergedAt additions deletions baseRefName
+      number title body createdAt mergedAt additions deletions baseRefName
       author { login } mergeCommit { oid }
       files(first: 100) { nodes { path } }
       reviews(first: 100) { nodes { author { login } state } }
     } }
   }
 }""" % _SEARCH_PAGE
-_PR_FIELDS = "number,title,createdAt,mergedAt,mergeCommit,author,additions,deletions,files,reviews,baseRefName"
+_PR_FIELDS = "number,title,body,createdAt,mergedAt,mergeCommit,author,additions,deletions,files,reviews,baseRefName"
 
 
 # ─── Projections: gh's raw output → the rows the classifier reads ───────────
@@ -746,6 +775,7 @@ def measure_repo(source: Source, repo: str, login: str, start: datetime.datetime
             "open_to_merge_h": (merged_at - created).total_seconds() / 3600 if created else None,
             "lines_changed": int(pr.get("additions") or 0) + int(pr.get("deletions") or 0),
             "reviewed_by_other": _reviewed_by_other(pr),
+            "review_depth": review_depth(pr.get("body")),
         })
     summary = summarise(pulls)
     summary.update({"repo": repo, "default_branch": branch, "pulls": pulls, "notes": notes})
@@ -891,6 +921,16 @@ def _print_block(heading: str, summary: dict[str, Any], settle_days: float, pool
           f"p90 {_hours(review['open_to_merge_h_p90'])} · {review['unreviewed']} of {review['prs']} "
           f"({review['unreviewed_share'] * 100:.0f}%) merged with no review from anyone but the author · "
           f"median {_human(review['lines_changed_median'])} lines changed")
+    depths = summary["by_review_depth"]
+    if not any(depth in depths for depth in ("none", "skimmed", "read-in-full")):
+        print("  review depth (self-reported): NOT MEASURED")
+    else:
+        print("  review depth (self-reported), rates among settled PRs")
+        for depth, group in depths.items():
+            rates = (f"kept {group['kept_rate']:.0%}, fixed forward {group['fixed_forward_rate']:.0%}"
+                     if group["settled"] else "no settled PRs")
+            print(f"    {depth}: {group['settled']}/{group['prs']} settled, {rates}, "
+                  f"{group['reviewed_by_other']}/{group['prs']} reviewed by another account")
     if summary["fix_forward_top_shared"]:
         print(f"  fixed-forward PRs most often shared: "
               + ", ".join(f"{path} ×{n}" for path, n in summary["fix_forward_top_shared"]))
@@ -1044,7 +1084,11 @@ def _gh_call_failures(report: dict[str, Any], log: Path) -> list[str]:
     if sorted(value(c, "--repo") for c in listed) != ["acme/app", "acme/heavy"] or any(
             value(c, "--search") != f"merged:>={day}" or value(c, "--state") != "merged" for c in listed):
         found.append(f"gh pr list must read --state merged --search merged:>={day} per repository: {listed}")
+    if any("body" not in value(c, "--json").split(",") for c in listed):
+        found.append("the PR list must include bodies for review depth")
     graphql = of("api", "graphql")
+    if graphql and not any(re.search(r"\bbody\b", arg) for arg in graphql[0]):
+        found.append("the fallback search must include bodies for review depth")
     if len(graphql) != 1 or f"q=repo:acme/heavy is:pr is:merged merged:>={day}" not in graphql[0]:
         found.append(f"the GraphQL fallback must search merged:>={day} in acme/heavy: {graphql}")
     commits = [c for c in calls if c[:1] == ["api"] and len(c) > 1 and c[1].startswith("repos/acme/app/commits?")]
@@ -1107,6 +1151,17 @@ def self_test(entry: Callable[[list[str]], int]) -> int:
         expect("acme/app PRs counted (owner's in any case, inside the window)", sorted(statuses), sorted(_EXPECTED))
         expect("acme/app settled PRs (old enough, and not a revert)", app.get("settled"), 26)
         expect("acme/app kept rate over settled PRs only", app.get("kept_rate"), 10 / 26)
+        depths = app.get("by_review_depth", {})
+        full = depths.get("read-in-full", {})
+        expect("only settled, rated PRs count in a depth's denominator", full.get("settled"), 2)
+        expect("read in full kept", full.get("kept_rate"), 0.5)
+        expect("read in full fixed forward", full.get("fixed_forward_rate"), 0.5)
+        expect("reverts count against the kept rate", depths.get("skimmed", {}).get("kept_rate"), 0.0)
+        expect("none is a statement", depths.get("none", {}).get("settled"), 1)
+        expect("placeholders remain separate", depths.get("unfilled", {}).get("settled"), 1)
+        expect("malformed depth remains separate", depths.get("unparsed", {}).get("settled"), 1)
+        expect("depth rows partition settled PRs", sum(r["settled"] for r in depths.values()), 26)
+        expect("do not expose PR prose", "by @me" in json.dumps(app), False)
         expect("acme/app fix-forwards through a non-Markdown path", app.get("fixed_forward_non_markdown"), 8)
         evidence = {row["number"]: row["evidence"] for row in app.get("pulls", [])}
         expect("acme/app #64, a revert of a PR never read", evidence.get(64),

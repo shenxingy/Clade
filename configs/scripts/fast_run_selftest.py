@@ -240,7 +240,13 @@ class World:
             if ABORT.is_set():
                 raise engines.StopRun()
             if on_tick:
-                on_tick(engine)
+                try:
+                    on_tick(engine)
+                except Failure:
+                    # A failed invariant can leave a deliberately held fake
+                    # running. A production crash normally leaves jobs alive.
+                    engine.stop_jobs("stop: scenario invariant failed")
+                    raise
         return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick,
                               probe=probe or (lambda: dict(HOST)))
 
@@ -425,7 +431,15 @@ def stalled_worker_is_stopped_and_continued(root: Path) -> None:
     """
     w = World(root, "stall")
     w.script({"agent": {"a": ["stall:60", "ok"]}})
-    e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}], stall_seconds=1.0)))
+    def arm_after_receipt(engine: engines.Engine) -> None:
+        # A busy host can take over a second to start Python. Arm the
+        # short window only for the fake that has received the first brief.
+        # Retain the normal stall detector for startup and the second worker.
+        task = engine.state["tasks"]["a"]
+        armed = len(task["history"]) == 1 and any(w.prompts("a"))
+        engine.settings["stall_seconds"] = 1.0 if armed else 30.0
+
+    e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}])), on_tick=arm_after_receipt)
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
     first = e.state["tasks"]["a"]["history"][0]
     check((first.get("kill") or "").startswith("stall:"), f"attempt 1 ended by {first.get('kill')}, not the stall check")
@@ -448,6 +462,7 @@ def load_holds_verify_and_gate_never_workers(root: Path) -> None:
         t = engine.state["tasks"]["a"]
         why = t.get("waiting_for") or ""
         if why.startswith("load:"):
+            check(not t.get("pushed_head") and not w.gh()["prs"], f"published under load at {t['phase']}")
             held.setdefault(t["phase"], why)
             host["load_per_cpu"] = 0.1
         elif (t.get("job") or {}).get("kind") == "verify":
@@ -495,11 +510,37 @@ def red_and_flaky_gates_go_back(root: Path) -> None:
     check("The repository gate is FLAKY" in prompts[2], "attempt 3 was not told the gate was flaky")
     heads = [c["head"] for c in w.jsonl("ci-calls") if c["key"] == "a"]
     check(len(heads) == 3 and len(set(heads)) == 3, f"the gate ran {len(heads)} times on {len(set(heads))} heads")
+    order = [ev["event"] for ev in events(run_dir)
+             if ev["task"] == "a" and ev["event"] in ("gated", "pushed", "pr-opened")]
+    check(order == ["gated"] * 3 + ["pushed", "pr-opened"], f"published an ungated head: {order}")
     # The red gate also gated a's base once (green: the brief above is what it always was); FLAKY never does.
     check([c["key"] for c in w.jsonl("ci-calls")].count("base") == 1, "the FAIL did not gate the base once")
     check(len([c for c in w.jsonl("gh-calls") if c["op"] == "create"]) == 1, "a second pull request was opened")
     task = ledger_task(run_dir, e, "a")
     check(task["status"] == "closed" and task["metadata"].get("clade_review"), "request-changes never reached the ledger")
+
+
+@scenario
+def publication_retries_after_gate(root: Path) -> None:
+    w = World(root, "retry-publish")
+    run_dir = w.start(w.plan([{"key": "a"}]))
+    offline = w.dir / "offline.git"
+    retried = False
+
+    def tick(engine: engines.Engine) -> None:
+        nonlocal retried
+        t = engine.state["tasks"]["a"]
+        if t["phase"] == "gating" and w.remote.exists() and not retried:
+            w.remote.rename(offline)
+        if (t.get("waiting_for") or "").startswith("push failed"):
+            check(t["phase"] == "landing" and not w.gh()["prs"], "push failure lost the gate or opened a PR")
+            offline.rename(w.remote)
+            t["not_before"] = 0
+            retried = True
+
+    e = w.run(run_dir, on_tick=tick)
+    check(retried and phases(e) == {"a": "merged"}, f"push retry did not land: {phases(e)}")
+    check(len(w.jsonl("ci-calls")) == 1 and len(w.gh()["prs"]) == 1, "retried the gate or duplicated the PR")
 
 
 @scenario
@@ -509,6 +550,8 @@ def merge_conflict_goes_back(root: Path) -> None:
     moved: list[Any] = []
 
     def move_main(engine: engines.Engine) -> None:
+        wait = engine.state["tasks"]["a"].get("waiting_for") or ""
+        check("pull request step failed" not in wait, f"unexpected PR update failure: {wait}")
         if not moved and engine.state["tasks"]["a"]["phase"] in ("gate_wait", "gating"):
             moved.append(1)
             w.commit_push({"shared.txt": "base\ntheirs\n"}, "fix: main moves under the task")
@@ -723,7 +766,13 @@ def transient_forge_error_waits_like_a_refusal(root: Path) -> None:
     w = World(root, "transient")
     w.script({"land": {"a": [f"exit:20:{GH_502}"] * 3 + ["merge"]}})
     run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
-    e = w.run(run_dir)
+    def check_refusal(engine: engines.Engine) -> None:
+        task = engine.state["tasks"]["a"]
+        wait = task.get("waiting_for") or ""
+        check(not (wait.startswith("land-pr:") and wait.endswith("retrying")),
+              f"the 502 used the plain gh failure retry: {wait}")
+
+    e = w.run(run_dir, on_tick=check_refusal)
     seen = [x for x in events(run_dir) if x["task"] == "a" and x["event"] == "land-refused"]
     check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
           f"phases {phases(e)}; a: {e.state['tasks']['a']['reason']}")
@@ -1001,6 +1050,8 @@ def partial_gate_blocks_without_opt_in(root: Path) -> None:
     check(phases(e) == {"a": "blocked"}, f"phases {phases(e)}")
     check("macOS" in (e.state["tasks"]["a"]["reason"] or ""), f"reason {e.state['tasks']['a']['reason']}")
     check(not w.jsonl("land-calls"), "a PARTIAL gate reached land-pr")
+    check(not w.gh()["prs"] and w.git_remote("rev-parse", "--verify", e.state["tasks"]["a"]["branch"]).returncode,
+          "a PARTIAL gate published a branch or PR without opt-in")
 
 
 # ─── Unit checks ──────────────────────────────────────────────────────
