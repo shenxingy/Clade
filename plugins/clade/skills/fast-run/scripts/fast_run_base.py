@@ -35,6 +35,9 @@ Stdlib only.
 
 from __future__ import annotations
 
+import json
+import platform
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -52,6 +55,60 @@ BASE_REFETCH_TRIES = 8   # a fetch that failed after a merge is tried again this
 def step_name(item: dict[str, Any]) -> str:
     """One failing ci-local step, as '<workflow> › <job> › <step>'."""
     return f"{item.get('workflow')} › {item.get('job')} › {item.get('step')}"
+
+
+def mainline_result(repo: Path, branch: str, sha: str) -> dict[str, Any] | None:
+    """Reuse only a complete ci-local result for this base tree. A miss runs the normal gate."""
+    try:
+        root = gitops.common_dir(repo) / "clade-mainline"
+        latest = root / "latest.json"
+        if not latest.is_file() or latest.stat().st_size > 65536:
+            return None
+        meta = json.loads(latest.read_bytes())
+        if not isinstance(meta, dict) or meta.get("kind") != "mainline" or meta.get("branch") != branch:
+            return None
+        head = meta.get("head")
+        if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+            return None
+        status = meta.get("status")
+        if status not in ("red", "green"):
+            return None
+        tree = gitops.git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}")
+        if tree != meta.get("tree") or gitops.git(repo, "rev-parse", "--verify", f"{head}^{{tree}}") != tree:
+            return None
+        verdict, code = ("fail", 1) if status == "red" else ("pass", 0)
+        results = [(meta, "head")]
+        if "rerun" in meta:
+            results.append((meta["rerun"], "rerun"))
+        steps = None
+        for record, role in results:
+            log = root / "logs" / f"{head[:8]}-{role}.log"
+            if (not isinstance(record, dict) or record.get("log") != str(log) or record.get("status") != status
+                    or record.get("exit") != code or not log.is_file() or log.is_symlink()
+                    or log.stat().st_size > 8 * 1024 * 1024):
+                return None
+            report = json.loads(log.read_bytes().split(b"\n--- stderr ---\n", 1)[0])
+            if (not isinstance(report, dict) or report.get("verdict") != verdict or report.get("exit") != code
+                    or report.get("head") != head or report.get("dirty") is not False
+                    or report.get("platform") != platform.system() or report.get("flaky")
+                    or report.get("partial") or report.get("unproven") or report.get("left_out")):
+                return None
+            failed = report.get("failed")
+            if not isinstance(failed, list) or bool(failed) != (verdict == "fail"):
+                return None
+            if not failed and not (isinstance(report.get("passed"), list) and report["passed"]):
+                return None
+            if not all(isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k].strip()
+                       for k in ("workflow", "job", "step")) for row in failed):
+                return None
+            names = sorted({step_name(row) for row in failed})
+            if steps is not None and steps != names:
+                return None
+            steps = names
+        return {"verdict": verdict, "failed": steps, "record": str(latest),
+                "summary": f"mainline-ci {verdict} at {head[:12]} (same tree)"}
+    except (OSError, ValueError, RecursionError, gitops.GitError):
+        return None
 
 
 class BaseCheck:
@@ -116,6 +173,11 @@ class BaseCheck:
             carrier = next((t for t in group if not t.get("job") and not t.get("unblocking")), None)
             if sha in running or carrier is None:
                 continue
+            if self.settings["gate"] == "ci-local":
+                cached = mainline_result(self.repo, self.base, sha)
+                if cached:
+                    self.base_done(sha, cached, now)
+                    continue
             why = ("a free gate slot" if self.gate_jobs() >= int(self.settings["gate_slots"])
                    else self.admit("gate", load_matters=True))
             if why:

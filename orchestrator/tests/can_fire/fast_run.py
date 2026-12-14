@@ -682,7 +682,7 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'a worktree is found by its real path, however the caller spells it': ('git_paths_and_env_links',),
         'a worktree a crash left behind is reused, not added again': ('git_paths_and_env_links',),
         'a worktree whose directory is gone is still removed': ('git_paths_and_env_links',),
-        'a pull request body is replaced through the REST API, since gh 2.45 fails every `gh pr edit`': ('a_base_gate_killed_from_outside_is_unknown',),
+        'a pull request body is replaced through the REST API, since gh 2.45 fails every `gh pr edit`': ('merge_conflict_goes_back',),
         'a base worktree a crash left at another commit is replaced, not gated in its place': ('git_paths_and_env_links',),
     },
     PLAN: {
