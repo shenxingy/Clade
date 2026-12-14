@@ -25,7 +25,9 @@ Modes (one per run):
                        GitHub turns those into a cross-reference on that issue —
                        a trace in someone else's repository that nobody approved.
   --file PATH ...      files or directories about to be published (a hub page):
-                       `gitleaks dir` on each, plus the denylist.
+                       `gitleaks dir` on each, plus the denylist. On a clean
+                       internal scan, report advisory HTML lint findings on
+                       stderr. These do not change the release verdict.
   --flip-public        everything the default mode runs, the denylist over every
                        blob and commit message reachable from any ref (history
                        becomes public too), and an inventory of every top-level
@@ -57,6 +59,7 @@ finding) · 64 usage error.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -536,6 +539,40 @@ def run_pr_body(report: Report, args, now: float) -> None:
     layer_pr_refs(report, body, slug, {a.lower() for a in args.allow_ref})
 
 
+def warn_internal_pages(files: list[Path]) -> None:
+    """Show rule IDs only. Linter output can contain arbitrary page text."""
+    pages = list(dict.fromkeys(p.absolute() for p in files if p.suffix.lower() in (".htm", ".html")))
+    if not pages:
+        return
+    here = Path(__file__).resolve().parent
+    # The Codex package ships the two tools with different skills.
+    if here.name == "scripts" and here.parent.name == "create-pr" and here.parent.parent.name == "skills":
+        here = here.parent.parent / "artifact" / "scripts"
+    linter = here / "artifact-lint.py"
+    if len(pages) > 32:
+        print(f"WARN artifact-lint: checking 32 of {len(pages)} pages. Lint the rest separately.", file=sys.stderr)
+        pages = pages[:32]
+    try:
+        proc = subprocess.run([sys.executable, "-I", str(linter), "--json", "--", *map(str, pages)],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=10)
+        if proc.returncode not in (0, 1):
+            raise ValueError
+        rows = json.loads(proc.stdout)
+        if not isinstance(rows, list) or len(rows) != len(pages):
+            raise ValueError
+        for page, row in zip(pages, rows):
+            if row["path"] != str(page) or not isinstance(row["findings"], list):
+                raise ValueError
+            ids = [item["id"] for item in row["findings"] if item["level"] in ("FAIL", "WARN")]
+            if not all(isinstance(code, str) and re.fullmatch(r"[a-z0-9_-]+", code) for code in ids):
+                raise ValueError
+            if ids:
+                print(f"WARN artifact-lint {str(page)!r}: {', '.join(dict.fromkeys(ids))}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, KeyError):
+        print("WARN artifact-lint: page checks incomplete. Run artifact-lint.py separately.", file=sys.stderr)
+
+
 def run_files(report: Report, args, now: float) -> None:
     files: list[Path] = []
     for p in args.file:
@@ -556,6 +593,8 @@ def run_files(report: Report, args, now: float) -> None:
         findings.extend(denylist_hits(str(f), f.read_bytes(), rx))
     emit_findings(name, findings)
     report.add(name, FAIL if findings else PASS, f"{len(findings)} hit(s) in {len(files)} file(s)")
+    if args.target == "internal" and report.exit_code() == EXIT_PASS:
+        warn_internal_pages(files)
 
 
 # ─── CLI ──────────────────────────────────────────────────────────────
