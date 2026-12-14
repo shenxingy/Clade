@@ -18,6 +18,7 @@ import re
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -541,10 +542,29 @@ def generate(dest: Path) -> None:
 
 def _tree_hashes(root: Path) -> dict[str, str]:
     return {
-        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def cache_stamp(hashes: dict[str, str], *, update: bool) -> int:
+    """Bind the installed build to its generated files, including in shallow clones."""
+    manifest = PLUGIN_ROOT / ".codex-plugin" / "plugin.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    version = data["version"]
+    payload = json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+    if re.fullmatch(r"[^+]+\+codex\.[0-9]{14}\." + digest, version):
+        return 0
+    if not update:
+        print("Codex plugin cache stamp is stale. Run configs/scripts/regen-codex-plugin.py "
+              "and commit the plugin manifest.", file=sys.stderr)
+        return 1
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    data["version"] = f"{version.split('+', 1)[0]}+codex.{stamp}.{digest}"
+    manifest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0
 
 
 def check() -> int:
@@ -554,7 +574,7 @@ def check() -> int:
         actual_hashes = _tree_hashes(DEFAULT_DEST) if DEFAULT_DEST.exists() else {}
         expected_hashes = _tree_hashes(expected)
         if actual_hashes == expected_hashes:
-            return 0
+            return cache_stamp(expected_hashes, update=False)
         missing = sorted(expected_hashes.keys() - actual_hashes.keys())
         extra = sorted(actual_hashes.keys() - expected_hashes.keys())
         changed = sorted(
@@ -575,7 +595,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.check:
         return check()
-    generate(args.dest.resolve())
+    dest = args.dest.resolve()
+    generate(dest)
+    if dest == DEFAULT_DEST.resolve():
+        cache_stamp(_tree_hashes(dest), update=True)
     print(f"Generated {len(_read_manifest())} Codex skills in {args.dest}")
     return 0
 
