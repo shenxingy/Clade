@@ -31,6 +31,7 @@
 #   CI_LOCAL_RUNNER=PATH   test this copy of ci-local.py (ci_local_runner.py
 #                          beside it) instead of the repo's
 #   CI_LOCAL_MUTANT=1      stop at the first failure; skip the mutation suite
+#   CI_LOCAL_ONLY=GROUP    internal selector, ignored outside mutant runs
 
 set -uo pipefail
 
@@ -76,6 +77,25 @@ trap 'rm -rf "$SANDBOX"' EXIT
 # The venv that stands in for actions/setup-python is keyed by repository path,
 # and every run's fixture is a fresh one: keep it in the sandbox, not ~/.cache.
 export XDG_CACHE_HOME="$SANDBOX/cache"
+
+# Normal runs and the full no-op control always run every section.
+cl_cases() { [[ -z "$CI_LOCAL_MUTANT" || -z "${CI_LOCAL_ONLY:-}" || "$CI_LOCAL_ONLY" == "$1" ]]; }
+
+# check_json JSON PYTHON — run PYTHON with `d` bound to the parsed JSON; it
+# appends to `problems`. Prints "ok" or the problems.
+check_json() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+problems = []
+try:
+    d = json.loads(sys.argv[1])
+except ValueError as exc:
+    print(f"invalid JSON: {exc}")
+    sys.exit(0)
+exec(sys.argv[2])
+print("; ".join(problems) or "ok")
+PY
+}
 
 FAKE="$SANDBOX/repo"
 mkdir -p "$FAKE/.github/workflows"
@@ -160,6 +180,7 @@ YAML
 
 run_it() { python3 "$RUNNER" --repo "$FAKE" "$@" 2>&1; }
 
+if cl_cases core; then
 # ─── 1. The plan ─────────────────────────────────────────────────────
 section "the plan names what runs and what does not"
 OUT="$(run_it --list)"
@@ -266,6 +287,8 @@ EMPTY="$SANDBOX/empty"; mkdir -p "$EMPTY"
 python3 "$RUNNER" --repo "$EMPTY" >/dev/null 2>&1
 assert_eq "$?" "1" "a repo with no .github/workflows exits non-zero"
 
+fi
+if cl_cases lanes; then
 # ─── 7. A multi-lane repository: unproven is not green ───────────────
 # Shaped like a real application repo (unit, services-backed backend, E2E,
 # a nightly tier, a pull_request_target triage bot, workflow-level defaults).
@@ -502,6 +525,8 @@ PY
 )
 assert_eq "$CHECK" "ok" "verdict, unproven, partial, skipped[].unproven and passed are exact"
 
+fi
+if cl_cases edges; then
 # ─── 8. Lanes that read as reasoned, or as nothing ───────────────────
 # Each job here was reported as a REASONED skip, or not reported at all, by an
 # earlier version of this runner, while the hosted push/PR run executes it:
@@ -885,6 +910,8 @@ REASON=$(python3 "$RUNNER" --repo "$NOTE" --json 2>/dev/null \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['failed'][0].get('reason', ''))" 2>/dev/null)
 assert_contains "$REASON" "runs without CI_LOCAL_T_NEEDED" "and so does the JSON failed[].reason"
 
+fi
+if cl_cases discovery; then
 # ─── 8b. Job discovery: a lane never vanishes or merges ─────────────
 # Every line at the jobs: indent is a job. A lowercase-only header regex read
 # `Upper_Case:`, `_private:` and `commented:  # note` as nothing, and their
@@ -1096,37 +1123,57 @@ assert_eq "$CHECK" "ok" "verdict, unproven, passed and skipped are exact for act
 python3 "$RUNNER" --repo "$ACTS" --job "Lint Action" >/dev/null 2>&1; RC=$?
 assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 
+fi
+if cl_cases flaky; then
 # ─── 8f. A step that passes only on rerun is FLAKY ──────────────────
 # Its fixtures, assertions and mutations live together in a sourced file,
 # because this one sits at the edge of the 1500-line cap.
 # shellcheck source=lib/ci-local-flaky.sh
 . "$REPO_ROOT/tests/lib/ci-local-flaky.sh"
 
+fi
+if cl_cases runner || [[ "${CI_LOCAL_ONLY:-}" == runner-* ]]; then
 # ─── 8h. Runner labels, tag-only tiers, the files every step gets ────
 # shellcheck source=lib/ci-local-runner.sh
 . "$REPO_ROOT/tests/lib/ci-local-runner.sh"
+fi
+if cl_cases host; then
 # 8i. Steps that change the host (sudo, docker prune): skipped-unsafe.
 # shellcheck source=lib/ci-local-host-mutation.sh
 . "$REPO_ROOT/tests/lib/ci-local-host-mutation.sh"
 
+fi
+if cl_cases record; then
 # ─── 8g. The JSON is a gate record: head, dirty, nothing else on stdout ──
 # shellcheck source=lib/ci-local-record.sh
 . "$REPO_ROOT/tests/lib/ci-local-record.sh"
+fi
+if cl_cases lanes; then
 # 8j. Exit 2 by default, --no-strict for the old exit 0.
 # shellcheck source=lib/ci-local-strict.sh
 . "$REPO_ROOT/tests/lib/ci-local-strict.sh"
+fi
+if cl_cases tails; then
 # 8k. A failed step's tail ends with the failure lines above it.
 # shellcheck source=lib/ci-local-failure-lines.sh
 . "$REPO_ROOT/tests/lib/ci-local-failure-lines.sh"
+fi
+if cl_cases folded; then
 # 8l. A run: > block runs as YAML folds it, not as the redirect `>-`.
 # shellcheck source=lib/ci-local-folded.sh
 . "$REPO_ROOT/tests/lib/ci-local-folded.sh"
+fi
+if cl_cases workdir; then
 # 8m. working-directory: own, else job default, else workflow default.
 # shellcheck source=lib/ci-local-workdir.sh
 . "$REPO_ROOT/tests/lib/ci-local-workdir.sh"
+fi
+if cl_cases flaky; then
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
+fi
+if cl_cases userbase; then
 # ─── 8m. --clean-home keeps the real user base: a pip --user tool imports ─
 section "--clean-home keeps PYTHONUSERBASE; a value already set wins"
 UB="$SANDBOX/userbase"; mkdir -p "$UB/.github/workflows"
@@ -1141,6 +1188,7 @@ rm -f "$SANDBOX/ub.out"
 PYTHONUSERBASE=/preset/ub python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
 assert_eq "$(cat "$SANDBOX/ub.out")" "/preset/ub" "--clean-home keeps a PYTHONUSERBASE already set"
 
+fi
 # ─── 9. Mutations: removing each guard turns this suite red ──────────
 # A clean run and a run with a guard missing print the same "ALL PASSED"
 # unless something removes the guard and looks. Each entry edits ONE guard out
@@ -1150,7 +1198,7 @@ assert_eq "$(cat "$SANDBOX/ub.out")" "/preset/ub" "--clean-home keeps a PYTHONUS
 if [[ -z "$CI_LOCAL_MUTANT" ]]; then
 section "mutations: each guard is observed, not just claimed"
 MUT_DIR="$SANDBOX/mutants"; mkdir -p "$MUT_DIR"
-NMUT=0; MUT_NAMES=(); MUT_EXPECT=()
+NMUT=0; MUT_NAMES=(); MUT_EXPECT=(); MUT_GROUPS=(); CL_GROUP=
 
 # mutation EXPECT NAME ANCHOR REPLACEMENT [ANCHOR REPLACEMENT ...] — literal
 # text, no regex; each anchor must match the current copies exactly once,
@@ -1182,13 +1230,25 @@ PY
     shift 2
   done
   MUT_NAMES[NMUT]="$name"; MUT_EXPECT[NMUT]="$expect"
+  MUT_GROUPS[NMUT]="$CL_GROUP"
   NMUT=$((NMUT + 1))
+}
+
+
+# Exercise each isolated selection on a no-op copy. A missing setup must
+# never make all of that group's red mutants look detected.
+mutation_group() {
+  CL_GROUP=$1
+  mutation green "$1 fixtures in isolation" \
+    '# On by default since the report-only week' '# On by default since the report-only  week'
 }
 
 mutation green "no-op control (a comment reworded)" \
   '# On by default since the report-only week' '# On by default since the report-only  week'
+mutation_group userbase
 mutation red "the real user base under --clean-home" \
   'env["PYTHONUSERBASE"] = site.getuserbase()' 'pass'
+mutation_group lanes
 mutation red "the reasoned-first order (unmodelled tested before pull_request_target)" \
   '    triggers = workflow_triggers(on_block)
 ' '    if job.unmodelled:
@@ -1207,12 +1267,6 @@ mutation red "always() running on the success path" \
   '"success()": True, "always()": True,' '"success()": True, "always()": False,'
 mutation red "the --strict exit 2" \
   'exit_code = 1 if failed else (2 if verdict != "pass" and args.strict else 0)' 'exit_code = 1 if failed else 0'
-mutation red "telling a secret from other GitHub context" \
-  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r""".|'
-mutation red "the index and toJSON forms of secrets being secrets" \
-  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r"""\bsecrets\.|'
-mutation red "the index form of github.token being the token" \
-  "|\\[\\s*['\"]token['\"]\\s*\\])" ")"
 mutation red "job-level env" \
   'st.env = {**workflow_env, **job.env, **st.env}' 'st.env = {**workflow_env, **st.env}'
 mutation red "workflow-level env" \
@@ -1244,10 +1298,20 @@ mutation red "unproven steps reaching the lane list" \
   'lanes.extend(Lane(r.job, s.name, s.reason) for s in r.unproven_steps)' 'pass'
 mutation red "the PARTIAL prefix on the summary line" \
   'prefix = {"partial": "PARTIAL: ", "flaky"' 'prefix = {"flaky"'
+mutation_group core
 mutation red "the none verdict when no job ran" \
   '    elif not ran:
         verdict = "none"
 ' ''
+mutation_group edges
+mutation red "telling a secret from other GitHub context" \
+  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r""".|'
+mutation red "the index and toJSON forms of secrets being secrets" \
+  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r"""\bsecrets\.|'
+mutation red "the index form of github.token being the token" \
+  "|\\[\\s*['\"]token['\"]\\s*\\])" ")"
+mutation red "a non-bash default shell being unproven" \
+    'if settings.get("shell", "bash") != "bash":' 'if False:'
 mutation red "a workflow-level expression being inherited (run unset), not the step's own" \
   '(workflow_env.keys() | job.env.keys())' 'job.env.keys()'
 mutation red "a job-level expression being inherited (run unset), not the step's own" \
@@ -1316,6 +1380,7 @@ mutation red "a secret skip being unproven" \
                         unproven=True)' \
   '"it, a tool falls back to this machine'"'"'s own credentials")'
 # Job discovery.
+mutation_group discovery
 mutation red "a job id starting with an uppercase letter or _" \
   '[^\s"'"'"'#][^:]*?)\s*:' '[a-z][\w-]*)\s*:'
 mutation red "a trailing comment after a job id" \
@@ -1391,52 +1456,26 @@ mutation red "an action off the success path being reasoned" \
 mutation red "uses: read as a YAML scalar" \
   'step.uses = _scalar(value)' 'step.uses = value'
 # The rerun and FLAKY guards: tests/lib/ci-local-flaky.sh, beside their fixtures.
+mutation_group flaky
 ci_local_flaky_mutations
 # Runner labels, tag tiers and runner files: tests/lib/ci-local-runner.sh.
 ci_local_runner_mutations
+mutation_group host
 ci_local_host_mutation_mutations   # tests/lib/ci-local-host-mutation.sh
+mutation_group record
 ci_local_record_mutations          # tests/lib/ci-local-record.sh
+CL_GROUP=lanes
 ci_local_strict_mutations          # tests/lib/ci-local-strict.sh
+mutation_group tails
 ci_local_failure_lines_mutations   # tests/lib/ci-local-failure-lines.sh
+mutation_group folded
 ci_local_folded_mutations          # tests/lib/ci-local-folded.sh
+mutation_group workdir
 ci_local_workdir_mutations         # tests/lib/ci-local-workdir.sh
-
-# A shared host and a 4-core hosted runner both run this: at most 4 at once.
-CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-[[ "$CL_JOBS" =~ ^[0-9]+$ && "$CL_JOBS" -ge 1 ]] || CL_JOBS=2
-[[ "$CL_JOBS" -gt 4 ]] && CL_JOBS=4
-# A mutant that hangs or is starved on a loaded host must not pass for red:
-# only a run that printed a ✗ counts. 300 s is far past a red mutant's ~10 s.
-# shellcheck source=lib/with-timeout.sh
-. "$REPO_ROOT/tests/lib/with-timeout.sh" || exit 1
-run_mutant() {
-  CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 with_timeout --kill-after=5s 300 \
-    bash "$REPO_ROOT/tests/test-ci-local.sh" > "$MUT_DIR/m$1.log" 2>&1
-}
-# shellcheck source=lib/mutant-dispatch.sh
-. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
-mutants_run "$NMUT" "$CL_JOBS"
-
-CL_I=0
-while [[ "$CL_I" -lt "$NMUT" ]]; do
-  CL_RC="${MUT_RCS[$CL_I]}"
-  # The escape byte via printf: BSD sed reads `\x1b` as a literal x1b.
-  CL_FIRST=$(grep -m1 '✗' "$MUT_DIR/m$CL_I.log" 2>/dev/null \
-    | sed "s/$(printf '\033')\[[0-9;]*m//g; s/^ *✗ *//")
-  CL_NAME="${MUT_NAMES[$CL_I]}"
-  if [[ "${MUT_EXPECT[$CL_I]}" == green ]]; then
-    if [[ "$CL_RC" -eq 0 ]]; then pass "control: $CL_NAME leaves the suite green"
-    else fail "control: $CL_NAME leaves the suite green" "rc=$CL_RC, first failure: $CL_FIRST"; fi
-  elif [[ "$CL_RC" -eq 124 || "$CL_RC" -eq 137 || -z "$CL_FIRST" ]] && [[ "$CL_RC" -ne 0 ]]; then
-    fail "without $CL_NAME: inconclusive" "rc=$CL_RC with no failed assertion (timed out or crashed)"
-  elif [[ "$CL_RC" -ne 0 ]]; then
-    pass "without $CL_NAME: red — $CL_FIRST"
-  else
-    fail "without $CL_NAME: the suite stayed GREEN" "this guard is claimed and not checked"
-  fi
-  CL_I=$((CL_I + 1))
-done
+# shellcheck source=lib/ci-local-mutants.sh
+. "$REPO_ROOT/tests/lib/ci-local-mutants.sh"
 fi
+if [[ "$TESTS_RUN" -eq 0 ]]; then echo "No CI fixture ran" >&2; exit 2; fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
