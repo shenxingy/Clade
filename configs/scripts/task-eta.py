@@ -944,6 +944,9 @@ def _selftest_tail_cache(tmp, big, check):
     """The status line's tail cache, over the six-task transcript of case 11 and three made for it."""
     rt = os.environ['CLADE_RUNTIME_DIR']
     os.makedirs(rt, mode=0o755)
+    # A 077 umask already made it private. Exercise the repair in either
+    # environment, inside the self-test's private temporary directory.
+    os.chmod(rt, 0o755)
     cdir = tail_cache_dir()
     check(cdir == os.path.join(rt, 'task-eta-tail') and stat_mode(rt) == 0o700,
           'the cache lives in the runtime dir, made private (0700): %r %o' % (cdir, stat_mode(rt)))
