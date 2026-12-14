@@ -603,7 +603,7 @@ git worktree prune 2>/dev/null || true
 for i in $(seq 1 "$TOTAL"); do
   wt="$WORKTREE_BASE/task-$i"
   if [[ -e "$wt" || -L "$wt" ]]; then
-    echo "[$i] FAILED: worktree path already exists: $wt" >&2
+    echo "[$i] FAILED: Could not create worktree: worktree path already exists: $wt" >&2
   elif add_err=$(git worktree add -b "batch/task-$i-$TIMESTAMP" "$wt" "$MAIN_BRANCH" 2>&1); then
     continue
   else
