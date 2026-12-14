@@ -21,20 +21,30 @@ OPEN = re.compile(r"^[ \t]*[-*+] \[ \]", re.M)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def inventory(lines: list[str]):
+def fence_ends(lines: list[str]) -> dict[int, int]:
+    """Map each line in a fenced example to the first line after it."""
+    spans = {}
+    marker = None
+    for i, line in enumerate(lines):
+        if marker is None:
+            opening = FENCE.match(line.lstrip())
+            if opening:
+                start, marker = i, opening[1]
+        elif re.fullmatch(marker[0] + "{" + str(len(marker)) + r",}\s*", line.lstrip()):
+            spans.update(dict.fromkeys(range(start, i + 1), i + 1))
+            marker = None
+    if marker:
+        raise ValueError("unclosed code fence in TODO.md, check the list before archiving")
+    return spans
+
+
+def inventory(lines: list[str], fences: dict[int, int]):
     """Enumerate open descendants too, even when their parent is complete."""
-    fence = None
     queued = False
     for offset, line in enumerate(lines):
+        if offset in fences:
+            continue
         stripped = line.lstrip()
-        if fence:
-            if re.fullmatch(fence[0] + "{" + str(len(fence)) + r",}\s*", stripped):
-                fence = None
-            continue
-        marker = FENCE.match(stripped)
-        if marker:
-            fence = marker[1]
-            continue
         if re.match(r"^#{1,2} ", line):
             queued = line.strip() == QUEUE
         match = OPEN.match(line)
@@ -53,10 +63,8 @@ def inventory(lines: list[str]):
             following = lines[end]
             if following.strip() and len(following) - len(following.lstrip()) <= indent:
                 break
-            end += 1
+            end = fences.get(end, end + 1)
         yield {"line": offset + 1, "lane": lane, "text": "".join(lines[offset:end]).strip()}
-    if fence:
-        raise ValueError("unclosed code fence in TODO.md, check the list before archiving")
 
 
 def split(text: str, lane: str | None = None) -> tuple[str, str, dict]:
@@ -66,7 +74,8 @@ def split(text: str, lane: str | None = None) -> tuple[str, str, dict]:
     queue: list[dict] = []
     # Scan the whole document. A checkbox can be nested under an ordinary
     # bullet and code examples can occur even under a completed parent.
-    items = list(inventory(lines))
+    fences = fence_ends(lines)
+    items = list(inventory(lines, fences))
     open_lines = {item["line"] for item in items}
     headings: list[str] = []
     previous: list[str] = []
@@ -76,15 +85,8 @@ def split(text: str, lane: str | None = None) -> tuple[str, str, dict]:
     while i < len(lines):
         line = lines[i]
         i += 1
-        fence = FENCE.match(line)
-        if fence:
-            mark = fence[1]
+        if i - 1 in fences:
             live.append(line)
-            while i < len(lines):
-                live.append(lines[i])
-                i += 1
-                if re.fullmatch(r" {0,3}" + mark[0] + "{" + str(len(mark)) + r",}\s*", lines[i-1]):
-                    break
             continue
         if re.match(r"^#{1,6} ", line):
             level = len(line.split(" ", 1)[0])
@@ -100,7 +102,7 @@ def split(text: str, lane: str | None = None) -> tuple[str, str, dict]:
             continue
         start = i
         while i < len(lines) and (lines[i][:1].isspace() or not lines[i].strip()):
-            i += 1
+            i = fences.get(i, i + 1)
         block = "".join(lines[start-1:i])
         if match[1] == " ":
             opened += 1
@@ -131,8 +133,13 @@ def archive(path: Path, original: bytes, live: str, history: str, date: str) -> 
     if path.is_symlink() or path.parent.resolve() not in dest.resolve().parents:
         raise ValueError("expected a local TODO.md and archive directory")
     # Write history first. An interrupted run may leave a duplicate, never lost work.
-    history = re.sub(r"\]\((?![a-zA-Z][\w+.-]*:|/|#)", "](../../", history)
-    history = history.replace("](#", "](../../TODO.md#")
+    lines = history.splitlines(keepends=True)
+    fences = fence_ends(lines)
+    for i, line in enumerate(lines):
+        if i not in fences:
+            line = re.sub(r"\]\((?![a-zA-Z][\w+.-]*:|/|#)", "](../../", line)
+            lines[i] = line.replace("](#", "](../../TODO.md#")
+    history = "".join(lines)
     link = f"[Closed entries through {date}](docs/archive/{dest.name})"
     live = live.replace("# TODO — Clade\n", f"# TODO — Clade\n\n{link}\n", 1)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:

@@ -128,3 +128,14 @@ def test_ambiguous_fence_cannot_archive_open_work(tmp_path):
     assert "unclosed" in run(tmp_path, "--archive", "2026-12-14", ok=False)
     assert path.read_text() == source
     assert not (tmp_path / "docs").exists()
+
+
+def test_archive_moves_fenced_example_as_one_piece(tmp_path):
+    path = tmp_path / "TODO.md"
+    example = "  ~~~md\n- [x] sample [demo](sample.md)\n- [ ] also a sample\n  ~~~"
+    path.write_text(f"# TODO — Clade\n- [x] Finished\n{example}\n- [ ] Next\n")
+    result = run(tmp_path, "--lane", "all", "--archive", "2026-12-14")
+    assert result["archived"] == 1
+    assert [i["text"] for i in result["items"]] == ["- [ ] Next"]
+    assert example in (tmp_path / "docs/archive/TODO-2026-12-14.md").read_text()
+    assert "sample" not in path.read_text()
