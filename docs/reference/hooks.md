@@ -262,13 +262,6 @@ background hook reaches Claude, and only via stderr on exit code 2. So keeping a
 hook async is a decision to **discard** its output, not to deliver it quietly.
 That is acceptable only when the output was never worth acting on:
 
-- **`doc-align-check.sh`** (PostToolUse, async) — Real-time doc-drift warning
-  after markdown edits, advisory only (disagreement with `docs/facts.json`),
-  never blocking. Its `systemMessage` is discarded, and that is the accepted
-  outcome: the drift is visible in the diff being written anyway, and firing an
-  `asyncRewake` interrupt on every markdown edit would cost far more attention
-  than the warning is worth. Left async knowingly, not by oversight.
-
 - **`prompt-tracker.sh`** (UserPromptSubmit, **sync**) — Notices when the same standing brief is being typed again and says so through `hookSpecificOutput.additionalContext`, once per pattern. It was async and reported through `systemMessage` until 2026-09-02, which delivered nothing: an async hook has no channel back into the turn, and across 386,760 logged prompts with nine patterns past its own threshold it had never once spoken. It is bounded (capped log, tail-only scan) precisely so it can afford to be sync, and it stores fingerprints only — never prompt text.
 
 The remaining hooks in this group are deliberately NOT turned into `action: "block"` prompt hooks or sync command hooks with statusMessage — the cost (context wake, prompt latency, LLM invocation) exceeds the value (advisory noise for the former, telemetry-only for the latter). This trade-off is intentional and should not be changed to "proper" sync hooks without first confirming the value justifies the latency cost.

@@ -47,6 +47,11 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 CLAUDE_DIR="$PROJECT_DIR/.claude"
 mkdir -p "$CLAUDE_DIR"
 
+# The project snapshot may enter Git. User quotations must never enter it.
+if [ "$_main" = true ]; then
+  python3 -I "${BASH_SOURCE[0]%/*}/../scripts/compact_reminder.py" save <<<"$INPUT" 2>/dev/null || :
+fi
+
 STATE_FILE="$CLAUDE_DIR/compact-state.md"
 
 {

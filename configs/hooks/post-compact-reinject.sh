@@ -139,7 +139,10 @@ if [ -n "$NUDGE" ]; then CTX="$CTX
 
 $NUDGE"; fi
 
-jq -n --arg ctx "$CTX" \
-  '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":$ctx}}'
+# Pipe quotations as data. Avoid exposing them on a process command line.
+RECENT=$(python3 -I "${BASH_SOURCE[0]%/*}/../scripts/compact_reminder.py" restore <<<"$INPUT" 2>/dev/null || :)
+if [ -n "$RECENT" ]; then CTX="$CTX
 
-exit 0
+$RECENT"; fi
+printf '%s' "$CTX" | jq -Rs \
+  '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":.}}'

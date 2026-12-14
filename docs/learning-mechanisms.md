@@ -102,6 +102,6 @@ Every project has shared facts that drift: skill counts in README, version numbe
 
 **Checked on every install, never written.** `install.sh` runs `doc-align.py verify` — read-only — and reports stale derived facts; installation must not mutate its source checkout. Run `doc-align.py sync` (refresh + apply) yourself when the counts change. Modes: `refresh` (re-derive), `verify` (report only), `apply` (rewrite docs), `sync` (refresh + apply).
 
-**Real-time guard.** A PostToolUse:Edit hook (`doc-align-check.sh`) fires whenever Claude edits a `*.md` and flags drift inline — so a stale count never reaches commit.
+**Documentation gate.** The pre-commit `doc-align.py verify` check reports drift against `docs/facts.json`; run `doc-align.py sync` when a derived fact needs updating.
 
 **Universal:** lives in `~/.claude/scripts/doc-align.py` after install — works on any project that has a `docs/facts.json`. Repos without one are silent no-ops.

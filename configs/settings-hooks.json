@@ -228,14 +228,6 @@
             "timeout": 10
           },
           {
-            "id": "doc-align-check",
-            "description": "Real-time doc-drift guard: after .md edits, check docs/facts.json and warn if the edited file now disagrees with declared facts",
-            "type": "command",
-            "command": "~/.claude/hooks/doc-align-check.sh",
-            "async": true,
-            "timeout": 10
-          },
-          {
             "id": "skill-suggest",
             "description": "Suggest relevant skills after file edits (blog\u2192SEO/GEO, schema\u2192validate, etc.). Runs SYNC on purpose: its only output is hookSpecificOutput.additionalContext, which a background hook cannot deliver, so async:true discarded every suggestion. asyncRewake was rejected \u2014 waking Claude mid-turn for an advisory hint is not worth the interruption (see .claude/decisions.md). Being on the Edit/Write critical path, its cost is bounded twice: this 5s hook timeout, and a `timeout 5` re-exec inside the script itself that also kills a stalled content probe.",
             "type": "command",
@@ -351,17 +343,6 @@
       }
     ],
     "PreCompact": [
-      {
-        "hooks": [
-          {
-            "id": "precompact-state-save",
-            "description": "Prompt LLM to save active task state to compact-state.md before context compaction",
-            "type": "prompt",
-            "prompt": "[PreCompact State Checkpoint]\n\nContext compaction is about to happen. If you are in the middle of an active task, use the Write tool to save your state to .claude/compact-state.md BEFORE compaction.\n\nFormat (keep it short \u2014 this file is re-read at session start):\n```\n# Compact State \u2014 {ISO timestamp}\n## Identity\n{1 line: your current role \u2014 e.g. \"Claude Code assistant, Clade project, implementing X\"}\n## Active Task\n{1-2 sentences: what you are working on}\n## Progress\n{bullet list: what has been completed}\n## Next Step\n{exactly what to do next \u2014 be specific enough to resume without re-reading the conversation}\n## Key Context\n{critical facts that would be lost: file paths, error messages, variable names, architectural decisions}\n```\n\nThen output: > [Compact Checkpoint] State saved to .claude/compact-state.md\n\nIf you are NOT in the middle of an active task (conversation is idle or task is complete), skip this entirely.",
-            "statusMessage": "Checkpointing task state before compaction..."
-          }
-        ]
-      },
       {
         "hooks": [
           {

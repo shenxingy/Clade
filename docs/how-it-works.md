@@ -38,16 +38,15 @@
 | `worker-checkpoint.sh` | PostToolUse (Edit/Write **and Bash**) | One shadow-repo commit per agent write, so a failed attempt can say *when* it went wrong. Armed by `run-tasks-parallel.sh` on the terminal path and by orchestrator workers; inert unless `CLADE_WORKER_SHADOW_DIR` is set. It watches Bash too, because an agent that abandons the edit tool for a `python - <<EOF` heredoc is exactly the case a checkpointer exists for |
 | `failure-detector.sh` | PostToolUse (Bash) | Tracks consecutive Bash failures; injects debugging pressure |
 | `memory-sync.sh` | PostToolUse (Write/Edit) | Syncs memory files to NFS/GitHub when written |
-| `doc-align-check.sh` | PostToolUse (Edit/Write) | Advisory: warns if edited markdown disagrees with docs/facts.json; async systemMessage only |
 | `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md. A phrase that closes a question (不要再提, 别再问, "don't mention", "I already told you") also appends an unreviewed line to `~/.claude/decisions-of-record.md`, scoped to the project |
 | `prompt-tracker.sh` | UserPromptSubmit, **sync** | Fingerprints long prompts and, once per pattern, injects a note through `hookSpecificOutput.additionalContext` when the same standing brief is being typed again. Stores fingerprints only, never prompt text |
-| `pre-compact.sh` | PreCompact | Saves a repository snapshot (commits, uncommitted changes, the current-work file) before compaction, and nothing for a subagent's compaction; `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
+| `pre-compact.sh` | PreCompact | Saves a repository snapshot and a separate private user reminder for main-thread compaction. `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
 | `stop-check.sh` | Stop | Blocks stop on uncommitted changes this session produced, or on `## Blocker` headings this session added to blockers.md (against the snapshot `session-baseline.sh` takes) |
 | `verify-task-completed.sh` | TaskCompleted | Runs quality gate after task completion |
 | `notify-telegram.sh` | Notification | Forwards Claude notifications to Telegram |
 | `session-end-cleanup.sh` | SessionEnd | Removes <runtime>/claude-edit-shadows/session-<session_id>.jsonl when session terminates, and under Kimi that session's `--once-per-session` sentinels (<runtime>/kimi-session-context/<session_id>.<hook>.once) |
 
-Most hooks are shell scripts — zero API cost, sub-second execution. Two are `type: "prompt"` LLM hooks and cost a model call each time they fire: `stop-completeness-check` (asks whether the assistant stopped partway through work it could finish on its own; waiting on the user is a correct stop, except asking to go on with a reversible step of work the user already authorized in bulk, such as "go with your recommendation") and the pre-compact state saver. Budget for those two; the shell hooks make no model call.
+Only `stop-completeness-check` uses a model call. It checks whether the assistant stopped partway through work it could finish. Waiting on a necessary user decision is a valid stop. The compaction hooks use local scripts.
 
 **`post-tool-use-lint.sh`** runs your project's `verify_cmd` after every file edit. On failure it writes `.claude/lint-feedback.md` and exits with code 2 — Claude sees the error output and fixes it in the next turn. Configure via `.claude/orchestrator.json`:
 
@@ -81,6 +80,16 @@ Claude auto-selects agents. Haiku agents are fast and cheap for mechanical check
 **`/handoff`** saves the entire session state to `.claude/handoff-{timestamp}.md`: what was accomplished, git state, blockers, the hypotheses the work rests on (with evidence, status and what would drop each, ruled-out ones included), stop conditions and scope, ordered next steps, and gotchas. Run this when context is ~80% full, before stopping work, or before handing off to a parallel agent. For 24 hours, `session-context.sh` shows it to the next session as a snapshot. Its header counts the commits that landed after it was written. `/pickup` restores it when the new request continues that work.
 
 **`/pickup`** reads the latest handoff, verifies git state, and re-checks the handoff's current hypothesis against the repository before acting. Next Steps are proposals: if the check holds it starts the first one without asking; if the check contradicts the hypothesis it re-plans. Zero briefing required for the new session or agent. It also checks every PR and branch the handoff names, because a handoff can call a PR open after it has merged.
+
+**Compaction reminders.** Claude Code can restore up to three recent user
+messages (500 characters each) from the same session and working directory.
+Only typed user text from a local main-thread transcript qualifies. The
+redactor runs before storage. Quotes stay under
+`~/.local/share/clade/private/compaction/` and never enter the project
+snapshot. The hook checks private-session and private-project markers on
+both save and restore. Reminders expire after two hours and the next save
+cleans expired files. Redaction is pattern-based, so mark sensitive sessions
+private before working with them.
 
 **Current work (`docs/NOW.md`)** is a convention, not a skill. A repository can keep a short pointer file at `docs/NOW.md` or `NOW.md` at its root (template: `~/.claude/templates/NOW.md`): one line per workstream in flight, the decisions the work waits on, and the holds in force. Each session edits only its own workstream's line, in its own branch, because git merges two edited rows only when an unchanged row lies between them (measured with `git merge-file`): edits to adjacent rows, or two rows added at the end, conflict, and `merge=union` would merge them by keeping both versions of an edited row, with no conflict to say so. `session-context.sh` injects it ahead of the backlog line, dated by its last commit, and `pre-compact.sh` carries it through a compaction. The compact snapshot used to list the first ten open TODO items, which in a long TODO.md were the ten oldest. About 2,000 bytes are injected (`CLADE_NOW_BUDGET_BYTES`). When the file has not changed for 14 days (`CLADE_NOW_STALE_DAYS`), a note asks the session to confirm it with the user. Codex sessions get the same file from the plugin's session hook. A repository without the file sees no change.
 
@@ -425,10 +434,10 @@ clade/
 ├── uninstall.sh             # Removes what install.sh deployed
 ├── configs/                 # ← THE PRODUCT CENTER
 │   ├── skills/              # 150 skill definitions
-│   ├── hooks/               # 39 event hooks
+│   ├── hooks/               # 38 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 46 shell + 99 Python utilities
+│   └── scripts/             # 46 shell + 100 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER
