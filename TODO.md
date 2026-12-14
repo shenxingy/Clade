@@ -43,11 +43,12 @@ full text and line numbers. A parent can have children in other lanes.
   intended coverage of each runtime. Pin each defect with a synthetic
   pair before changing either hook.
   See the [original breakdown](#guardian-replay-baseline).
-- [ ] 🟡 **Establish an independent reference for evidence verification.**
-  A disposable worker could open the task database for writing. Define
-  where to keep an independent digest and who can update it. Test that
-  a replaced record is rejected even if the local chain is internally
-  consistent. See the [scope](#evidence-store-boundary).
+- [ ] 🟡 **Retain independent evidence receipts in the controller.**
+  The offline verifier rejects a replacement history with a valid local
+  chain when given the original digest. The remaining step is to retain
+  each committed receipt outside worker write access. Verify retrieval
+  after a restart and refusal of worker writes. Never bootstrap trust from
+  an existing task database. See the [scope](#evidence-store-boundary).
 
 ## Needs the owner — reconciled 2026-11-06
 
@@ -122,8 +123,9 @@ full text and line numbers. A parent can have children in other lanes.
 
 - [ ] **Owner** Validate the browser project/task flow with representative users
   and a real provider on a disposable repository. Include a physical phone,
-  a screen reader and another browser engine. Chromium fixtures passed for
-  the project flow, keyboard navigation, reduced motion and 200% zoom.
+  and a screen reader. The same 11 project and keyboard fixtures passed on
+  Chromium, Firefox and WebKit. Chromium also passed the reduced motion
+  and 200% zoom checks.
   Those checks do not measure model execution, delivery or adoption.
 - [ ] **Owner** Evaluate GUI installation/distribution after that trial. Current startup
   remains `./orchestrator/start.sh`; a desktop package, hosted service and
@@ -499,8 +501,8 @@ On 2026-12-14 a Linux child using the worker's Landlock plan could open a
 synthetic loop log and the temporary task database for writing. The same
 child could not open the disposable Git config for writing. No bytes
 changed and the original evidence still verified. This checks permissions
-on a local fixture only. The [queue](#execution-queue) tracks the missing
-independent reference.
+on a local fixture only. The [queue](#execution-queue) tracks the remaining work on
+independent receipt storage.
 
 ## 2026-10-12 radar sweep follow-ups
 
