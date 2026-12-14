@@ -2,19 +2,24 @@
 
 ← Back to [README](../README.md)
 
-# Who to Learn From — The Agentic-Coding Frontier
+# Who to learn from when building Clade
 
-A curated, **vetted** watch-list of the people, companies, blogs, and repos worth studying to keep Clade at the frontier of agentic coding. This is an *index*, not a dump — every entry is here because it directly improves how we build loops, orchestration, skills, and harnesses. Where we already have a deep-dive, it links to `docs/research/`.
+Choose a problem, then compare one behavior with Clade on the same task.
+For **session summaries**, start with [Pi](#peer-harnesses--tools). For
+**worker permissions**, see [OpenShell](#peer-harnesses--tools). For
+**skill design**, see [Modern Web Guidance and Jane Street](#craft-evals-pr-hygiene-workflow).
 
-> **Companion doc:** [`docs/research/README.md`](research/README.md) is the other half — the **deep-dives we've already completed** plus a consolidated, effort-sorted **gap backlog**. This file = *who to study*; that file = *what we've studied + what's left to build*.
+**Reviewed 2026-12-14.** This pass covers those four candidates. Their
+documentation describes what to investigate. We have no comparative results
+for them yet. Older entries keep their original review dates.
 
-> **三人行必有我师** — everyone on this list has *something*. But the tiers below are an honest editorial call about who is a **benchmark** for Clade's specific niche (autonomous loop + supervisor/worker orchestration on top of Claude Code) versus who is good-but-adjacent. Read Tier 1 first.
+**Key** — 📋 queued for study · ✅ linked study available · 🔄 revisit when
+models change · ⚠️ project changed or closed. Start with Tier 1 for decisions
+about Clade's loop and worker design. Tier 2 covers peers and specific
+techniques. Tier 3 gives background.
 
-- **Last reviewed:** 2026-07-15 (OpenAI repos + members + frontier re-sweep; prior full sweep 2026-06-13)
-- **Review cadence:** re-sweep quarterly, or whenever a frontier model drops. Update "Last reviewed", append to the [Changelog](#changelog), and re-tier as the field moves.
-- **How to use it:** pick one Tier-1 entry per session, read its canonical piece, then ask *"what does Clade do here, and is it deficient or just different?"* (see [How we vet what we absorb](#how-we-vet-what-we-absorb)). Confirmed gaps → fix in code immediately, don't TODO them.
-
-**Status legend:** 📋 to-read · ✅ deep-dived (link) · 🔄 recurring (re-read on new model) · ⚠️ dead/changed since last review
+For completed studies, open the [research index](research/README.md).
+For open work, use [TODO.md](../TODO.md).
 
 ## Table of Contents
 
@@ -50,7 +55,10 @@ These map 1:1 onto decisions in `worker.py`, `loop-runner.sh`, the `/loop` skill
 
 Closest-architecture peers and adjacent craft (evals, PR hygiene, TUI). Many already deep-dived locally.
 
-**Peer harnesses / tools**
+### Peer harnesses & tools
+
+- 📋 **Pi** — [Pi's extension model](https://pi.dev/) lets an extension customize how older messages are summarized. Compare which user constraints survive a long session with Clade's compaction guidance.
+- 📋 **NVIDIA OpenShell** — The [sandbox policy guide](https://docs.nvidia.com/openshell/dev/how-it-works/policies/overview) distinguishes filesystem permissions fixed at startup from network rules that can change while a worker runs. Compare the effective policy with the files a Clade worker can actually modify.
 - ✅ **OpenAI Codex + codex-plugin-cc** ([codex](https://github.com/openai/codex) · [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) · [deep-dive](research/2026-07-15-openai-agentic-repos.md)) — the coding agent Clade drives + the official CC↔Codex companion plugin (app-server broker, resumable named jobs, `ALLOW|BLOCK` stop-review gate). **Deep-dived 2026-07-15**: our Codex backend is knowingly incomplete — steal their companion adapter + the `codex exec --json` / `--output-schema` worker protocol.
 - 📋 **ACP / Block Goose** ([goose](https://github.com/aaif-goose/goose)) — Agent Client Protocol is becoming the session/control-plane boundary (Goose v1.43 fully migrated: capability discovery, cancellation, durable session state, per-message cost telemetry; OpenHands + OpenCode ACP-facing). Watch for compat.
 - 📋 **Warp "cloud software factories"** ([skill-optimization loop](https://www.warp.dev/blog/building-a-skill-optimization-loop)) — evaluator-driven skill improvement (held-out tasks + a separate grader) + spec/triage/validation skill pipelines. Strongest new source for making skills *testable*, not static prompts.
@@ -67,7 +75,10 @@ Closest-architecture peers and adjacent craft (evals, PR hygiene, TUI). Many alr
 - 📋 **Warp "Oz"** ([warp.dev](https://www.warp.dev)) — **event-triggered headless agents** (webhook / CI / Slack). Direct extension idea for our orchestrator.
 - 📋 **Vercel AI SDK 7 "HarnessAgent"** ([ai-sdk.dev](https://ai-sdk.dev)) — one API wrapping Claude Code / Codex / Pi. Study how others abstract *our* layer (skills, sandboxes, sessions, sub-agents).
 
-**Craft: evals, PR hygiene, workflow**
+### Craft, evals, PR hygiene, workflow
+
+- 📋 **Modern Web Guidance** — The [project and its evaluation dashboard](https://github.com/GoogleChrome/modern-web-guidance) pair browser compatibility information with coding skills. Pick a feature with uneven browser support and check whether a suggested implementation works across the target browsers.
+- 📋 **Jane Street** — The [Socratic tutor](https://github.com/janestreet/agent_skills) asks one question at a time and tracks progress toward a final assessment. Use it to study how a skill can check understanding before moving on.
 - 📋 **Hamel Husain** — [Your AI Product Needs Evals](https://hamel.dev/blog/posts/evals/) — error-analysis-driven evals; the oracle-gate / VERIFY side of the loop.
 - 📋 **Eugene Yan** — [What we learned from a year of building with LLMs](https://www.oreilly.com/radar/what-we-learned-from-a-year-of-building-with-llms-part-i/) — guardrails/ops.
 - ✅ **Armin Ronacher** — [Agentic Coding Recommendations](https://lucumr.pocoo.org/2025/06/12/agentic-coding/) · [Agent Design Is Still Hard](https://lucumr.pocoo.org/2025/11/21/agents-are-hard/) · [Astra: why](https://lucumr.pocoo.org/2026/9/7/astra-why/) (2026-09-07; 35 h unattended GPT-6 Astra run, +75k lines, 79 commits, ~$1,200, "nothing of value") → [deep-dive](research/2026-09-13-ai-legible-code-standards.md) — full-permission agents + self-checking harnesses. The Astra post's tool-bypass observation (model rewrites files from Python instead of the patch tool, so its actions stop being readable) landed as the 2026-09-16 `worker-checkpoint.sh` Bash fix; the same blind spot in `edit-shadow-detector.sh` is queued (TODO.md 2026-09-21).
@@ -140,7 +151,16 @@ Concrete, reversible things this study program surfaced. For the **full record**
 - **Source tiers** — prefer primary (the lab's own engineering blog, the repo, the PR) over secondary tech-press. Mark every unverified number `(unverified)` — see the flags throughout this doc.
 - **Different ≠ deficient** — the absorption gate (from our auto-promoted rules): before marking anything a "gap," verify Clade's approach is demonstrably *deficient*, not merely *different*; compare mechanisms, not names (Ralph ≈ `/loop`). Confirmed gap → fix in code that turn.
 
+## Maintaining the index
+
+Review quarterly or when a new model changes the comparison. Run
+`rg -n '📋|⚠️' docs/who-to-learn-from.md` to find candidates and older
+warnings. Check the primary source and record the scope and date below.
+Keep a candidate marked 📋 until there is a study to link.
+
 ## Changelog
+
+- **2026-12-14** — Reviewed Pi, NVIDIA OpenShell, Modern Web Guidance and Jane Street for Tier 2. Each entry now names a behavior to compare. The previous broader review was on 2026-07-15.
 
 - **2026-11-09** — Radar sweep (weekly cron). **Horthy's HumanLayer has been acquired by Factory** ([runtimewire](https://runtimewire.com/article/factory-acquires-humanlayer-multiplayer-coding-agents), [explainx](https://explainx.ai/blog/factory-acquires-humanlayer-multiplayer-coding-agents-open-source-apache-transition-dex-horthy-2026); secondary reports, seen in search only), framed as "multiplayer coding agents", with HumanLayer's code moving to Apache 2.0 (reported 2026-10-23). His AGNTCon talk "There Is No Software Factory Without Better Verifiers" (2026-10-22, title from search only) restates two ledgered ideas, the software factory and verifier-first review. The Tier-1 row is left as it is until a primary source confirms the deal; [12-Factor Agents](https://github.com/humanlayer/12-factor-agents) is still the canonical piece. Willison: [datasette-agent](https://simonwillison.net/2026/Nov/3/datasette-agent/) (2026-11-03). Claude Code changelog 2.1.312 → 2.1.319 read at the source; the 2.1.318 background-subagent change overlaps a guardian rule and is queued in TODO.md. Anthropic Engineering: no new post found, with the 10-19 caveat that its index under-reports. Huntley, Thorsten Ball and Ronacher: searches returned nothing usable. Osmani, Cherny and Cognition: not swept. No new names tiered; "Last reviewed" is left at 2026-07-15, since this was not the quarterly re-sweep.
 
