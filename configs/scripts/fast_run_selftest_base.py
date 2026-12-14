@@ -281,6 +281,8 @@ def a_base_gate_holds_a_gate_slot_and_is_shed_like_one(root: Path) -> None:
         base_running = any(t.get("job") and t["job"]["kind"] in ("base_prepare", "base_gate") for t in tasks.values())
         seen.append((base_running, [k for k, t in tasks.items() if t["phase"] == "gating"]))
         if base_running:
+            check(flags["load_waited"], "a base gate started before the high load cleared")
+            check(not seen[-1][1], "a task gate started while the base held the only slot")
             w.release("b")
         if base_running and "a free gate slot" in (tasks["b"].get("waiting_for") or "") and not flags["low"]:
             flags["waited"] = flags["low"] = True

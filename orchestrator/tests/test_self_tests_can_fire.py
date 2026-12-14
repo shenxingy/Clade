@@ -1359,11 +1359,34 @@ def test_the_journal_is_ignored_by_git():
     assert out.returncode == 0, ".self-test-mutation/ must be in .gitignore"
 
 
+# These modules all forward --self-test to fast_run_selftest.main.
+# Keep the full, unfiltered control on the CLI. Each other entry point
+# must run a real scenario and report it (a silent exit 0 is a failure).
+# Declare the shims explicitly: a new module runs its full suite by default.
+_FAST_RUN_SHIMS = {
+    f"configs/scripts/fast_run_{name}.py"
+    for name in ("agents", "base", "engine", "git", "ledger", "plan", "procs")
+}
+
+
+def test_shared_suite_has_a_full_control():
+    assert "configs/scripts/fast-run.py" in MUTATIONS
+    assert _FAST_RUN_SHIMS <= MUTATIONS.keys()
+    for script in _FAST_RUN_SHIMS:
+        assert "fast_run_selftest.main(sys.argv[1:])" in (REPO / script).read_text(), script
+
+
 @pytest.mark.parametrize("script", sorted(MUTATIONS))
 def test_the_unmutated_self_test_passes(script):
-    result = subprocess.run([sys.executable, str(REPO / script), "--self-test"],
-                            capture_output=True, text=True, timeout=180)
+    args = [sys.executable, str(REPO / script), "--self-test"]
+    if script in _FAST_RUN_SHIMS:
+        args.extend(["--only", "plan_rules"])
+    result = subprocess.run(args, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
+    if script in _FAST_RUN_SHIMS:
+        assert "PASS plan_rules (" in result.stdout, result.stdout + result.stderr
+    elif script == "configs/scripts/fast-run.py":
+        assert "PASS plan_rules (" in result.stdout and "PASS happy_path_with_a_dependency (" in result.stdout
 
 
 def test_every_script_with_a_self_test_is_covered():

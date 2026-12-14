@@ -240,7 +240,13 @@ class World:
             if ABORT.is_set():
                 raise engines.StopRun()
             if on_tick:
-                on_tick(engine)
+                try:
+                    on_tick(engine)
+                except Failure:
+                    # A failed invariant can leave a deliberately held fake
+                    # running. A production crash normally leaves jobs alive.
+                    engine.stop_jobs("stop: scenario invariant failed")
+                    raise
         return engines.Engine(run_dir, env=self.env(), scopes=False, on_tick=tick,
                               probe=probe or (lambda: dict(HOST)))
 
@@ -425,7 +431,15 @@ def stalled_worker_is_stopped_and_continued(root: Path) -> None:
     """
     w = World(root, "stall")
     w.script({"agent": {"a": ["stall:60", "ok"]}})
-    e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}], stall_seconds=1.0)))
+    def arm_after_receipt(engine: engines.Engine) -> None:
+        # A busy host can take over a second to start Python. Arm the
+        # short window only for the fake that has received the first brief.
+        # Retain the normal stall detector for startup and the second worker.
+        task = engine.state["tasks"]["a"]
+        armed = len(task["history"]) == 1 and any(w.prompts("a"))
+        engine.settings["stall_seconds"] = 1.0 if armed else 30.0
+
+    e = w.run(w.start(w.plan([{"key": "a", "timeout_minutes": 0.15}])), on_tick=arm_after_receipt)
     check(phases(e) == {"a": "merged"}, f"phases {phases(e)}")
     first = e.state["tasks"]["a"]["history"][0]
     check((first.get("kill") or "").startswith("stall:"), f"attempt 1 ended by {first.get('kill')}, not the stall check")
@@ -536,6 +550,8 @@ def merge_conflict_goes_back(root: Path) -> None:
     moved: list[Any] = []
 
     def move_main(engine: engines.Engine) -> None:
+        wait = engine.state["tasks"]["a"].get("waiting_for") or ""
+        check("pull request step failed" not in wait, f"unexpected PR update failure: {wait}")
         if not moved and engine.state["tasks"]["a"]["phase"] in ("gate_wait", "gating"):
             moved.append(1)
             w.commit_push({"shared.txt": "base\ntheirs\n"}, "fix: main moves under the task")
@@ -750,7 +766,13 @@ def transient_forge_error_waits_like_a_refusal(root: Path) -> None:
     w = World(root, "transient")
     w.script({"land": {"a": [f"exit:20:{GH_502}"] * 3 + ["merge"]}})
     run_dir = w.start(w.plan([{"key": "a"}, {"key": "b", "depends_on": ["a"]}]))
-    e = w.run(run_dir)
+    def check_refusal(engine: engines.Engine) -> None:
+        task = engine.state["tasks"]["a"]
+        wait = task.get("waiting_for") or ""
+        check(not (wait.startswith("land-pr:") and wait.endswith("retrying")),
+              f"the 502 used the plain gh failure retry: {wait}")
+
+    e = w.run(run_dir, on_tick=check_refusal)
     seen = [x for x in events(run_dir) if x["task"] == "a" and x["event"] == "land-refused"]
     check(phases(e) == {"a": "merged", "b": "merged"} and w.remote_file("b.txt") == "good\n",
           f"phases {phases(e)}; a: {e.state['tasks']['a']['reason']}")
