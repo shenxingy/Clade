@@ -226,7 +226,7 @@ CONFLICTS=""
 log_once_today() {   # KIND MESSAGE — one line per message per day in the log
   local line="sync-link-projects $1: $2"
   [[ "$DRY_RUN" -eq 1 ]] && return 0
-  if grep -F "[$TODAY " "$CONFLICT_LOG" 2>/dev/null | grep -qF -- "] $line"; then
+  if grep -F "[$TODAY " "$CONFLICT_LOG" 2>/dev/null | grep -aF -- "] $line" >/dev/null; then
     return 0
   fi
   printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line" >> "$CONFLICT_LOG" 2>/dev/null || true

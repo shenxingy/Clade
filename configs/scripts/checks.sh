@@ -76,7 +76,7 @@ check_staged_secrets() {
       _secret_abort_msg
       return 1
     fi
-  elif printf '%s\n' "$added" | grep -qE -e "$SECRET_ERE"; then  # -e: pattern starts with '-'
+  elif grep -qE -e "$SECRET_ERE" <<<"$added"; then  # -e: pattern starts with '-'
     _secret_abort_msg
     return 1
   fi
@@ -106,7 +106,7 @@ HONEYPOT_TOKEN='CLD-AGENTS-7f2b91e4'
 
 check_pr_body_honeypot() {
   local body="${1:-}"
-  if printf '%s' "$body" | grep -qF "$HONEYPOT_TOKEN"; then
+  if grep -qF "$HONEYPOT_TOKEN" <<<"$body"; then
     echo "checks: PR body contains the AGENTS.md compliance token verbatim." >&2
     echo "  Likely signal: a fully-unsupervised AI agent generated this PR and no" >&2
     echo "  human read its own description before submission. Flagging for a" >&2
@@ -118,7 +118,7 @@ check_pr_body_honeypot() {
 
 check_commit_msg() {
   local msg="${1:-}"
-  if ! printf '%s\n' "$msg" | head -1 | grep -qE "$CONVENTIONAL_RE"; then
+  if ! grep -qE "$CONVENTIONAL_RE" <<<"${msg%%$'\n'*}"; then
     echo "checks: commit message must follow conventional commit format." >&2
     echo "  Pattern: <type>(<scope>): <description>" >&2
     echo "  Types:   feat fix refactor test chore docs perf style ci build" >&2

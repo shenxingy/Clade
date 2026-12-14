@@ -72,7 +72,7 @@ _process_fixes() {
     fi
 
     # Collect [fix] items
-    if echo "$line" | grep -q '\[fix\]'; then
+    if grep -q <<<"$line" '\[fix\]'; then
       local cleaned
       cleaned=$(echo "$line" | sed 's/^- \[ \] //' | sed 's/\[fix\] *//')
       section_items="${section_items}${cleaned}"$'\n'

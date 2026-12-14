@@ -73,6 +73,37 @@ if [[ "$ONCE_PER_SESSION" == 1 ]]; then
   mkdir "$SENTINEL" 2>/dev/null || exit 0
 fi
 
+# A manually launched kimi -p has no dispatcher task ID. Only inspect
+# argv[0] and the short flag, never the prompt. Look through the shell
+# used to invoke this hook, and stop at the first non-shell ancestor.
+kimi_print_parent() {
+  local pid=$PPID exe flag key value step
+  for step in 1 2 3; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/cmdline" ]] || return 1
+    {
+      IFS= read -r -d '' exe || return 1
+      case "${exe##*/}" in
+        kimi)
+          IFS= read -r -n 3 -d '' flag || return 1
+          [[ "$flag" == -p ]]
+          return
+          ;;
+        sh|bash|dash|zsh) ;;
+        *) return 1 ;;
+      esac
+    } < "/proc/$pid/cmdline"
+    while read -r key value; do
+      if [[ "$key" == PPid: ]]; then pid=$value; break; fi
+    done < "/proc/$pid/status"
+  done
+  return 1
+}
+
+if [[ "$EVENT" == UserPromptSubmit && "${WRAPPED##*/}" == correction-detector.sh &&
+      -z "${CLADE_WORKER_TASK_ID:-}" ]] && kimi_print_parent 2>/dev/null; then
+  export CLADE_WORKER_TASK_ID=kimi-print
+fi
+
 ERR_FILE=$(mktemp 2>/dev/null) || exit 0
 trap 'rm -f "$ERR_FILE" 2>/dev/null || true' EXIT
 # The wrapped hook's own exit status, not the pipeline's. A hook that answers

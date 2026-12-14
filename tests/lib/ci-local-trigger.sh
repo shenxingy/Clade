@@ -11,7 +11,7 @@
 # pull_request_target job here when a comment said `pull_request:`, and
 # skipped a workflow that ALSO runs on push.
 TRIG="$SANDBOX/trig"; mkdir -p "$TRIG/.github/workflows"
-cat > "$TRIG/.github/workflows/both.yml" <<'YAML'
+ci_test_workflow > "$TRIG/.github/workflows/both.yml" <<'YAML'
 name: Both
 on:
   push:
@@ -19,11 +19,11 @@ on:
 jobs:
   both:
     name: Push And Target
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .both-ran
 YAML
-cat > "$TRIG/.github/workflows/target.yml" <<'YAML'
+ci_test_workflow > "$TRIG/.github/workflows/target.yml" <<'YAML'
 name: Target
 on:
 # pull_request: retired when fork PRs needed write scopes
@@ -32,27 +32,27 @@ on:
 jobs:
   target:
     name: Target Only
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .target-ran
 YAML
-cat > "$TRIG/.github/workflows/flow.yml" <<'YAML'
+ci_test_workflow > "$TRIG/.github/workflows/flow.yml" <<'YAML'
 name: Flow
 on: [pull_request_target, issues]
 jobs:
   flow:
     name: Flow Target
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .flow-target-ran
 YAML
-cat > "$TRIG/.github/workflows/quoted.yml" <<'YAML'
+ci_test_workflow > "$TRIG/.github/workflows/quoted.yml" <<'YAML'
 name: Quoted
 "on": pull_request_target
 "jobs":
   quoted:
     name: Quoted Target
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .quoted-target-ran
 YAML

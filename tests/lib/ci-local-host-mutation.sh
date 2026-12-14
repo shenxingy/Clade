@@ -5,7 +5,7 @@
 #
 # Sourced by that suite, never run on its own: it uses the suite's helpers
 # (pass, fail, assert_*, section), its $RUNNER and $SANDBOX, check_json from
-# tests/lib/ci-local-flaky.sh, and — for ci_local_host_mutation_mutations,
+# the suite, and — for ci_local_host_mutation_mutations,
 # called from the suite's mutation table — its `mutation` function.
 #
 # The incident (2026-11-25): `ci-local.py --json --job test` in a repository
@@ -26,13 +26,13 @@ for tool in sudo docker apt-get; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s $*" >> "%s"\n' "$tool" "$HM_CALLS" > "$HM_SHIMS/$tool"
   chmod +x "$HM_SHIMS/$tool"
 done
-cat > "$HM/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$HM/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on: [push, pull_request]
 jobs:
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - name: Free up disk space
@@ -44,7 +44,7 @@ jobs:
         run: touch .tests-ran
   gate:
     name: Gate With Prune
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Tests that prune first
         run: |

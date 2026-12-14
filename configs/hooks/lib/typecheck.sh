@@ -12,7 +12,7 @@ _TC_LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 # shellcheck source=/dev/null
 [[ -f "$_TC_LIBDIR/runtime-dir.sh" ]] && . "$_TC_LIBDIR/runtime-dir.sh" 2>/dev/null
 # Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
-# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+# shellcheck source=SCRIPTDIR/clade-git.sh
 source "$(dirname "${BASH_SOURCE[0]}")/clade-git.sh" 2>/dev/null
 declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
 
