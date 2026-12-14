@@ -299,62 +299,45 @@ REPO_DIR=$(setup_test_repo)
 cd "$REPO_DIR"
 mkdir -p .claude
 
-STATE_FILE=".claude/loop-state"
-
-# Test fresh state creation
-{ echo "ITERATION=0"; echo "CONVERGED=false"; echo "GOAL=/tmp/goal.md"; echo "STARTED=$(date +"%Y-%m-%dT%H:%M:%S%z")"; } > "$STATE_FILE"
-
+# Load the actual runner functions without running main or importing the
+# runner's shell options. Resume reads an identity-bound checkpoint, not
+# the progress JSON. A separate integration suite exercises the full loop.
+runner="$SCRIPTS_DIR/loop-runner.sh"
+sed -n -e '/^update_state() {$/,/^}$/p' \
+       -e '/^_persist_exit_state() {$/,/^}$/p' \
+       -e '/^write_stop_sentinel() {$/,/^}$/p' "$runner" > "$TEST_DIR/state-functions.sh"
+# shellcheck source=/dev/null
+. "$TEST_DIR/state-functions.sh" || exit 1
+STATE_FILE=".claude/loop-state.json"
+GOAL_FILE="goal with spaces.md"
+printf '# Goal\n' > "$GOAL_FILE"
+update_state 0 0 || exit 1
 assert_file_exists "$STATE_FILE" "state file created"
-assert_file_contains "$STATE_FILE" "ITERATION=0" "initial iteration=0"
-assert_file_contains "$STATE_FILE" "CONVERGED=false" "initial converged=false"
+assert_eq "0" "$(jq -r .iteration "$STATE_FILE")" "fresh state starts at iteration zero"
+assert_eq "false" "$(jq -r .converged "$STATE_FILE")" "fresh state is not converged"
+assert_eq "null" "$(jq -r .exit_reason "$STATE_FILE")" "fresh state has no exit reason"
+assert_eq "$GOAL_FILE" "$(jq -r .goal_file "$STATE_FILE")" "goal path survives quoting"
 
-# Test state_read
-state_read_test() {
-  grep -m1 "^${1}=" "$STATE_FILE" 2>/dev/null | cut -d= -f2- || echo "${2:-}"
-}
+update_state 3 2 || exit 1
+assert_eq "3" "$(jq -r .iteration "$STATE_FILE")" "state_write updates the iteration"
+assert_eq "2" "$(jq -r .commits_this_iter "$STATE_FILE")" "state_write updates commits"
+assert_eq '[0,3]' "$(jq -c '[.history[].iter]' "$STATE_FILE")" "state_write preserves history"
+checkpoint="$SCRIPTS_DIR/loop_checkpoint.py"
+HOME="$TEST_DIR/home" python3 "$checkpoint" save --goal "$GOAL_FILE" --iteration 3 --phase post-done >/dev/null || exit 1
+saved=$(HOME="$TEST_DIR/home" python3 "$checkpoint" recover --goal "$GOAL_FILE") || exit 1
+assert_eq "3" "$(jq -r .iteration <<< "$saved")" "resume preserves iteration three"
+assert_eq "post-done" "$(jq -r .phase <<< "$saved")" "resume preserves the checkpoint phase"
 
-assert_eq "0" "$(state_read_test ITERATION 0)" "state_read: ITERATION=0"
-assert_eq "false" "$(state_read_test CONVERGED false)" "state_read: CONVERGED=false"
-assert_eq "default" "$(state_read_test NONEXISTENT default)" "state_read: missing key → default"
-
-# Test state_write
-state_write_test() {
-  local key="$1" val="$2"
-  if grep -q "^${key}=" "$STATE_FILE"; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "$STATE_FILE"
-  else
-    echo "${key}=${val}" >> "$STATE_FILE"
-  fi
-}
-
-state_write_test ITERATION 5
-assert_eq "5" "$(state_read_test ITERATION 0)" "state_write: updated ITERATION to 5"
-
-state_write_test CONVERGED true
-assert_eq "true" "$(state_read_test CONVERGED false)" "state_write: updated CONVERGED to true"
-
-state_write_test NEW_KEY hello
-assert_eq "hello" "$(state_read_test NEW_KEY "")" "state_write: new key appended"
-
-# Test resume vs fresh start
+_persist_exit_state converged || exit 1
+assert_eq "true" "$(jq -r .converged "$STATE_FILE")" "convergence is published"
+assert_eq "converged" "$(jq -r .exit_reason "$STATE_FILE")" "exit reason is published"
+write_stop_sentinel >/dev/null || exit 1
+update_state 4 0 || exit 1
+assert_eq '{"stop":true}' "$(jq -c . "$STATE_FILE")" "an update cannot overwrite STOP"
 rm -f "$STATE_FILE"
-# Fresh start (RESUME=false)
-{ echo "ITERATION=0"; echo "CONVERGED=false"; echo "GOAL=/tmp/goal.md"; } > "$STATE_FILE"
-assert_eq "0" "$(state_read_test ITERATION)" "fresh start: ITERATION=0"
-
-# Simulate resume with existing state
-state_write_test ITERATION 3
-# RESUME=true should preserve existing state
-assert_eq "3" "$(state_read_test ITERATION)" "resume: ITERATION preserved at 3"
-
-# Test STOP sentinel
-state_write_test STOP true
-assert_eq "true" "$(state_read_test STOP false)" "STOP sentinel written"
-
-# Test state overwrite on fresh start
-{ echo "ITERATION=0"; echo "CONVERGED=false"; } > "$STATE_FILE"
-assert_eq "0" "$(state_read_test ITERATION)" "fresh start overwrites state"
-assert_eq "" "$(state_read_test STOP "")" "fresh start clears STOP sentinel"
+update_state 0 0 || exit 1
+assert_eq "null" "$(jq -r .stop "$STATE_FILE")" "fresh state has no STOP"
+assert_eq '[0]' "$(jq -c '[.history[].iter]' "$STATE_FILE")" "fresh state has no old history"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
