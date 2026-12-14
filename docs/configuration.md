@@ -657,9 +657,44 @@ hypothesis. Delivery counts alone cannot establish that agents follow it.
 
 Edit `~/.claude/corrections/rules.md`:
 ```
-- [2026-02-17] imports: Use @/ path aliases instead of relative paths
-- [2026-02-17] naming: Use camelCase for TypeScript variables, not snake_case
+- [2026-02-17] imports (standing-preference): Use @/ path aliases instead of relative paths
+- [2026-02-17] naming (standing-preference): Use camelCase for TypeScript variables, not snake_case
 ```
+
+### Check the evidence for a rule
+
+Run `python3 configs/scripts/rule-evidence.py --catalog` locally. Match the
+one-based line numbers in the catalog to the rule and the explicit corrections
+you reviewed. Use `--rules FILE --history FILE` on both commands for other
+sources. Keep the catalog and links private. A digest can still identify a
+known prompt.
+
+For each incident, inspect the diff and record the PR where it occurred.
+Keep a JSON array outside the checkout, for example in
+`~/.claude/corrections/links.json`. Replace the placeholders below with the
+64-character IDs from the catalog.
+
+```json
+[
+  {"rule":"RULE_ID","incident":"FIRST_EVENT_ID","pr":"team/repo#123"},
+  {"rule":"RULE_ID","incident":"SECOND_EVENT_ID","pr":"team/repo#456"}
+]
+```
+
+```bash
+python3 configs/scripts/rule-evidence.py --rule-line 2 --links ~/.claude/corrections/links.json
+```
+
+A rule ID hashes the exact UTF-8 rule line without its line ending. An incident
+ID hashes the entire explicit JSON record with sorted keys, compact separators
+and Python's default ASCII escaping. Both use SHA-256. Reordering rows keeps
+these IDs stable. After edits, review the new IDs before relinking.
+
+Exit 0 means the selected rule has unambiguous links to at least two distinct
+PRs. Repeated links count once. Exit 1 covers missing, ambiguous or insufficient
+evidence. Exit 2 indicates unreadable or malformed input. This local check
+trusts the reviewer's PR references. It never fetches a diff, decides whether a
+correction applies or changes automatic promotion.
 
 ## Keep corrected sessions
 
