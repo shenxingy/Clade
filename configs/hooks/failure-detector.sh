@@ -44,7 +44,7 @@ TOOL_TEXT=$(echo "$HOOK_INPUT" | jq -r '
   else "" end
 ' 2>/dev/null | head -c 3000 || true)
 
-if echo "$TOOL_TEXT" | grep -qiE \
+if grep -qiE <<<"$TOOL_TEXT" \
   'Error:|ERROR:|error:|Traceback|Exception:|FAILED|fatal:|command not found|No such file|Permission denied|exit code [1-9]' \
   2>/dev/null; then
   IS_ERROR=true

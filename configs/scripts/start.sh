@@ -281,13 +281,13 @@ _post_convergence_scan() {
     if [[ -x "$script" ]]; then
       local output
       output=$(_timeout 120s bash "$script" . 2>/dev/null || true)
-      if echo "$output" | grep -q "^===TASK===$"; then
+      if grep -q "^===TASK===$" <<<"$output"; then
         findings="${findings}${output}"$'\n'
       fi
     fi
   done
 
-  if [[ -n "$findings" ]] && echo "$findings" | grep -q "^===TASK===$"; then
+  if [[ -n "$findings" ]] && grep -q "^===TASK===$" <<<"$findings"; then
     local finding_count
     finding_count=$(echo "$findings" | grep -c "^===TASK===$") || finding_count=0
     _log "Post-convergence scan found $finding_count new task(s) — injecting into next iteration"
@@ -371,7 +371,7 @@ _patrol() {
       [[ -x "$script" ]] || continue
       local output
       output=$(_timeout 120s bash "$script" "$project_dir" 2>/dev/null || true)
-      if echo "$output" | grep -q "^===TASK===$"; then
+      if grep -q "^===TASK===$" <<<"$output"; then
         # Tag tasks with project
         local tagged
         tagged=$(echo "$output" | sed "s/^===TASK===$/===TASK===\nproject: ${project_name}/")
@@ -704,7 +704,7 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
     _log "Found [fix] annotations in verify-issues.md — processing batch feedback"
     # NOTE: top-level loop, not a function — `local` here is a bash error (SC2168)
     bf_output=$(bash "$SCRIPTS_DIR/scan-verify-issues.sh" . 2>/dev/null || true)
-    if echo "$bf_output" | grep -q "^===TASK===$"; then
+    if grep -q "^===TASK===$" <<<"$bf_output"; then
       echo "$bf_output" > .claude/filtered-tasks.md
       BATCH_FEEDBACK_PENDING=true
       CURRENT_FEATURE="batch-feedback"
@@ -728,7 +728,7 @@ while [[ $OUTER_ITER -lt $MAX_OUTER_ITER ]]; do
       # converges by ticking '- [ ]' lines and refuses a goal with none, so the
       # bare string could never finish (every run ended INCOMPLETE). A string
       # that already carries checklist lines is written as given.
-      if printf '%s\n' "$GOAL" | grep -q '^- \['; then
+      if grep -q <<<"$GOAL" '^- \['; then
         printf '%s\n' "$GOAL" > .claude/filtered-tasks.md
       else
         printf -- '- [ ] %s\n' "$GOAL" > .claude/filtered-tasks.md

@@ -195,7 +195,7 @@ detect_conflicts() {
         if [[ -n "$files_i" && -n "$files_j" ]]; then
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
-            if echo "$files_j" | grep -qF "$f"; then
+            if grep -qF -- "$f" <<<"$files_j"; then
               conflict=true
               break
             fi
