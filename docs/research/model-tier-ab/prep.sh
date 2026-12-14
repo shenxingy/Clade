@@ -104,7 +104,9 @@ echo "$TASKS" | while read -r id fix verifier; do
   if [ "$red" = 0 ] || [ "$green" != 0 ]; then
     echo "DROP $id: parent=$red fix=$green (need parent!=0, fix=0)"; rm -rf "$t"; continue
   fi
-  for arm in A B C; do
+  arms="A B C"
+  if [ "${AB_INSTRUCTIONS:-}" = 1 ]; then arms="A B"; fi
+  for arm in $arms; do
     r=1
     while [ "$r" -le "$reps" ]; do cp -a "$t/base" "$t/$arm-$r"; mkdir "$t/$arm-$r/.ab-home"; r=$((r + 1)); done
   done
@@ -124,11 +126,14 @@ for t in "$ab"/*/; do
 done
 # ─── The Workflow's args: one object per kept task, in the table's order ───
 python3 - "$ab" "$reps" "$PY" > "$ab/args.json" <<'EOF'
-import json, pathlib, sys
+import json, os, pathlib, sys
 ab, reps, py = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 read = lambda t, n: (t / n).read_text().strip()
 tasks = [{"id": t.name, "statement": read(t, "statement.txt"),
           "owned": read(t, "owned.txt").split(), "verifier": read(t, "verifier.txt")}
          for t in (ab / i for i in (ab / "kept.txt").read_text().split())]
-print(json.dumps({"root": str(ab), "py": py, "reps": reps, "tasks": tasks}, indent=1))
+spec = {"root": str(ab), "py": py, "reps": reps, "tasks": tasks}
+if os.environ.get("AB_INSTRUCTIONS") == "1":
+    spec["instruction_pair"] = True
+print(json.dumps(spec, indent=1))
 EOF

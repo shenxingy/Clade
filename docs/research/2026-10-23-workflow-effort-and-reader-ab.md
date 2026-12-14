@@ -476,3 +476,36 @@ Workflow does not (step 4). Nothing before step 4 calls a model.
 **Not covered:** multi-file feature work, `bounded-implementer`'s own agent
 type as an arm, Codex tiers, judge and synthesis stages, and the cost of
 writing a harness.
+
+### Paired instruction replay (W4.0)
+
+Keep the model and the repair fixed. A gets the supplied global file, B gets
+that file with one group removed. Prepare a fresh checkout pair per repair and
+repetition. The first arm alternates across repairs and repetitions. The
+original three-model Workflow does not accept this input.
+
+From the repository root on Linux, preview a single group offline. Keep the
+output private because it contains the supplied global instructions.
+
+```bash
+export PY="$PWD/orchestrator/.venv/bin/python"
+H=docs/research/model-tier-ab
+AB=$(mktemp -d)
+RUN=$(mktemp -d)
+AB_INSTRUCTIONS=1 bash "$H/prep.sh" "$PWD" "$AB" 1
+python3 "$H/instruction-arm.py" "$AB" "$RUN/preview" \
+  --instructions "$HOME/.claude/CLAUDE.md" --without readme
+```
+
+Check that all eight repairs were kept and that `plan.json` has 16 cells.
+The other groups are `ci`, `merge` and `workflow`. Preview never launches a
+model. A live trial requires the owner's quota decision and an authenticated
+headless runtime that works with fresh config directories. No credentials are
+copied. For an approved run use a fresh output path and add `--execute` and
+`--model` with the same pinned model for both arms. Use fresh cells for each
+new trial. A partial run is not a paired comparison.
+
+Each session gets its own `CLAUDE_CONFIG_DIR`. The runner maps its transcript
+to the cell label used by `leaks.py`. A missing record or leak stops scoring.
+Review the evidence privately. Read `grades.tsv` from the original `grade.sh`
+and follow the same scope, timeout and leak review rules as the model trial.

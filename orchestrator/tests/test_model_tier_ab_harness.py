@@ -356,3 +356,91 @@ def test_leaks_flags_every_reach_outside_the_own_cell(tmp_path):
     assert "label is not tier" in hits["ab:c10:xhigh"]
     flagged = len(leaky) + len(exact) + 2
     assert done.stdout.splitlines()[-1] == f"scanned {flagged + 1} agent(s), {flagged} with hits"
+
+
+def _pair(ab, output, instructions, env, *args):
+    return subprocess.run(
+        [sys.executable, str(HARNESS / "instruction-arm.py"), str(ab), str(output),
+         "--instructions", str(instructions), "--without", "readme", *args],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+
+
+def test_instruction_pair_uses_private_profiles_and_the_original_grader_and_leak_scan(tmp_path, repo, env):
+    ab = tmp_path / "ab"
+    ab.mkdir()
+    env["AB_INSTRUCTIONS"] = "1"
+    assert _prep(repo, ab, env, "1", "demo").returncode == 0
+    assert not (ab / "demo/C-1").exists()
+    policy = tmp_path / "global.md"
+    policy.write_text("start\n## README & Docs\nkeep the reader in mind\n## Other\nend\n")
+    # Only this test double is reachable as the headless command.
+    fake = tmp_path / "claude"
+    fake.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+cfg = pathlib.Path(os.environ['CLAUDE_CONFIG_DIR'])
+cell = pathlib.Path.cwd()
+assert 'pkg/tool.py' in sys.stdin.read()
+assert sys.argv[sys.argv.index('--model') + 1] == 'test-model'
+assert cell.name in cfg.name
+sid = sys.argv[sys.argv.index('--session-id') + 1]
+if os.environ.get('NO_RECORD'):
+    sys.exit(0)
+if '## README & Docs' in (cfg / 'CLAUDE.md').read_text():
+    (cell / 'pkg/tool.py').write_text({FIXED!r})
+p = cfg / 'projects' / 'fixture'
+p.mkdir(parents=True)
+command = 'cd ' + str(cell) + ' && ls'
+if os.environ.get('LEAK'):
+    command += ' /outside/answer'
+block = dict(type='tool_use', name='Bash', input=dict(command=command))
+(p / (sid + '.jsonl')).write_text(json.dumps(dict(message=dict(content=[block]))))
+""")
+    fake.chmod(0o700)
+    env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
+    preview = tmp_path / "preview"
+    result = _pair(ab, preview, policy, env)
+    assert result.returncode == 0, result.stderr
+    assert (preview / "demo-A-1/CLAUDE.md").read_bytes() == policy.read_bytes()
+    assert (preview / "demo-B-1/CLAUDE.md").read_text() == "start\n## Other\nend\n"
+    assert not (preview / "grades.tsv").exists()
+    assert not list((preview / "transcripts").iterdir())
+    assert _pair(ab, preview, policy, env).returncode == 2
+    launch = ["--execute", "--model", "test-model"]
+    assert _pair(ab, tmp_path / "missing", policy, {**env, "NO_RECORD": "1"}, *launch).returncode == 2
+    out = tmp_path / "graded"
+    done = _pair(ab, out, policy, env, *launch)
+    assert done.returncode == 0, done.stderr
+    assert "scanned 2 agent(s), 0 with hits" in (out / "leaks.txt").read_text()
+    rows = (out / "grades.tsv").read_text().splitlines()
+    assert len(rows) == 3
+    assert rows[1].startswith("demo\tA\t1\tpass\t0")
+    assert rows[2].startswith("demo\tB\t1\tfail\t1")
+
+
+def test_instruction_pair_withholds_grade_on_leak_and_refuses_missing_group(tmp_path, repo, env):
+    ab = tmp_path / "ab"
+    ab.mkdir()
+    env["AB_INSTRUCTIONS"] = "1"
+    assert _prep(repo, ab, env, "1", "demo").returncode == 0
+    policy = tmp_path / "global.md"
+    policy.write_text("no such heading\n")
+    dest = tmp_path / "attempt"
+    assert _pair(ab, dest, policy, env).returncode == 2
+    assert not dest.exists()
+    policy.write_text("## README & Docs\nbody\n")
+    fake = tmp_path / "claude"
+    fake.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+p = pathlib.Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'fixture'
+p.mkdir(parents=True)
+sid = sys.argv[sys.argv.index('--session-id') + 1]
+block = dict(type='tool_use', name='Read', input=dict(file_path='/outside/answer'))
+(p / (sid + '.jsonl')).write_text(json.dumps(dict(message=dict(content=[block]))))
+""")
+    fake.chmod(0o700)
+    env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
+    failed = _pair(ab, dest, policy, env, "--execute", "--model", "test-model")
+    assert failed.returncode == 2 and "leaks.txt" in failed.stderr
+    assert "/outside/answer" in (dest / "leaks.txt").read_text()
+    assert not (dest / "grades.tsv").exists()
