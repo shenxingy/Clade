@@ -20,6 +20,7 @@ from evidence_bundle import (
     EvidenceValidationError,
     advance_evidence_bundle,
     create_evidence_bundle,
+    evidence_from_row,
     validate_evidence_chain,
 )
 from eval_candidates import (
@@ -640,30 +641,6 @@ class TaskQueue:
     # ─── Evidence Bundles ───────────────────────────────────────────────────
 
     @staticmethod
-    def _evidence_row_to_bundle(row) -> EvidenceBundle:
-        try:
-            evidence = json.loads(row["evidence_json"])
-            redaction_metadata = json.loads(row["redaction_metadata"])
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("persisted evidence bundle contains invalid JSON") from exc
-        return EvidenceBundle.from_dict(
-            {
-                "schema_version": row["schema_version"],
-                "bundle_id": row["bundle_id"],
-                "attempt_id": row["attempt_id"],
-                "task_id": row["task_id"],
-                "attempt_index": row["attempt_index"],
-                "revision": row["revision"],
-                "lifecycle_state": row["lifecycle_state"],
-                "recorded_at": row["recorded_at"],
-                "evidence": evidence,
-                "redaction_metadata": redaction_metadata,
-                "previous_digest": row["previous_digest"],
-                "digest": row["payload_digest"],
-            }
-        )
-
-    @staticmethod
     async def _insert_evidence_bundle(db, bundle: EvidenceBundle) -> None:
         serialized = bundle.to_dict()
         await db.execute(
@@ -756,7 +733,7 @@ class TaskQueue:
             if row is None:
                 await db.rollback()
                 raise ValueError(f"unknown evidence attempt: {attempt_id}")
-            previous = self._evidence_row_to_bundle(row)
+            previous = evidence_from_row(row)
             bundle = advance_evidence_bundle(
                 previous,
                 lifecycle_state=lifecycle_state,
@@ -796,7 +773,7 @@ class TaskQueue:
                 (attempt_id,),
             ) as cursor:
                 row = await cursor.fetchone()
-        return self._evidence_row_to_bundle(row).to_dict() if row else None
+        return evidence_from_row(row).to_dict() if row else None
 
     async def get_evidence_history(self, attempt_id: str) -> list[dict]:
         """Return and verify every immutable snapshot for one attempt."""
@@ -810,7 +787,7 @@ class TaskQueue:
                 (attempt_id,),
             ) as cursor:
                 rows = await cursor.fetchall()
-        bundles = [self._evidence_row_to_bundle(row) for row in rows]
+        bundles = [evidence_from_row(row) for row in rows]
         validate_evidence_chain(bundles)
         return [bundle.to_dict() for bundle in bundles]
 
@@ -835,7 +812,7 @@ class TaskQueue:
                 (task_id,),
             ) as cursor:
                 rows = await cursor.fetchall()
-        return [self._evidence_row_to_bundle(row).to_dict() for row in rows]
+        return [evidence_from_row(row).to_dict() for row in rows]
 
     # ─── Quarantined Eval Candidates ────────────────────────────────────────
 
@@ -894,7 +871,7 @@ class TaskQueue:
             if evidence_row is None:
                 await db.rollback()
                 raise ValueError(f"unknown evidence attempt or revision: {attempt_id}")
-            evidence = self._evidence_row_to_bundle(evidence_row)
+            evidence = evidence_from_row(evidence_row)
             if (
                 source_evidence_digest is not None
                 and evidence.digest != source_evidence_digest
