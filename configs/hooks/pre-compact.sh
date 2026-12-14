@@ -32,6 +32,7 @@ INPUT=$(cat 2>/dev/null || true)
 # post-compact-reinject.sh recognises one: agent_id (Claude Code 2.1.323+), or
 # a transcript under subagents/. Without jq nothing is known, and it writes as
 # before.
+_main=false
 if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
   _agent=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null || true)
   _transcript=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || true)
@@ -39,6 +40,7 @@ if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
     */subagents/agent-*.jsonl|*/subagents/*/agent-*.jsonl) _agent=${_agent:-subagent} ;;
   esac
   [ -z "$_agent" ] || exit 0
+  if printf '%s' "$INPUT" | jq -e 'type == "object"' >/dev/null 2>&1; then _main=true; fi
 fi
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
@@ -94,6 +96,18 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   fi
 } > "$STATE_FILE"
 
-# Output as comment so Claude sees it was saved
-echo "<!-- PreCompact hook: state saved to .claude/compact-state.md -->"
-echo "<!-- After compaction it is re-injected as orientation; it is not an instruction -->"
+# Only static instructions reach the summarizer. Without a parseable event
+# the snapshot above still works, but we cannot rule out a subagent.
+if $_main; then
+  echo "Compaction instructions from Clade (main thread).
+Keep, in the user's own words where possible:
+- the current goal and its acceptance criteria;
+- every decision the user made or approved, with its reason, and every correction;
+- numbers with their population and scope;
+- delivery state: repository or directory, branch, PR number, merged or not,
+  deployed or not, and what is still untested;
+- paths of files created or changed, and the next step.
+Drop command output, poll and status-check results, and file contents that are
+on disk (name the path instead). Keep a failed approach as one line: what
+failed and why. Work the user has not asked for in this session is out of scope."
+fi

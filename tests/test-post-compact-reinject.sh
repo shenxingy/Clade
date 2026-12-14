@@ -230,11 +230,13 @@ rm -f "$PROJ/TODO.md"
 section "pre-compact.sh writes nothing for a subagent's compaction"
 printf 'KEEP-ME\n' > "$STATE"
 touch -t 202601010000 "$STATE"
-jq -n --arg s "$SID" '{session_id:$s, agent_id:"a1b2", agent_type:"general-purpose"}' \
-  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" >/dev/null 2>&1
+OUT=$(jq -n --arg s "$SID" '{session_id:$s, agent_id:"a1b2", agent_type:"general-purpose"}' \
+  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER")
+assert_empty "$OUT" "agent_id: no instructions for subagents"
 assert_contains "$(cat "$STATE")" "KEEP-ME" "agent_id: the project's snapshot is not rewritten"
-jq -n --arg s "$SID" --arg t "/x/projects/-p/$SID/subagents/agent-a1b2.jsonl" '{session_id:$s, transcript_path:$t}' \
-  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" >/dev/null 2>&1
+OUT=$(jq -n --arg s "$SID" --arg t "/x/projects/-p/$SID/subagents/agent-a1b2.jsonl" '{session_id:$s, transcript_path:$t}' \
+  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER")
+assert_empty "$OUT" "transcript: no instructions for subagents"
 assert_contains "$(cat "$STATE")" "KEEP-ME" "subagent transcript_path: the snapshot is not rewritten"
 TESTS_RUN=$((TESTS_RUN + 1))
 touch -t 202601010001 "$PROJ/.mtime-ref"
@@ -242,10 +244,29 @@ touch -t 202601010001 "$PROJ/.mtime-ref"
   && pass "and its mtime is not refreshed" || fail "and its mtime is not refreshed" "$STATE is newer than its fixture time"
 rm -f "$PROJ/.mtime-ref"
 # Control: the main thread's compaction does write it.
-jq -n --arg s "$SID" --arg t "/x/projects/-p/$SID.jsonl" '{session_id:$s, transcript_path:$t}' \
-  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" >/dev/null 2>&1
+OUT=$(jq -n --arg s "$SID" --arg t "/x/projects/-p/$SID.jsonl" '{session_id:$s, transcript_path:$t}' \
+  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER")
 assert_not_contains "$(cat "$STATE")" "KEEP-ME" "control: a main-thread compaction rewrites the snapshot"
 assert_contains "$(cat "$STATE")" "none recorded" "control: and records that no task was recorded"
+
+section "PreCompact gives the main summarizer fixed, bounded instructions"
+assert_contains "$OUT" "current goal and its acceptance criteria" "keep the task"
+assert_contains "$OUT" "every correction" "keep the user's corrections"
+assert_contains "$OUT" "delivery state" "keep the delivery state"
+assert_contains "$OUT" "what is still untested" "state the verification gap"
+assert_contains "$OUT" "Drop command output" "omit reloadable text"
+assert_contains "$OUT" "out of scope" "respect the session boundary"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ ${#OUT} -lt 2000 ]]; then pass "under 2000 characters"
+else fail "under 2000 characters" "${#OUT} characters"; fi
+printf 'PRIVATE-TASK-CONTENT\n' > "$PROJ/.claude/current-task.md"
+WITH_TASK=$(jq -n --arg s "$SID" '{session_id:$s, trigger:"manual"}' \
+  | CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER")
+assert_contains "$(cat "$STATE")" "PRIVATE-TASK-CONTENT" "the snapshot still records the task"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$WITH_TASK" == "$OUT" ]]; then pass "task contents never reach the instructions"
+else fail "task contents never reach the instructions" "stdout changed"; fi
+assert_empty "$(CLAUDE_PROJECT_DIR="$PROJ" bash "$PRODUCER" <<<'{')" "unknown event stays quiet"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""
