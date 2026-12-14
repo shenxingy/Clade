@@ -34,19 +34,19 @@ lists **Evidence** items waiting for a sample, host or trigger. All other
 open work is in `--lane backlog`. Combine any filter with `--json` for the
 full text and line numbers. A parent can have children in other lanes.
 
-- [ ] 🟡 **Recheck statement boundaries in both guardians before changing delete handling.**
+- [ ] 🟡 **Compare paired fixtures for the remaining guardian disagreements.**
   A past replay found 160 disagreements in 20,111 commands. Of those,
   48 involved a missing Codex self-termination check. eb019712 added
-  that check, so 160 is a historical baseline. Re-run the same inputs
-  through both hooks without executing any commands. Compare decisions
-  and rewritten text for newlines, quoted data and heredocs. Pin each
-  remaining discrepancy with a paired regression before sharing the walk.
+  that check. A fresh replay found 73 differences, including 43 warnings
+  in the shell hook only. Separate intended differences from defects.
+  Pin each defect with a synthetic pair before changing how either hook
+  treats newlines, quoted data or heredocs.
   See the [original breakdown](#guardian-replay-baseline).
-- [ ] 🟡 **Verify evidence bundles sit outside worker-writable zones.**
-  Use a disposable worker and synthetic evidence to check who can replace
-  both a record and its chain anchor. Confirm rejection against a reference
-  the worker cannot rewrite. Keep ordinary loop logs separate from the
-  orchestrator's task database. See the [scope](#evidence-store-boundary).
+- [ ] 🟡 **Establish an independent reference for evidence verification.**
+  A disposable worker could open the task database for writing. Define
+  where to keep an independent digest and who can update it. Test that
+  a replaced record is rejected even if the local chain is internally
+  consistent. See the [scope](#evidence-store-boundary).
 
 ## Needs the owner — reconciled 2026-11-06
 
@@ -572,12 +572,18 @@ Queued below: what was not built and why.
   our own surface — `templates/settings.json` permissions and guardian rules
   accrete, nothing ever removes one. Not built: needs a deterministic
   rerun-the-task harness, which is the expensive half.
+
 ### Evidence store boundary
 
 The shell loop writes ordinary logs. The orchestrator checks a digest
 chain in its task database. The 50 passing evidence and sandbox tests
 establish neither a separate anchor nor that a worker cannot replace it.
-The [execution queue](#execution-queue) tracks the independent write test.
+On 2026-12-14 a Linux child using the worker's Landlock plan could open a
+synthetic loop log and the temporary task database for writing. The same
+child could not open the disposable Git config for writing. No bytes
+changed and the original evidence still verified. This checks permissions
+on a local fixture only. The [queue](#execution-queue) tracks the missing
+independent reference.
 
 ## 2026-10-12 radar sweep follow-ups
 
@@ -674,6 +680,13 @@ original 20,111 inputs before reporting a change from that baseline.
 Commit 5f891330 gives the sampling recipe. If that private corpus is no
 longer available, label a fresh sample as a new baseline. The paired tests in
 `tests/test-pre-tool-guardian.sh` now cover self-terminating pkill commands.
+On 2026-12-14 both hooks read 2,921 distinct main-thread Bash inputs
+mentioning rm or pkill from the previous 30 days. No commands ran. The
+hooks differed on 73 inputs. Besides the 43 warnings, the shell hook alone
+blocked nine and rewrote seven, the Python hook alone rewrote five, and
+nine were rewritten differently. The sample includes mentions in plain
+text and uses a neutral working directory. It cannot establish a change
+from October or tell which verdict was correct.
 The remaining work is in the [execution queue](#execution-queue).
 
 - [ ] 🟡 **What the force-push walk still cannot see.** Measured on the fixed
