@@ -684,6 +684,29 @@ t_index() {
   fi
 }
 
+t_clamp() {
+  section "budget clamp — inspect the limit actually given to timeout"
+  # With a one-second budget the real clock can cross the deadline before
+  # the first probe. The hook then reports budget expiry without ever
+  # computing a probe limit. Keep the live timing cases below as well.
+  new_store
+  local bin="$H/clock-bin"
+  mkdir -p "$bin"
+  cat > "$bin/date" <<'EOF'
+#!/bin/sh
+if [ "$1" != +%s ]; then exec /bin/date "$@"; fi
+if [ -f "$HOME/started" ]; then echo 102; else : > "$HOME/started"; echo 100; fi
+EOF
+  cat > "$bin/timeout" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "$HOME/limits"
+exit 124
+EOF
+  chmod +x "$bin/date" "$bin/timeout"
+  run_health "$H" PATH="$bin:$PATH" CLADE_SYNC_GIT_TIMEOUT=10 CLADE_SYNC_HEALTH_BUDGET=5 >/dev/null
+  assert_eq "$(head -n 1 "$H/limits" 2>/dev/null)" "3 git" "the first probe receives only the three seconds left"
+}
+
 t_robustness() {
   section "robustness — lock-free probes, portable watchdogs, and a whole-hook deadline"
   new_store
@@ -865,7 +888,7 @@ t_memlint() {
   assert_not_contains "$OUT" "memory-lint" "a missing memory-lint.py is skipped, not an error line"
 }
 
-ALL_SECTIONS="healthy backoff unmerged autostash stale refused privacy remote rebase index robustness memlint"
+ALL_SECTIONS="healthy backoff unmerged autostash stale refused privacy remote rebase index clamp robustness memlint"
 for NAME in ${SH_ONLY:-$ALL_SECTIONS}; do
   "t_$NAME"
 done
@@ -1041,7 +1064,7 @@ else'
     '    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_timeout
   mutation red "the gtimeout git timeout" robustness \
     '    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' has_only_gtimeout
-  mutation red "the per-probe clamp to the remaining budget" robustness \
+  mutation red "the per-probe clamp to the remaining budget" "clamp robustness" \
     '  [[ "$limit" -le "$remaining" ]] || limit="$remaining"' '  :'
   mutation red "naming the limit that fired" robustness \
     '    if [[ "$REPO_PROBE_RC" -eq 125 || "$(date +%s)" -ge "$HOOK_DEADLINE" ]]; then' '    if true; then'
