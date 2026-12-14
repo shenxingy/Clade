@@ -276,6 +276,32 @@ class EvidenceBundle:
         return cls(**dict(value))
 
 
+def evidence_from_row(row) -> EvidenceBundle:
+    """Decode and validate one persisted snapshot from a SQLite row."""
+
+
+    try:
+        evidence = json.loads(row["evidence_json"])
+        redaction_metadata = json.loads(row["redaction_metadata"])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("persisted evidence bundle contains invalid JSON") from exc
+    return EvidenceBundle.from_dict(
+        {
+            "schema_version": row["schema_version"],
+            "bundle_id": row["bundle_id"],
+            "attempt_id": row["attempt_id"],
+            "task_id": row["task_id"],
+            "attempt_index": row["attempt_index"],
+            "revision": row["revision"],
+            "lifecycle_state": row["lifecycle_state"],
+            "recorded_at": row["recorded_at"],
+            "evidence": evidence,
+            "redaction_metadata": redaction_metadata,
+            "previous_digest": row["previous_digest"],
+            "digest": row["payload_digest"],
+        }
+    )
+
 def create_evidence_bundle(
     *,
     task_id: str,
