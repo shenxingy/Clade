@@ -137,3 +137,28 @@ async def test_persisted_digest_corruption_is_detected(task_queue: TaskQueue):
 
     with pytest.raises(EvidenceValidationError, match="digest mismatch"):
         await task_queue.get_evidence_bundle("attempt-corrupt")
+
+
+@pytest.mark.parametrize("start, later", [(100, 101.5), (100.5, 101), (-0.0, 1), (0, 0)])
+async def test_timestamps_survive_sqlite_real_conversion(task_queue, start, later):
+    task = await task_queue.add("Round trip the digest")
+    first = await task_queue.create_evidence_attempt(
+        task["id"], attempt_id="clock", recorded_at=start
+    )
+    assert await task_queue.get_evidence_bundle("clock") == first
+    second = await task_queue.append_evidence_bundle(
+        "clock", lifecycle_state="running", recorded_at=later, evidence={}
+    )
+    assert await task_queue.get_evidence_history("clock") == [first, second]
+    assert second["previous_digest"] == first["digest"]
+    assert [first["recorded_at"], second["recorded_at"]] == [start, later]
+
+
+@pytest.mark.parametrize("bad", [True, "100", 2**53 + 1, 10**400])
+async def test_unrepresentable_timestamp_cannot_poison_an_attempt(task_queue, bad):
+    task = await task_queue.add("Reject a lossy timestamp")
+    with pytest.raises(EvidenceValidationError, match="recorded_at"):
+        await task_queue.create_evidence_attempt(
+            task["id"], attempt_id="clock", recorded_at=bad
+        )
+    assert await task_queue.list_evidence_attempts(task["id"]) == []
