@@ -32,21 +32,27 @@ lists **Evidence** items waiting for a sample, host or trigger. All other
 open work is in `--lane backlog`. Combine any filter with `--json` for the
 full text and line numbers. A parent can have children in other lanes.
 
-- [ ] 🔵 **`tests/test-ci-local.sh`'s mutants each rerun the whole suite up to
-  their first failure.** With the shared dispatcher
-  (`tests/lib/mutant-dispatch.sh`), its mutation phase is about 390 s of a
-  417 s run on a 32-core host: 195 mutants, 4 at a time, 7.9 s each on
-  average. `tests/test-sync-link-projects.sh` names, per mutation, the
-  sections that catch it (`MUT_ONLY`, `SLP_ONLY`), so each of its mutants runs
-  only those; the same here would cut the phase to the cost of the sections
-  each guard is checked in. Tried and not kept: running the slowest sections
-  last saved 137 mutant-seconds, but the two `--timeout` mutants got 61 s
-  slower each, because the case that catches them then came after the nvm
-  section's 30 s sleeps.
-- [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
-  rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
-  `kimi-usage`, the Claude Code statusline data) before a launch would move work
-  earlier.
+- [ ] 🟡 **The 51 revert records the edit signal does not cover.** 22 restore a
+  file edited in an EARLIER tool call, then re-run the tests (a probe split
+  across calls — needs the shadow's write time vs the last user turn, not the
+  command text); 14 bare "restore and confirm clean" commands; 5 `git restore
+  --staged` without `--worktree`/`-W`, which change no file and should not
+  match `REVERT_PATTERNS` at all (small: exclude in `rd_is_revert_segment` and
+  the top-level match, with a test).
+  **2026-12-14** — The existing rd_restore_index_only filter and test-correction-pairing.sh already exclude unstaging. The case passed. Cross-call probes and bare restores still need evidence before reclassification.
+- [ ] 🟡 **No evidence gate before a correction becomes a promoted rule.** The
+  unattended promoter is `configs/hooks/auto-audit.sh`: 14 days, the root-cause
+  allowlist `rule_earns_promotion`, and 2+ projects on the cross-project path; no
+  incident count or disprove pass. The claude.dev verification post (2026-11-16)
+  asks that a rule recur in at least two PRs, be identifiable from a diff, and
+  survive three agents trying to disprove it. Workable split: `auto-audit.sh`
+  withholds a rule with fewer than two linked incidents, and `/audit` runs the
+  disprove pass. First, specify how a `rules.md` line links to its
+  `history.jsonl` records; today a line is only `- [date] domain (root-cause):
+  text`. Neighbours: the items 'Most "explicit corrections" are not
+  corrections', 'Promoted rules have no half-life' and 'Corrections never become
+  checks'.
+  **2026-12-14** — Start with a read-only link from one candidate rule to its source records. Test the missing and ambiguous cases before changing automatic promotion.
 
 ## Needs the owner — reconciled 2026-11-06
 
@@ -454,13 +460,6 @@ Digest: `~/.claude/research/radar-2026-10-05.md`. Same constraint as the last
 three sweeps: `bash`, `git` and script execution were gated, so nothing below
 that was built has been run.
 
-- [ ] 🟡 **The 51 revert records the edit signal does not cover.** 22 restore a
-  file edited in an EARLIER tool call, then re-run the tests (a probe split
-  across calls — needs the shadow's write time vs the last user turn, not the
-  command text); 14 bare "restore and confirm clean" commands; 5 `git restore
-  --staged` without `--worktree`/`-W`, which change no file and should not
-  match `REVERT_PATTERNS` at all (small: exclude in `rd_is_revert_segment` and
-  the top-level match, with a test).
 - [ ] **Owner** 🟡 **The compaction note's queued "owner's last words" must keep role
   provenance (radar 2026-11-02).** Compaction Laundering (arXiv:2610.29869,
   2026-10-21) shows the risk. Harnesses that flatten turns into text labels let
@@ -488,7 +487,7 @@ that was built has been run.
   - 11-01, server-infra: Halo's workflow should become a tool, because
     "不应该用AI操控浏览器处理的…速度慢…稳定性没法保证" ("it shouldn't be handled
     by AI driving a browser… slow… stability can't be guaranteed").
-  **2026-12-14** — 00d699fcc7 adds the read-only first slice. Run harness-usage.py --procedures=PROJECT_SLUG --since 30 for triples shared by three or more sessions. A seven-day Clade sample had only two eligible sessions. A with/without comparison is still needed before proposing a script.
+  **2026-12-14** — 00d699fcc7 adds the read-only first slice. Run harness-usage.py --procedures=PROJECT_SLUG --since 30 for triples shared by three or more sessions. The installed tool found nine triples across seven eligible sessions in a 30-day Clade sample. No unreadable, truncated or malformed inputs were reported. A with/without comparison is still needed before proposing a script.
 
   What we have and lack:
   - `prompt-tracker` notices a re-typed user brief.
@@ -1233,7 +1232,7 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
   profile dreams over its own transcripts only, so pick one owner or accept partial
   views; (c) a dream on one host deletes a topic file another host still links.
   The lock and session logs are already ignored (#227).
-- [ ] 🔵 **Native age warning reads mtime, and the store resets it.** 2.1.283 adds
+- [ ] **Evidence** 🔵 **Native age warning reads mtime, and the store resets it.** 2.1.283 adds
   "This memory is N days old … verify against current code" to a recalled topic
   file when its mtime is over a day old; index lines never get it. A pull or an
   adoption copy rewrites the file, so `orchestrator-gui-dormant.md` (`modified:`
@@ -1242,7 +1241,7 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
   stamp (BSD and GNU both take `touch -t`). Not built: no outcome measured — a
   2-day warning still says "verify". Reopen if a session acts on a recalled note
   that the true age would have flagged.
-- [ ] 🔵 **832 of 1,122 index lines across 59 store indexes run past ~150
+- [ ] **Owner** 🔵 **832 of 1,122 index lines across 59 store indexes run past ~150
   characters**, the native prompt's own guide; none of the 59 is near either cap
   (largest 97 lines, 17,778 characters). Clade's was trimmed by hand; the rest is
   each project's own. Watched by `sync-health.sh` at 80% of the cap.
@@ -1607,11 +1606,12 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   Measure over-triggering on negative prompts before it goes into
   `configs/CLAUDE.md`. The tiny repository biases toward skipping, so the misses
   are a floor.
-- [ ] 🔵 **Commit the known-answer skill-selection probe as an opt-in live eval.**
+- [ ] **Evidence** 🔵 **Commit the known-answer skill-selection probe as an opt-in live eval.**
   The 16 prompts (12 aimed at Clade skills, 4 at built-ins, none naming a skill)
   were run by hand on 2026-11-26, 40 headless calls in all. Committed, they would
   re-run per CLI upgrade and replace the one-off "Haiku re-run of the 7 selection
   prompts" in § 2026-09-20 skill listing budget. It spends quota, so opt-in.
+  **2026-12-14** — The sweep documents the sample and results but gives only one example prompt. Recover the original fixtures before comparing upgrades. A live run needs a quota decision.
 **Gemini** (sweep note §3)
 
 - [ ] **Owner** 🔵 **`second-opinion-gemini` cannot produce an answer on any host.** There is
@@ -1635,18 +1635,6 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   can supply the provider (the bundled `create-statusline` skill says so), so
   Clade's Codex plugin can ship it. Today the fork is rebuilt for every Codex
   release (six builds on disk, 0.145.0 to 0.172.0).
-- [ ] 🟡 **No evidence gate before a correction becomes a promoted rule.** The
-  unattended promoter is `configs/hooks/auto-audit.sh`: 14 days, the root-cause
-  allowlist `rule_earns_promotion`, and 2+ projects on the cross-project path; no
-  incident count or disprove pass. The claude.dev verification post (2026-11-16)
-  asks that a rule recur in at least two PRs, be identifiable from a diff, and
-  survive three agents trying to disprove it. Workable split: `auto-audit.sh`
-  withholds a rule with fewer than two linked incidents, and `/audit` runs the
-  disprove pass. First, specify how a `rules.md` line links to its
-  `history.jsonl` records; today a line is only `- [date] domain (root-cause):
-  text`. Neighbours: the items 'Most "explicit corrections" are not
-  corrections', 'Promoted rules have no half-life' and 'Corrections never become
-  checks'.
 - [ ] **Owner** 🔵 **Reviewer recall is unmeasured.** `outcome-scorecard.py` over the 60 days
   to 2026-11-26: 167 of 167 merged PRs had no non-author review, so AI review is
   the only review. A `review-recall.py` would run three independent reviewers on
@@ -1889,7 +1877,7 @@ instruments matched the original scripts. All 479 frozen runs matched.
   thread only, under 2,000 characters). A test runs the real hook, and deleting
   the `echo` turns it red. Live check: 18 of the first 20 summaries state the
   goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
-  **2026-12-14** — #429 shipped the fixed instructions. Score the first 20 real summaries for both criteria.
+  **2026-12-14** — #429 shipped the fixed instructions. Score the first 20 real summaries for both criteria. Only two post-install summary events were available at 10:07 UTC on 2026-12-14.
 - W1.2, the owner's own words in the compaction note: the existing item "Put
   what the user asked into the compaction note, mechanically" (§ 2026-10-26
   radar sweep follow-ups), with its provenance item "The compaction note's
