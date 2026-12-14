@@ -17,6 +17,7 @@ import logging
 from evidence_bundle import (
     EvidenceBundle,
     EvidenceLifecycle,
+    EvidenceValidationError,
     advance_evidence_bundle,
     create_evidence_bundle,
     validate_evidence_chain,
@@ -47,6 +48,23 @@ logger = logging.getLogger(__name__)
 
 
 # ─── Task Queue (SQLite-backed) ───────────────────────────────────────────────
+
+
+def _evidence_timestamp(value: float | None) -> float:
+    """Hash the same timestamp representation SQLite's REAL column returns."""
+    if value is None:
+        return time.time()
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EvidenceValidationError("recorded_at must be a numeric timestamp")
+    try:
+        stored = float(value)
+    except OverflowError as exc:
+        raise EvidenceValidationError("recorded_at is out of range") from exc
+    if stored != value:
+        raise EvidenceValidationError("recorded_at cannot be stored exactly")
+    # SQLite also discards the sign of zero. EvidenceBundle still validates
+    # the timestamp range and recomputes the digest on every read.
+    return 0.0 if stored == 0 else stored
 
 
 class TaskQueue:
@@ -706,7 +724,7 @@ class TaskQueue:
                 attempt_index=attempt_index,
                 attempt_id=attempt_id,
                 bundle_id=bundle_id,
-                recorded_at=recorded_at if recorded_at is not None else time.time(),
+                recorded_at=_evidence_timestamp(recorded_at),
                 evidence=redacted.value,
                 redaction_metadata=redacted.metadata.to_dict(),
             )
@@ -742,7 +760,7 @@ class TaskQueue:
             bundle = advance_evidence_bundle(
                 previous,
                 lifecycle_state=lifecycle_state,
-                recorded_at=recorded_at if recorded_at is not None else time.time(),
+                recorded_at=_evidence_timestamp(recorded_at),
                 evidence_patch=redacted.value,
                 redaction_metadata=merge_metadata(
                     previous.redaction_metadata, redacted.metadata
