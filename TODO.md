@@ -1,5 +1,7 @@
 # TODO — Clade
 
+[Closed entries through 2026-12-14](docs/archive/TODO-2026-12-14.md)
+
 [Closed entries through 2026-12-13](docs/archive/TODO-2026-12-13.md)
 
 > **This file is the single source of open work.** An unchecked `- [ ]` here
@@ -23,25 +25,35 @@ Run `python3 configs/scripts/todo.py` for counts and source lines. Use
 then use `--archive YYYY-MM-DD` to move checked items to a new dated file.
 Review both files together. Checked parents with open children stay here.
 
-- [ ] 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
-  the two HTML comments with the keep/drop block drafted in the goal (main
-  thread only, under 2,000 characters). A test runs the real hook, and deleting
-  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
-  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
-- [ ] 🟠 **W2.1 Wait-guard, warn mode.** A PreToolUse Bash hook for the main
-  thread and headless workers, using W0.2's matcher. On a repeat of one target
-  (a background task's `.output`, a log `tail`, `gh pr checks` or `gh run
-  view`), or on a foreground `until`/`while … sleep` loop, it adds the matching
-  alternative: wait for the notice, Monitor, or `land-pr.py` and mainline-ci.
-  It keeps per-session state under the runtime directory and adds under 50 ms
-  per call; it fails open. Subagents keep `pre-tool-guardian.sh`'s 270 s rule.
-  Goal § [W2](docs/goals/2026-12-13-harness-friction.md#w2--agents-poll-instead-of-waiting-for-a-signal).
+Use `--lane all` to include nested work, even under checked parents.
+`--lane queue` shows the current order. `--lane owner` lists items marked
+**Owner** that require a decision, access or approval. `--lane evidence`
+lists **Evidence** items waiting for a sample, host or trigger. All other
+open work is in `--lane backlog`. Combine any filter with `--json` for the
+full text and line numbers. A parent can have children in other lanes.
+
+- [ ] 🔵 **`tests/test-ci-local.sh`'s mutants each rerun the whole suite up to
+  their first failure.** With the shared dispatcher
+  (`tests/lib/mutant-dispatch.sh`), its mutation phase is about 390 s of a
+  417 s run on a 32-core host: 195 mutants, 4 at a time, 7.9 s each on
+  average. `tests/test-sync-link-projects.sh` names, per mutation, the
+  sections that catch it (`MUT_ONLY`, `SLP_ONLY`), so each of its mutants runs
+  only those; the same here would cut the phase to the cost of the sections
+  each guard is checked in. Tried and not kept: running the slowest sections
+  last saved 137 mutant-seconds, but the two `--timeout` mutants got 61 s
+  slower each, because the case that catches them then came after the nvm
+  section's 30 s sleeps.
+- [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
+  rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
+  `kimi-usage`, the Claude Code statusline data) before a launch would move work
+  earlier.
 
 ## Needs the owner — reconciled 2026-11-06
 
-> Every open item in this file that an agent cannot finish without the owner: it
-> spends quota or money, needs a login or the owner at a machine, takes an
-> irreversible or outward step, or is a decision the text reserves for the owner.
+> This dated index covers work that needed the owner at the last review.
+> Run `python3 configs/scripts/todo.py --lane owner` for the current list.
+> These items may require quota, a login, access to a machine, an external
+> action or an explicit decision.
 > Each line names the item that tracks it. **Tick the checkbox there, not here**,
 > so this list stays an index and nothing is open in two places. Built
 > 2026-11-06: all 86 open items and the 39 owner or decision mentions inside
@@ -114,10 +126,6 @@ Review both files together. Checked parents with open children stay here.
 - Opt in to the reframe pilot (judge up to 8 of your own asks), or decline it:
   [§ 2026-11-09 Rieseberg ambition](#2026-11-09-rieseberg-ambition-follow-ups),
   "Pilot the reframe procedure by hand".
-- Should fast-run also hold a task whose failing steps are a strict subset of
-  its base's red steps, not only an exact match?
-  [§ 2026-11-28 fast-run (快跑) follow-ups](#2026-11-28-fast-run-快跑-follow-ups),
-  "A task that fails some of its base's red steps".
 
 **Needs the owner at a machine, a login, or an outward step**
 
@@ -140,18 +148,18 @@ Review both files together. Checked parents with open children stay here.
 
 ## GUI-first local web trial — 2026-11-02
 
-- [ ] Validate the new browser project/task flow with representative GUI users
+- [ ] **Owner** Validate the new browser project/task flow with representative GUI users
   and a real provider on a disposable repository. Browser fixtures prove the
   UI contract, not model execution, delivery or adoption. Include physical
   mobile/keyboard/screen-reader use and browser engines beyond Chromium.
-- [ ] Evaluate GUI installation/distribution after that trial. Current startup
+- [ ] **Owner** Evaluate GUI installation/distribution after that trial. Current startup
   remains `./orchestrator/start.sh`; a desktop package, hosted service and
   native-session observer are separate from the local GUI workflow. See
   [design decision](docs/design/gui-first-web.md).
 
 ## Codex plugin update compatibility
 
-- [ ] Retire the retained-cache workaround only after an upstream Codex release
+- [ ] **Evidence** Retire the retained-cache workaround only after an upstream Codex release
   preserves old session hook paths or atomically refreshes live hook engines.
   Related: [openai/codex#36605](https://github.com/openai/codex/issues/36605).
   Reproduce an update with two live threads: old hook and skill paths must remain
@@ -192,11 +200,11 @@ backlog.
       established is whether a second pass over the same scope, after fixes,
       returns near zero. Run it before claiming convergence.
 
-- [ ] **Conditional watch:** add Beads-style agent-filed note-to-self entries
+- [ ] **Evidence** **Conditional watch:** add Beads-style agent-filed note-to-self entries
   only when measured loop-runner cross-iteration context loss recurs.
   *Condition checked 2026-08-29: not triggered — no such loss has been measured
   since the watch was filed. Still waiting on evidence, not on work.*
-- [ ] **Conditional watch:** after one stable release reports zero compatibility
+- [ ] **Evidence** **Conditional watch:** after one stable release reports zero compatibility
   events, reject `worker_provider`/task `provider` inputs and rebuild SQLite
   without the historical `tasks.provider` column.
   *Condition checked 2026-08-29: **not evaluable as written.**
@@ -214,7 +222,7 @@ Both came out of reading Ng's *AI Engineering Skills Map* against this repo
 (journal entry in [PROGRESS.md](PROGRESS.md)). Neither is a defect; each is a
 choice with a real tradeoff, which is why they are recorded instead of built.
 
-- [ ] **Decide whether invariants deserve a declarative home.** The article's
+- [ ] **Owner** **Decide whether invariants deserve a declarative home.** The article's
   sharpest point for a tool that *runs* agents is that an agent makes tradeoff
   decisions silently and never reports having made one. This repo enforces
   plenty of invariants — `OWN_FILES`/`FORBIDDEN_FILES`, `worker_git_surface_guard`,
@@ -249,14 +257,14 @@ import cycles, zero CI failures in 30 runs. Nothing here was findable by
 re-running the gates.
 
 - [x] 🟡 Release drift — DONE 2026-09-02. v0.3.1 cut across every surface. The mcp-package half needed **five** sites, not one, including `SERVER_VERSION`, which is what the MCP server tells connecting clients. **No tag created — publishing is an operator decision.**
-  - [ ] Owner: tag and publish v0.3.1 (a `v0.3.1` tag on the release commit and a
+  - [ ] **Owner** Tag and publish v0.3.1 (a `v0.3.1` tag on the release commit and a
     GitHub release), or record that it stays untagged on purpose. Only v0.1.0 and
     v0.2.0 exist (checked 2026-11-06). Listed in § Needs the owner.
 - [~] 🔵 Orphan agents — **WON'T FIX.** "Referenced by no skill" is the wrong liveness test: agents are invocable directly, `paper-reviewer` is documented in `docs/how-it-works.md`, and `second-opinion-gemini` has contract tests. The same criterion would condemn `code-reviewer` and `type-checker`.
 
 **Opened by the same wave** — found while fixing the above, none of it in the original audit:
 
-- [ ] 🔵 **Decide whether a reaction should be able to stop a worker.** The
+- [ ] **Owner** 🔵 **Decide whether a reaction should be able to stop a worker.** The
       `abort` action maps to CRITICAL and dispatches no kill path, which is
       honest but not the original intent. Wiring one needs a worker-side
       contract first: what the task's status becomes, whether it is retried,
@@ -264,7 +272,7 @@ re-running the gates.
       string is enough evidence to end a run. Referenced from the comment at the
       top of `orchestrator/reactions.py`.
 
-- [ ] 🔵 Patrol reports are written and never read. `start.sh` writes `~/.claude/patrol-report-DATE.md` and nothing parses it back; `patrol_auto_ideas` was the flag for that missing ingestion and was deleted rather than left as a published lie. Re-propose with a real design.
+- [ ] **Owner** 🔵 Patrol reports are written and never read. `start.sh` writes `~/.claude/patrol-report-DATE.md` and nothing parses it back; `patrol_auto_ideas` was the flag for that missing ingestion and was deleted rather than left as a published lie. Re-propose with a real design.
       **INVESTIGATED 2026-09-08 — the premise is inverted.** Nothing reads the
       report because it has never once been produced: no
       `~/.claude/patrol-report-*.md` has ever existed on this host and no
@@ -281,10 +289,7 @@ re-running the gates.
       REMAINS YOURS TO DECIDE: whether patrol should run at all, given that it
       never has. If it should, the ingestion bridge is a few lines, not a
       pipeline.
-- [ ] 🔵 **`configs/scripts/start.sh` refuses to start at 95% disk use, as a
-  percentage of the volume.** On a 3.6 TB host volume that is 186 GB free (seen
-  2026-12-08). Consider an absolute free-space floor beside the percentage.
-- [ ] 🔵 **Kimi footer quota: upstream the payload, retire the spawn.** `/kimi-usage`
+- [ ] **Owner** 🔵 **Kimi footer quota: upstream the payload, retire the spawn.** `/kimi-usage`
       and `~/.kimi-code/hooks/statusline.sh` (2026-09-18) get plan usage through
       `kimi web`'s documented `GET /api/v1/oauth/usage`, which means the footer's
       background refresh boots a ~600 MB Kimi server for ~2 s up to every five
@@ -302,7 +307,7 @@ re-running the gates.
 
 ### Review of the review — 2026-09-02, second pass
 
-- [ ] 🟡 **Decide the shared vocabulary for rule domains.** Either constrain the
+- [ ] **Owner** 🟡 **Decide the shared vocabulary for rule domains.** Either constrain the
       rule format's domain field to `detect_domain`'s closed set (loses the
       specificity of `windows-remote-probe`), or give each rule both a free-text
       tag and a closed-set domain, or replace equality with a real similarity
@@ -325,16 +330,11 @@ claimed** — the CI-checklist gate was blind to the gate just added to it, the
 bump, and the checklist's own suite and gate counts had drifted. A control whose
 failure mode is silence needs a test that proves it can fail.
 
-- [ ] 🔵 `CLAUDE.md`'s redaction paragraph justifies withhold-don't-substitute with
-      "those patterns are fixed-count", which stopped being the reason when the
-      pattern gained `{n,}` quantifiers. The reason that survives inspection is
-      that a line-oriented sed cannot reach a PEM body and any partial mask still
-      persists part of a credential.
 - [ ] 🟡 Anthropic's documented fix for the other half of the prompt-cache miss —
       stagger a fan-out so the first response primes the shared prefix before
       the rest are sent — is not implemented. Only the system-prompt half is.
       Claude Code already does this inside its own Workflow runtime.
-- [ ] 🟡 Adversarial verification with N skeptics is measurably overspent:
+- [ ] **Owner** 🟡 Adversarial verification with N skeptics is measurably overspent:
       Terminal-Bench V2 puts pairwise verification at 73.1% with one judge and
       77.5% with sixteen. This session ran three refuters per finding. One
       better-calibrated verifier returning a score plus its evidence belongs in
@@ -359,26 +359,14 @@ failure mode is silence needs a test that proves it can fail.
 
 ## 2026-09-18 converge-loop 实战暴露的 loop-runner 缺陷（business/artifact 收敛 run 实录）
 
-- [ ] 🟡 goal 复选框无自动勾稽——6 迭代全程 "10 unchecked"，收敛只能靠人工核验后勾。score_and_write 应把已完成 work item 回写 goal（`_From:` 段对账），否则收敛判定恒为 not-done。
-- [ ] 🟡 loop 在任何 cwd 的 repo 原地跑 `pnpm build` 类门——会打断从该 checkout 服务的生产进程（本次直接把 companyOS 运行中构建的静态资产搞成 503）。goal/loop 文档应要求 worker 门在 worktree 或要求 lead 确认目标 checkout 非生产服务源；或在 loop_args 加 `--worktree` 默认。
-- [ ] 🟡 目标文件必须是 checkbox 列表——纯 prose goal 会让 supervisor 返回 0 任务（stuck_no_tasks）。loop_args 起步检查应直接报 "goal 无 - [ ] 项" 而非跑三轮空转。
-  Re-derived 2026-11-09 ([Rieseberg note](docs/research/2026-11-09-rieseberg-ambition.md#measured-baseline)):
-  10 zero-item iterations in 12 `loop.log`s on the author's host. The refusal cannot
-  ship alone: `start.sh`'s non-targeted mode feeds loop-runner `===TASK===` blocks,
-  checkbox-free by construction, so it needs a waiver flag (`--freeform`) that
-  start.sh passes there and /loop never adds on its own. And a targeted
-  `/start --goal '<one line>'` writes the bare string as the goal file, so
-  loop-runner can never converge and every such run ends `Targeted mode ended
-  INCOMPLETE` whatever it achieved. Wrapping the string as `- [ ] <goal>` fixes
-  that but changes when /start reports done, so it ships with this item, tested
-  against a stub loop-runner that records its argv.
+[Closed entries](docs/archive/TODO-2026-12-14.md)
 
 ## 2026-09-19 design-sense-as-rules follow-ups (PR feat/design-rules)
 
-- [ ] 🟡 `design-lint source` thresholds are the essay's numbers (4-px grid, ≤2 families, 4–6 sizes, 3–4 weights, ≤4 radii, ≤3 shadows, 400 ms, 16 px), not measured fire rates. Measured once on business/company-os (579 files): 643/1950 spacing off-grid (33%), 411 `transition-all` sites, 114/585 durations > 400 ms — a mixed tree, not a clean one. Run it on a tree the owner considers clean, record the WARN counts per check in the script docstring, and only then decide whether any WARN deserves a threshold rather than "each site needs a written reason".
+- [ ] **Owner** 🟡 `design-lint source` thresholds are the essay's numbers (4-px grid, ≤2 families, 4–6 sizes, 3–4 weights, ≤4 radii, ≤3 shadows, 400 ms, 16 px), not measured fire rates. Measured once on business/company-os (579 files): 643/1950 spacing off-grid (33%), 411 `transition-all` sites, 114/585 durations > 400 ms — a mixed tree, not a clean one. Run it on a tree the owner considers clean, record the WARN counts per check in the script docstring, and only then decide whether any WARN deserves a threshold rather than "each site needs a written reason".
 ## 2026-09-20 skill listing budget follow-ups
 
-- [ ] 🟡 `RESERVED_CHARS = 8000` (bundled skills always kept in full) was measured from one session on Claude Code 2.1.258. Re-measure after each Claude Code upgrade: run `claude -p ok --debug` on a 200k model and compare the "Skill listing over budget: N skills, K chars" line with `check-skill-listing.py --no-overrides`. (2026-09-20: still on 2.1.258, no re-measure needed; also pending when quota resets Sep 21 — a headless Haiku re-run of the 7 selection prompts against the trimmed listing, since the weekly limit blocked it today. The live install was verified arithmetically instead: `check-skill-listing.py --skills ~/.claude/skills --overrides ~/.claude/settings.json --usage ~/.claude.json` → fits, 0 dropped.)
+- [ ] **Owner** 🟡 `RESERVED_CHARS = 8000` (bundled skills always kept in full) was measured from one session on Claude Code 2.1.258. Re-measure after each Claude Code upgrade: run `claude -p ok --debug` on a 200k model and compare the "Skill listing over budget: N skills, K chars" line with `check-skill-listing.py --no-overrides`. (2026-09-20: still on 2.1.258, no re-measure needed; also pending when quota resets Sep 21 — a headless Haiku re-run of the 7 selection prompts against the trimmed listing, since the weekly limit blocked it today. The live install was verified arithmetically instead: `check-skill-listing.py --skills ~/.claude/skills --overrides ~/.claude/settings.json --usage ~/.claude.json` → fits, 0 dropped.)
   **2026-11-26: not re-measured as written.** No `claude -p ok --debug` run was made,
   so the "Skill listing over budget" line was not read on 2.1.331. Read instead
   from the `skill_listing` attachment of 20 sessions on 2.1.331 (9 headless): no
@@ -392,14 +380,14 @@ failure mode is silence needs a test that proves it can fail.
 
 ## 2026-09-20 pace-scale follow-ups
 
-- [ ] 🔵 **`claude-usage-watch.py:_elapsed_pct` hard-codes a 7-day period.**
+- [ ] **Evidence** 🔵 **`claude-usage-watch.py:_elapsed_pct` hard-codes a 7-day period.**
   Pointed at any longer window it clamps elapsed to 0, and `delta` silently
   collapses to raw usage% while `projected` reads 0 — an "ahead" badge painted
   the low-usage red. It cannot fire today because Claude Code's `seven_day`
   really is seven days, and `test_claude_usage_watch.py` pins the clamp so the
   trap is visible rather than latent. Take the period from the payload if a
   second window is ever surfaced there.
-- [ ] 🔵 **The Kimi month window's START is inferred, not read.** Kimi's
+- [ ] **Evidence** 🔵 **The Kimi month window's START is inferred, not read.** Kimi's
   `/api/v1/oauth/usage` returns only `usedRatio` and `resetAt` (verified
   2026-09-20), so `_month_period` assumes the window opened exactly one
   calendar month before the reset. That is right for a subscription renewing
@@ -409,27 +397,7 @@ failure mode is silence needs a test that proves it can fail.
 
 ## 2026-09-21 radar sweep follow-ups
 
-- [ ] 🟡 **Verify the 2026-09-21 sweep's four unrun changes on a machine with a
-  shell**, in this order: `bash tests/test-correction-pairing.sh` (worker gate,
-  §5b), `bash tests/test-hooks.sh` (secret-scanner note, needs python3),
-  `bash -n configs/scripts/radar-cron.sh` + a dry `--allowedTools` check
-  (`claude -p 'reply ok' --allowedTools "WebSearch,WebFetch(domain:arxiv.org)"`
-  must not treat the CSV as a prompt), then `./install.sh` so the deployed
-  copies under `~/.claude/` stop lagging the source. Until install.sh runs, the
-  live correction detector still records worker briefs and the live
-  secret-scanner still advises rotation.
-  **Partly closed 2026-09-28:** `install.sh` ran 2026-09-24 19:23 (deployed
-  `correction-detector.sh`, `secret-scanner.sh`, `radar-cron.sh` and
-  `skills/radar/SKILL.md` were byte-identical to source at the start of the
-  09-28 sweep), and `radar-cron.sh` is verified LIVE: the 09-28 cron log shows
-  ten FOLDED lines and that sweep's `WebSearch` calls succeeded. The two test
-  suites are still not known to have run, and the nine files are still
-  uncommitted in this tree.
-- [ ] 🔵 **`CLAUDE.md`'s description of `history.jsonl` predates #418.** Its
-  `revert-detector.sh` paragraph lists the fields written and omits `repo` and
-  `worktree`, and it does not say that `repeat` is now compared file by file on
-  the repository (it used to be true whenever any earlier revert in the project
-  named any file). Add both.
+[Closed entries](docs/archive/TODO-2026-12-14.md)
 
 ## 2026-09-28 radar sweep follow-ups
 
@@ -437,7 +405,7 @@ Digest: `~/.claude/research/radar-2026-09-28.md`. This sweep could search the we
 but could not execute `bash`, `python3` or `git`, so everything below that was
 built is written and **unrun**.
 
-- [ ] 🟠 **Run `/doctor prompt-audit` (Claude Code ≥ 2.1.283, 2026-09-25)
+- [ ] **Owner** 🟠 **Run `/doctor prompt-audit` (Claude Code ≥ 2.1.283, 2026-09-25)
   interactively over `~/.claude/CLAUDE.md`, `configs/CLAUDE.md` and the skills.**
   It flags stale paths, dead commands, contradictions and prompting patterns
   written for older models, which is the surface none of this repo's drift
@@ -455,7 +423,7 @@ built is written and **unrun**.
   and architecture overviews" (code.claude.com/docs/en/memory). Add this
   repository's own CLAUDE.md (90,726 chars) to the run. Why it matters now:
   `docs/research/2026-11-14-harness-weight.md`.
-- [ ] 🟡 **`pre-tool-guardian.sh` does not block fetch-and-execute** (`curl …
+- [ ] **Owner** 🟡 **`pre-tool-guardian.sh` does not block fetch-and-execute** (`curl …
   | sh`, `wget -O- … | bash`, `bash <(curl …)`), the execution step of the
   June 2026 agentjacking attack (a crafted Sentry event made Claude Code,
   Cursor and Codex run attacker code, 85% success across the agents tested). The
@@ -493,7 +461,7 @@ that was built has been run.
   --staged` without `--worktree`/`-W`, which change no file and should not
   match `REVERT_PATTERNS` at all (small: exclude in `rd_is_revert_segment` and
   the top-level match, with a test).
-- [ ] 🟡 **The compaction note's queued "owner's last words" must keep role
+- [ ] **Owner** 🟡 **The compaction note's queued "owner's last words" must keep role
   provenance (radar 2026-11-02).** Compaction Laundering (arXiv:2610.29869,
   2026-10-21) shows the risk. Harnesses that flatten turns into text labels let
   "an attacker who controls anything the agent reads … forge a user turn that
@@ -520,6 +488,7 @@ that was built has been run.
   - 11-01, server-infra: Halo's workflow should become a tool, because
     "不应该用AI操控浏览器处理的…速度慢…稳定性没法保证" ("it shouldn't be handled
     by AI driving a browser… slow… stability can't be guaranteed").
+  **2026-12-14** — 00d699fcc7 adds the read-only first slice. Run harness-usage.py --procedures=PROJECT_SLUG --since 30 for triples shared by three or more sessions. A seven-day Clade sample had only two eligible sessions. A with/without comparison is still needed before proposing a script.
 
   What we have and lack:
   - `prompt-tracker` notices a re-typed user brief.
@@ -534,11 +503,6 @@ that was built has been run.
   So any miner needs a with/without check before it proposes a script. First
   slice, read-only: cluster `Bash` command shapes per project across sessions,
   and list the sequences seen in 3+ sessions.
-- [ ] 🔵 **Four hook libs point shellcheck at a path that does not exist.**
-  `configs/hooks/lib/domain-detect.sh`, `force-push-walk.sh`,
-  `guard-shared-checkout.sh` and `typecheck.sh` carry `# shellcheck
-  source=SCRIPTDIR/lib/clade-git.sh`; from `lib/` it should read
-  `SCRIPTDIR/clade-git.sh`, as `repo-key.sh` does.
 ## 2026-09-23 artifact standard follow-ups (PR feat/artifact-skill)
 
 Study: [docs/research/2026-09-23-artifact-standard.md](docs/research/2026-09-23-artifact-standard.md).
@@ -546,7 +510,7 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
 (24 checks, `--survey`, `--self-test` with 19 pinned mutations),
 `configs/rules/artifact.md`, `/landscape` pointer, the internal exemplar page.
 
-- [ ] Confirm the publisher fix is LIVE, not only merged: a smoke page
+- [ ] **Evidence** Confirm the publisher fix is LIVE, not only merged: a smoke page
       submitted without a doctype was still served without one right after the
       merge, so the live checkout had not pulled. Re-run
       `artifact-lint.py --survey` once it has and confirm the failure share
@@ -557,20 +521,11 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
       now ordered Human TODO · Blockers · Now · Goal (it was Goal · Now · Human
       TODO · Blockers until 2026-11-22); ship the header in the protocol's page
       template.
-- [ ] Measure reading, not only structure: page-level reads from the hub's
+- [ ] **Evidence** Measure reading, not only structure: page-level reads from the hub's
       access logs, so "legible at a glance" becomes a behaviour, not a claim.
-- [x] Ship `/artifact` natively in the Codex plugin: today it sits in the
-      `specialized-opt-in-workflows` exclusion because its prompt leans on the
-      Claude-bundled `dataviz` / `artifact-diagramming` skills and on
-      `~/.claude/scripts/artifact-lint.py`; a native version bundles the lint
-      the way `/green` bundles `ci-local.py` and inlines the figure rules.
-      Verified 2026-12-13. #111 ships the native skill, figure reference
-      and lint scripts. The isolated plugin test in `test_codex_plugin.py`
-      runs them without a Claude installation.
-
 ## 2026-10-03 plugin validator pin follow-up
 
-- [ ] 🟡 **Resolve the plugin-root CLAUDE.md warning, then unpin the validator.**
+- [ ] **Evidence** 🟡 **Resolve the plugin-root CLAUDE.md warning, then unpin the validator.**
       `.github/workflows/validate-plugin.yml` installs Claude Code CLI 2.1.287
       because 2.1.288+ warns "CLAUDE.md at the plugin root is not loaded as
       project context" and `--strict` fails on it. The marketplace entry's
@@ -583,21 +538,7 @@ Shipped: `/artifact` skill + references, `configs/scripts/artifact-lint.py`
 
 ## 2026-10-03 local-gate findings (from the conversation-mode delivery)
 
-- [x] 🟡 **`ci-local.py` runs a workflow's global installs on the developer's
-      machine.** Forcing the Linux jobs on macOS ran `validate-plugin.yml`'s
-      `npm install -g @anthropic-ai/claude-code`, which created a second,
-      global `claude` under `/opt/homebrew` that nobody asked for (removed by
-      hand). A step that installs into global state should be skipped with a
-      reason, or redirected into a throwaway prefix, the way `actions/setup-python`
-      is already replaced by a cached venv.
-      Verified 2026-12-13. #278 gives ordinary installs a disposable prefix
-      per job. Explicit prefixes and nvm can still change host state. The
-      separate item “Two nvm shapes” tracks the remaining detection gaps.
-
-- [ ] 🟢 **`tests/test-correction-pairing.sh:285` fails on macOS only.** It
-      compares `ls … | wc -l` to `"1"`; BSD `wc` pads with spaces, so the suite
-      reports 1 failure on every Mac and none on Linux. Trim the count
-      (`| tr -d ' '`) like the rest of the file does.
+[Closed entries](docs/archive/TODO-2026-12-14.md)
 
 ## 2026-10-10 radar sweep follow-ups
 
@@ -634,6 +575,7 @@ Queued below: what was not built and why.
   the worker it records. Check: can a loop worker delete or rewrite its own
   `logs/loop/` evidence without breaking the chain verification somewhere a
   worker cannot touch?
+  **2026-12-14** — The shell loop writes ordinary logs. The separate orchestrator validates a digest chain in its task database. Its worker sandbox protects Git metadata. The 50 evidence and sandbox tests passed, but they establish no independent write barrier for the evidence store. An independent anchor remains open.
 
 ## 2026-10-12 radar sweep follow-ups
 
@@ -645,7 +587,7 @@ run without being able to run it: the same-command-edit probe signal, verified
 and landed 2026-10-16 in #124 (item under 2026-10-05 above). This run's
 uncommitted edits sat in the checkout of an unrelated branch for four days. Queued here:
 
-- [ ] 🟠 **`rule-effectiveness.sh` cannot fire — the domain vocabularies are
+- [ ] **Owner** 🟠 **`rule-effectiveness.sh` cannot fire — the domain vocabularies are
   disjoint.** `correction-detector.sh:304-320` records a miss only for a
   `rules.md` rule whose domain EQUALS the correction's `$DOMAIN`. `$DOMAIN`
   comes from `domain-detect.sh`'s 13 fixed values (frontend, backend, ml, cli,
@@ -672,6 +614,7 @@ uncommitted edits sat in the checkout of an unrelated branch for four days. Queu
   longer mentions it; `scorecards.jsonl` has not been written since 2026-03-19
   (its mtime). The separate auto-audit promotion versus `/audit` scheduling
   decision stays in that section.
+  **2026-12-14** — Choose the matching rule together with the shared vocabulary decision in Tech Debt before enabling the counter.
 - [ ] 🟡 **Promoted rules have no half-life.** 93 `[auto-promoted …]` lines in
   the global `~/.claude/CLAUDE.md` (462 lines). `/audit` retires a promoted rule
   only when a hook takes it over; `auto-audit.sh` archives `rules.md` lines
@@ -770,26 +713,6 @@ exposed two hooks that have delivered nothing (the command is now in
     unquoted arithmetic `<<` as a heredoc, and leaves a quoted `$( … )`
     unread, so `echo $'it\'s'; sleep 600` loses its warning. Warn-only, so a
     missed warning, not a missed block.
-- [ ] 🟡 **A batch worker that times out loses a patch that may already pass.**
-  `run-tasks-parallel.sh:376-409`: on exit 124 the next attempt runs `git
-  checkout . && git clean -fd`, and after the last attempt the task is
-  PERMANENTLY FAILED. The worktree is never checked. Field data ("Harness or
-  Model?", arXiv:2609.11987): 22 of 81 runs cancelled at the wall-clock ceiling
-  had already produced a passing patch. The batch runner has no per-task
-  verifier to check with (no `verify` field), so adding one is the design step;
-  the shadow checkpoint repo already preserves the state to check.
-- [ ] 🔵 **Redirect-written mutation probes still file as rejections.**
-  `rd_mutates_reverted_path` (`revert-detector.sh:270-297`) knows in-place
-  sed/perl/ruby, `python3 -c` and interpreter heredocs. It does not know `git
-  show REV:f > f; <tests>; git checkout -- f` or `echo … >> f`. A jq replay over
-  the whole `history.jsonl` finds 4 such records (2 in the 10-12 → 10-19 window,
-  one carrying a false `reverted_files`). The fix is to treat a `>`/`>>`/`tee`
-  whose target basename equals a reverted path as an edit. It is small, but not
-  built: the frequency is low and this run could not run the suite.
-  **Built 2026-10-26 on branch `radar/2026-10-26`, pending review** (see the
-  2026-10-26 section): the target must be the reverted PATH, not just its
-  basename, because `git show HEAD:src/app.py > /tmp/app.py` is a backup.
-
 ## 2026-10-22 Workflow efficiency audit follow-ups
 
 Audit of every Workflow run still on disk on aries: **316 runs, 3,646 agents,
@@ -826,7 +749,7 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
   `docs/research/2026-09-02-agent-orchestration-efficiency.md:7-8`, `:121`;
   `docs/research/README.md:74`; and `docs/configuration.md:159-161` if it still
   quotes them. Add the figures to `check-asserted-numbers.py`'s patterns.
-  - [ ] Owner: schedule the run ledger. Nothing has appended to it since the
+  - [ ] **Owner** Schedule the run ledger. Nothing has appended to it since the
     2026-10-24 seed (the weekly radar cron does not run it; checked 2026-11-06),
     and a week left unscheduled loses the rows the 30-day transcript cleanup
     deletes. Pick the one profile that owns it and run
@@ -834,28 +757,6 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
     Listed in § Needs the owner.
 ### Speed and cost levers (guidance plus hooks)
 
-- [ ] 🟡 **Foreground waits longer than 5 minutes expire the subagent prompt
-  cache.** Subagents get a 5-minute TTL only. 1,459 cache misses follow a gap over
-  300 s (median 585 s). They carry 548M of 1,342M cache writes (41%) and cost
-  $2,631 of $20,252 (13.0%). 82.5% of that cost follows a Bash `until …; do
-  sleep N; done` poll. Waits are 102.7 h, 38% of serial-stage agent time.
-  Fix: every blocking wait ≤ 270 s per Bash call (re-check, then sleep again), or
-  detach the job and end the agent once its result path is recorded. Put this in
-  the workflow guidance and in a warn-only PreToolUse Bash rule in
-  `pre-tool-guardian.sh` that fires only when the hook input has `agent_id`.
-  Estimated −$2.4k (−12%), or ~0.27 weekly caps a week. Do NOT set a 1-hour
-  subagent TTL: the 2x write premium cancels it on quota. — guidance half DONE
-  2026-10-23 (`configs/CLAUDE.md` § Adaptive Delegation, "Workflow scripts")
-  - [x] Hook half DONE 2026-10-23 — `pre-tool-guardian.sh` warns, never blocks, a
-    subagent call (agent_id) whose foreground wait can outlast 270 s within its
-    effective timeout, unless the environment sets the subagent TTL to 1 hour.
-    Replayed 16,043 of the 224,870 Workflow-subagent Bash calls on this machine
-    (2026-09-22 → 10-23; every one with an effective timeout over 270 s plus
-    2,000 sampled from the rest): it warned before 1,313 of the 1,655 foreground
-    calls that ran past 270 s, with 0 crashes and 0 changed deny/rewrite
-    verdicts. For the guidance half, which stays open: the detach must outlive
-    the agent (`nohup … &`), since 2.1.283 terminates a synchronous subagent's
-    run_in_background jobs at its final response.
 ### Silent failures (outcome)
 
 - [ ] 🟡 **Usage-limit nulls hide inside "completed" runs.** 90 agents (32
@@ -868,6 +769,7 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
   or 5-hour plus projected burn ≥ 100%, means defer or switch account. That gate
   would have deferred 77 of the 82 metered losses. Guidance half DONE
   2026-10-23 (`configs/CLAUDE.md` § Adaptive Delegation, "Workflow scripts").
+  **2026-12-14** — 6573d74ead closes the dashboard gap. Projected per-run burn remains unavailable. The current gate warns on recent readings.
   - [x] Prerequisite: `claude-usage-watch.py:28-29` read only the primary
     profile. Resolve it from `CLAUDE_CONFIG_DIR` and keep the 5-hour window.
     DONE 2026-10-23 — token, macOS Keychain item and cache now resolve from
@@ -886,31 +788,22 @@ tiering are real but unmeasured. Each needs a paired A/B before rollout.
     so a profile's cache can be arbitrarily old. Reject a cache whose `_at` is
     older than about 5 minutes, or refresh it by running the script without
     `--statusline-input`.
-  - [ ] An account swap inside one profile (a re-login to another account) can
+  - [x] An account swap inside one profile (a re-login to another account) can
     still show the previous account's reading: up to 5 minutes from the fresh
     cache, up to 7 days from the stale fallback when the API is down. The cache
     records no account. Store an account hash with it and drop a mismatch.
-  - [ ] Dormant layer, same blind spot: `orchestrator/server.py` reads
+    **2026-12-14** — #378 keys cached usage to account identity.
+  - [x] Dormant layer, same blind spot: `orchestrator/server.py` reads
     `~/.claude/usage-watch-cache.json` (:1131), `stats-cache.json` (:1048) and
     `projects/` (:1077) from fixed paths, ignoring `CLAUDE_CONFIG_DIR`. The
     :1131 reader also expects keys this cache never holds (`usage_pct`,
     `elapsed_pct`, `remaining_days`), so its pace is always 0; a path fix alone
     would not make it correct.
+    **2026-12-14** — 6573d74ead reads stats, transcripts and the real weekly window for the active profile. Profile and cache tests passed. The service remains dormant.
 ## 2026-10-23 committer push-target follow-ups
 
-Found while fixing committer's push target (it used to push a worktree branch
-to a differently named upstream such as `origin/main`). Not built in that fix:
+[Closed entries](docs/archive/TODO-2026-12-14.md)
 
-- [ ] 🟡 **A local gate is red whenever the gate host's installed kit differs
-  from the tree's loop and run-tasks scripts.** `tests/test-loop-env.sh` suite 13
-  compares 13 of those scripts with the host's installed `~/.claude/scripts` and
-  skips only when no kit is installed, as on a hosted runner. So a PR that
-  changes one fails as "deployed … DIFFERS from source" (#270's first gate on
-  castor, 2 of 232), and so does any head whose base is newer than the host's
-  kit (#278's merge head, 5 of 241, after main gained #269 and #270). #269,
-  #270 and #278 were re-gated with `--clean-home`. Make the parity check opt-in
-  (an install check, not a tree check), or skip it when the checkout is not the
-  installed source.
 ## 2026-11-05 context policy follow-ups
 
 Shipped in #175 (squash `1a3fdd6`) as one opt-in PR: `configs/context-policy.json`
@@ -938,7 +831,7 @@ The value comes from a fixed-behaviour replay (30 days to 2026-11-05, aries, bot
   "after" population is therefore sessions started after 2026-11-05T21:56:10Z (or after a
   `/autocompact 350k`), not every turn after that instant.
 
-- [ ] 🟡 **Run the measured trial on aries, then decide the default.** Baseline frozen and
+- [ ] **Owner** 🟡 **Run the measured trial on aries, then decide the default.** Baseline frozen and
   the policy enabled on 2026-11-05 (rollout state above), so evaluate no earlier than
   2026-11-12, counting only sessions started after the enable. 7 days minimum, 14 if
   any confidence interval spans a threshold. Expected volume: about 56 main and 264
@@ -984,29 +877,20 @@ The value comes from a fixed-behaviour replay (30 days to 2026-11-05, aries, bot
 
   Rollback is `./install.sh --no-context-policy` or `CLADE_CONTEXT_POLICY=off`,
   which removes only the value Clade owns; per user, `/autocompact auto`.
-- [ ] 🟡 **PR 3 — flip `enabled_by_default` to true, only after the trial passes.**
+- [ ] **Owner** 🟡 **PR 3 — flip `enabled_by_default` to true, only after the trial passes.**
   It then rolls out fleet-wide through `fleet-install.sh`. Update, in the same PR, the
   cases in `tests/test-context-policy-install.sh` that pin "a plain install writes
   nothing" against the shipped policy, and record the trial's numbers in the commit.
-- [ ] 🔵 **PR 4 — a lean `wf-analyst` agent type**, after a paired known-answer A/B
+- [ ] **Owner** 🔵 **PR 4 — a lean `wf-analyst` agent type**, after a paired known-answer A/B
   the size of the 2026-10-23 effort A/B. Upper bound on the saving about 5.5B tokens
   (at most 6.7%), an overestimate.
-- [ ] 🔵 **PR 5 — an agentType preflight suggestion**, only at 80% precision or
+- [ ] **Owner** 🔵 **PR 5 — an agentType preflight suggestion**, only at 80% precision or
   better on hand-labelled sites; a script-level rule would fire on 407 of 448 scripts.
-- [ ] 🔵 **PR 6 — Kimi k3 per-model override**, insert-if-absent
+- [ ] **Evidence** 🔵 **PR 6 — Kimi k3 per-model override**, insert-if-absent
   (`[models."kimi-code/k3".overrides] max_input_size = 350000`, compaction at
   297,500), when Kimi is used again and after a subagent simulation: the override
   also applies to k3 subagents.
-- [ ] 🟡 **`/model-research` re-verify step**, kept out of this PR to avoid an
-  mcp-package regeneration. Add to `configs/skills/model-research/prompt.md`: run
-  `python3 ~/.claude/scripts/context-policy.py status`; when Claude Code is newer than
-  `verified_through_cc_version`, re-verify the key's precedence and the trigger
-  formula (W − min(maxOut, 20000) − 13000) against
-  https://code.claude.com/docs/en/model-config with a throwaway `CLAUDE_CONFIG_DIR`,
-  then raise `verified_through_cc_version` — or, if the documented default is at or
-  below the cap, set `retire_from_cc_version` — in the same PR. model-research is in
-  `mcp-package/skills.list`, so run `configs/scripts/regen-mcp-package.sh` with it.
-- [ ] 🔵 **Upgrading Claude Code is an owner decision, not a Clade PR.**
+- [ ] **Owner** 🔵 **Upgrading Claude Code is an owner decision, not a Clade PR.**
   `DISABLE_AUTOUPDATER=1` on aries has no recorded reason, and Clade neither sets nor
   clears it. If the pin has none, dist-tag `stable` 2.1.311 adds per-model
   `/autocompact` (2.1.288), subagent frontmatter (2.1.296) and idle compaction
@@ -1015,7 +899,7 @@ The value comes from a fixed-behaviour replay (30 days to 2026-11-05, aries, bot
   **2026-11-26:** the host moved to 2.1.331 on 2026-11-23 with
   `DISABLE_AUTOUPDATER=1` still set in every profile and no reason recorded.
   `verified_through_cc_version` is still 2.1.283 (§ 2026-11-26 sweep follow-ups).
-- [ ] 🟡 **Re-verify the server-side window tier on every Claude Code upgrade.** In the
+- [ ] **Owner** 🟡 **Re-verify the server-side window tier on every Claude Code upgrade.** In the
   2.1.283 binary the window resolver checks `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then the
   settings key, then `clientdata` (a per-model window Anthropic sets per account,
   cached in the global config as `autoCompactWindowsCache` and as `rowan_thicket` in
@@ -1028,14 +912,9 @@ The value comes from a fixed-behaviour replay (30 days to 2026-11-05, aries, bot
   the cache names and the global-config location (`~/.claude.json`,
   `$CLAUDE_CONFIG_DIR/.claude.json`, the legacy `.config.json`) still hold, and update
   `server_tuning` before raising `verified_through_cc_version` past 2.1.288.
-- [ ] 🔵 **Still unverified:** 2.1.318 was read from the binary, never run; whether a
+- [ ] **Owner** 🔵 **Still unverified:** 2.1.318 was read from the binary, never run; whether a
   project-scope `.claude/settings.json` `autoCompactWindow` is honoured; compaction
   latency at 300–350K (the 97 s median was measured only near 967K).
-- [ ] 🟢 **Say "new sessions only" where the write happens.** `context-policy.py apply` prints
-  `set autoCompactWindow = 350000 …` and nothing about running sessions. Add one line: sessions
-  already running keep their window until restarted or given `/autocompact 350k`. Its test in
-  `tests/test-context-policy-install.sh` should assert the line on the write path only.
-
 ## 2026-11-05 idea-essay sweep follow-ups
 
 Digest (Chinese): `~/.claude/research/essay-sweep-2026-11-05.md`; 81 concepts appended to
@@ -1049,7 +928,7 @@ re-fetched and match. The repository facts in items 1–3 were re-checked by han
 Evidence across the set is thin: only Gorokh (one operator), Spolin (one project's activity),
 Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
 
-- [ ] 🟡 **Owner: three decisions left by `keep-sessions.py` (#191).** Listed in full under
+- [ ] **Owner** 🟡 **Three decisions left by `keep-sessions.py` (#191).** Listed in full under
   "Not done" in the item above. Time-sensitive: (1) whether to recover the pre-Step-1 records
   by matching `project` and `timestamp` against transcript time spans, a heuristic that can
   pick the wrong session; each day it waits, one more day of transcripts expires. Not
@@ -1092,25 +971,11 @@ Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
     "no denials in", "never triggered", "0 hits", "last fired … ago") and 12 near-misses it
     must allow. 16 input mutations turn it red. `docs/configuration.md` "Add a new hook" states
     the line. The M bullet above landed separately (#192).
-  - [ ] Owner: retire `doc-align-check.sh`? Its own retire-when condition is already met: it
+  - [ ] **Owner** Retire `doc-align-check.sh`? Its own retire-when condition is already met: it
     is async, so its `systemMessage` reaches nobody. Retiring a hook is the owner's call.
   - Caveats: zero fires never retires a preventive safety control, and only flags it for
     review. A 60-day window needs a ledger because transcripts are deleted at 30 days.
     Invocation is not behaviour change.
-- [x] 🔵 **Say how deeply each PR was read, and roll up what could not be verified.** Osmani,
-  *The Code Nobody Reads* (2026-09-28); Larson, *Speeding up code review with small-change*
-  (2026-10-17) and *adopting verification pattern* (2026-10-30): "That list is your roadmap".
-  34 of 34 recent Clade PRs had no reviewer but the author.
-  S: `create-pr` emits a fixed-enum `review depth:` line and a `could not verify:` line.
-  `/retro` rolls recurring could-not-verify items into the top three.
-  DONE 2026-11-06 (feat/pr-review-depth): `Review depth: none | skimmed | read-in-full` and
-  `Could not verify: none | <item>; <item>` in the PR template, `/create-pr` §4, `/delivery` §6
-  and `/ship`; `configs/scripts/pr-verification-gaps.py` (self-test, 31 mutations) is `/retro`
-  Step 2c, report only. Skeptic caveats kept: depth is labelled self-reported and checked against
-  forge reviews; a window where no PR states a line reads NOT MEASURED (Clade's 35 PRs in the 14
-  days to 2026-11-06 carry neither line yet).
-  - [ ] M, not done: split `outcome-scorecard.py`'s kept and fixed-forward rates by review depth.
-    Waits until merged PRs carry the line; until then every PR is "missing" and the split is empty.
 - [x] 🔵 **Unverified: these leads never got the skeptic pass (rank cap).** All three got a
   verify-first pass on 2026-11-06 and none was refuted. Only Jain (b) is open, queued for the
   owner's quota decision.
@@ -1137,7 +1002,7 @@ Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
     survives in any profile. The 15 legacy basename entries are not merged into the
     new `.project-path` entries. A path spelled with different case on two hosts
     gets one entry per spelling.
-  - [ ] Jain, *Are Harnesses Worth the Cost?* (martinfowler.com, 2026-10-13): a model-tier A/B for
+  - [ ] **Owner** Jain, *Are Harnesses Worth the Cost?* (martinfowler.com, 2026-10-13): a model-tier A/B for
     implement stages, extending the 10-23 effort A/B. Verify-first pass 2026-11-06: neither
     claim refuted. `bounded-implementer.md` said nothing about its verifier being read-only, and
     the ledger's 239,334 Workflow API calls were 98.2% Opus 5.5 with no implement stage ever
@@ -1149,7 +1014,7 @@ Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
       `test_native_delegation_agents.py` reads all three copies the runtimes load. It is an
       instruction, not a control: nothing blocks the write, and a path guard like wf-reader's
       would need the lead to hand the hook the verifier's paths.
-    - [ ] (b) QUEUED, waiting on the owner's quota decision. Nothing has run, because the A/B
+    - [ ] **Owner** (b) QUEUED, waiting on the owner's quota decision. Nothing has run, because the A/B
       spends subscription quota. Protocol and harness:
       `docs/research/2026-10-23-workflow-effort-and-reader-ab.md` § "Queued: model tier for
       implement stages". It replays 8 merged fixes with known answers, each repairing files its
@@ -1171,9 +1036,9 @@ Cursor (production A/B, n not given) and Jain (10 runs per arm) carry numbers.
     every flag again), pinned by `test_codex_orchestrate_recipes.py`. Still open: no check
     reached a model, because the checking Codex profile was logged out, so recall after resume
     is unobserved and the research row's "~4x tokens" stays unmeasured.
-    - [ ] Owner: log the checking Codex profile back in. Until then no
+    - [ ] **Owner** Log the checking Codex profile back in. Until then no
       `codex-orchestrate` resume check reaches a model. Listed in § Needs the owner.
-- [ ] 🔵 **Owner: the two macOS hosts of the local fleet list are not on the 2026-11-06
+- [ ] **Owner** 🔵 **The two macOS hosts of the local fleet list are not on the 2026-11-06
   kit.** `fleet-install.sh --apply` brought both Linux hosts to 4389fdb (VERIFIED).
   One macOS host asks for Touch ID on every connection, so it needs the owner at the
   machine; the other has no checkout at the path the fleet list gives. Until then the
@@ -1243,7 +1108,7 @@ items below include the code that keeps the next failure from being silent.
 
 **Open — transport and health (the failure above must not be silent again):**
 
-- [ ] 🟡 **82 memory files in 14 legacy store directories reach no session** —
+- [ ] **Owner** 🟡 **82 memory files in 14 legacy store directories reach no session** —
   11 directories with memories plus three index-only directories (11 + 3 = 14).
   Under `~/shared-nfs/claude-dotfiles/projects-memory/`, counting directories
   without `.project-path` and excluding `shenxingy-Clade` (folded into
@@ -1269,14 +1134,14 @@ items below include the code that keeps the next failure from being silent.
 
 **Open — memory hygiene:**
 
-- [ ] 🔵 **Codex is designing native memories** (openai/codex#12567, 2026-10-28 →
+- [ ] **Evidence** 🔵 **Codex is designing native memories** (openai/codex#12567, 2026-10-28 →
   11). Clade's Codex surface (`plugins/clade`, `~/.codex`) carries none today;
   when it ships, decide whether the synced project memory is exported to it or the
   two stay separate.
 
 **Open — rules:**
 
-- [ ] 🟡 **The manual half of the rules loop is not running.** `/audit` was invoked 0
+- [ ] **Owner** 🟡 **The manual half of the rules loop is not running.** `/audit` was invoked 0
   times in 30 days (harness-usage) while every session start says "37 older rules
   not shown — run /audit"; only the hook-side auto-audit runs (last 2026-11-04, "no
   changes needed"). Decide: make the auto-audit run the promotion step, or schedule
@@ -1287,25 +1152,8 @@ items below include the code that keeps the next failure from being silent.
 
 ## 2026-11-08 follow-ups from verifying the 2026-11-07 fleet
 
-Non-blocking findings from Claude's verification of the Kimi K3.1 Pro fleet
-(#204-#215). Every merged PR went in without them (#209 is still open for the
-owner); none is a regression on main.
+[Closed entries](docs/archive/TODO-2026-12-14.md)
 
-- [ ] 🟡 **The privacy notice for a tracked `history.jsonl` is invisible** (#214).
-  It goes only to `~/.claude/.sync-conflicts.log`, and `sync-health.sh` surfaces
-  only REFUSED lines from that file, so no session start shows it.
-- [ ] 🔵 **The `.corrupt` self-heal backup lives on tmpfs** (#205): the runtime
-  dir is cleared at reboot, and the backup goes with it.
-- [ ] 🔵 **Radar probe fallbacks are unpinned** (#206): no test pins `merge-tree`
-  against its fallback, and with no `origin/main` the probe compares against the
-  checked-out branch.
-- [ ] 🔵 **sync-health gaps** (#208): the per-probe budget clamp is unpinned; the
-  "cut short" wording; the `CLADE_SYNC_*` knobs are not in
-  `docs/configuration.md`. (A missing suite file now fails
-  `check-ci-checklist.py`: #276, 2026-11-25.)
-- [ ] 🔵 **Memory-staleness coverage** (#211): several `commit:` anchor spellings
-  are undocumented and untested; an anchor under a chmod-000 directory reports as
-  missing rather than unreadable; globs with literal brackets.
 ## 2026-11-09 ScientistTwo review follow-ups (#220, #221, loop attempt ledger)
 
 Read arXiv:2609.19644 (ScientistTwo) against `/loop` and `paper-reviewer`. Landed:
@@ -1313,7 +1161,7 @@ no-op tasks no longer check off goal items (#220), the loop's attempt ledger wit
 parking after 3 misses, and the `paper-reviewer` integrity audit (#221). Not done,
 deliberately:
 
-- [ ] 🟡 **`test-loop.sh` is red on macOS: 10 failures, 6 of them a test defect.**
+- [ ] **Evidence** 🟡 **`test-loop.sh` is red on macOS: 10 failures, 6 of them a test defect.**
   The "Task Parsing — New Format" section re-implements the prompt extractor
   instead of calling `get_task_prompt_new`. Its copy ends in GNU-only
   `sed -e '1{/^$/d}'`, which BSD sed rejects ("extra characters at the end of d
@@ -1322,22 +1170,14 @@ deliberately:
   `run_tasks_common.sh` and test the real function. The other 4: `state_write`
   and resume ×3 (not diagnosed), and `setsid not found` (macOS has no setsid; make it a
   skip with a printed reason, not a fail). Measured identical on clean `main`.
-- [ ] 🔵 **`node_verify` passes an iteration with no changed files** ("no
-  changes" → `passed: true`). Harmless for reconciliation since #220 gates per
-  task, but the verdict still reads as a check that ran. Report it as
-  `passed: null` with a reason instead, and check `_verify_passed` callers.
-- [ ] 🔵 **No exit reason for "every open goal item is parked".** Such a run ends
-  through the empty-plan detector (`stuck_no_tasks`) after 3 supervisor calls
-  that can only return `[]`. A distinct `attempts_exhausted`, checked before the
-  supervisor call, would save those calls and name the outcome. It touches
-  `_check_convergence`, the exit-code map, `generate_loop_report` and the docs.
-- [ ] 🔵 **Local `claude plugin validate . --strict` fails under Claude Code
+  **2026-12-14** — fa743afe90 uses the real parser and handles missing setsid. Diagnose state_write and resume on macOS.
+- [ ] **Evidence** 🔵 **Local `claude plugin validate . --strict` fails under Claude Code
   2.1.319** on every checkout, including clean `main`: a new warning that
   root `CLAUDE.md` is not loaded as plugin context, and `--strict` makes it an
   error. `check-cc-plugin-components.sh` also resolves 0 agents locally. The
   hosted job passed on #220 and #221, so it is version skew. Decide whether to
   pin the CLI in the workflow, or move root `CLAUDE.md` out of the plugin's view.
-- [ ] 🔵 **The Mac cannot run `ci-local.py`**: every job is `runs-on: ubuntu`, so
+- [ ] **Evidence** 🔵 **The Mac cannot run `ci-local.py`**: every job is `runs-on: ubuntu`, so
   it reports NOTHING RAN, and `~/.claude/fleet.conf` is absent on this Mac.
   aries was at load 84 on 32 cores, so #220–#222 used the hosted run as the
   gate. Either add a Linux host to this Mac's fleet config, or give `ci-local.py`
@@ -1351,7 +1191,7 @@ Read Felix Rieseberg's "How to be more ambitious" against Clade
 0 confirmed gaps, persuasion text declined on evidence. Conditional watches, not
 open work:
 
-- [ ] 🔵 **Anti-hack sentence in the /loop Tier 2 worker rule** ("if the target
+- [ ] **Evidence** 🔵 **Anti-hack sentence in the /loop Tier 2 worker rule** ("if the target
   looks infeasible or a test looks wrong, say so in `.claude/skipped.md`; do not
   hard-code or edit the check" — the wording that took Sonnet 4.5 from 53% to
   20% on impossible tasks, outside Claude Code). Not added: no Clade incident,
@@ -1360,13 +1200,13 @@ open work:
   signal on a /loop worker diff (instruments from #189, never yet exposed to a
   run). Measure as an A/B on Clade's own runs judged by the holdout, never by
   self-report.
-- [ ] 🔵 **/iloop `--verify-cmd`**: reopen at the first transcript showing
+- [ ] **Evidence** 🔵 **/iloop `--verify-cmd`**: reopen at the first transcript showing
   `iloop: Completion promise matched` (0 across 41 project dirs on 2026-11-09).
   A verify command stored where the model can edit it is not an outside judge.
-- [ ] 🔵 **Loop-outcome reader** (exit reasons, zero-item iterations and gaming
+- [ ] **Evidence** 🔵 **Loop-outcome reader** (exit reasons, zero-item iterations and gaming
   signals across the fleet's `loop.log`s). Build after 10 or more real /loop
   runs post-#189; today it would report over a zero denominator.
-- [ ] 🔵 **Pilot the reframe procedure by hand before building a skill.** The
+- [ ] **Owner** 🔵 **Pilot the reframe procedure by hand before building a skill.** The
   owner opts in per ask by naming the note. Population: the owner's next 8 asks
   of about an hour or more of agent work that end in something checkable or a
   decision. Per ask, log outside the repo (`~/.claude/research/reframe-pilot.md`):
@@ -1384,14 +1224,7 @@ Read Anthropic's "The components of agent memory" against Clade
 1 survived (per-agent Workflow scratch, fixed in the template). Clade's own memory
 was reconciled by hand the same day (12 of 32 files defective). Mostly conditional:
 
-- [ ] 🟡 **Re-audit Clade's project memory on 2026-12-09.** Same method as the
-  2026-11-09 baseline (every topic file and index line against repo HEAD and both
-  CLAUDE.md files; 12 of 32 files, 8 of 32 index lines defective, roughly ten
-  weeks of drift). **Build** a scheduled reconcile (a cron'd headless run of the
-  native dream prompt, one profile, one host) if 4 or more files are defective
-  again; otherwise keep a monthly hand pass. Close the item if the native flag has
-  opened by then (next item).
-- [ ] 🔵 **Tripwire: native auto-dream turns on.** Any `.claude.json` whose
+- [ ] **Evidence** 🔵 **Tripwire: native auto-dream turns on.** Any `.claude.json` whose
   `cachedGrowthBookFeatures.tengu_onyx_plover.enabled` is true (`jq
   '.cachedGrowthBookFeatures.tengu_onyx_plover' ~/.claude.json
   ~/.claude-profiles/*/.claude.json`; all 5 read false on 2026-11-09). Then decide: (a) `MEMORY.md`
@@ -1409,25 +1242,11 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
   stamp (BSD and GNU both take `touch -t`). Not built: no outcome measured — a
   2-day warning still says "verify". Reopen if a session acts on a recalled note
   that the true age would have flagged.
-- [ ] 🔵 **`memory-staleness.sh` reads the wrong memory dir for 120 of 463
-  sessions (26%).** It resolves `dirname(transcript)/memory`; Claude Code resolves
-  the canonical git root, so a session started in a subdirectory checks a dir that
-  is not the one it loads. Its parser also matches `anchors:` only at column 0,
-  while 939 of 980 store files carry the native nested `metadata:` block. Both
-  latent: 0 of 980 memories declare anchors. Fix both before anything starts
-  writing anchors.
 - [ ] 🔵 **832 of 1,122 index lines across 59 store indexes run past ~150
   characters**, the native prompt's own guide; none of the 59 is near either cap
   (largest 97 lines, 17,778 characters). Clade's was trimmed by hand; the rest is
   each project's own. Watched by `sync-health.sh` at 80% of the cap.
-- [ ] 🔵 **Workflow scratch collisions — re-measure.** Baseline: 26 full-file
-  Writes onto a file another live agent of the same run had written, in 24 of 560
-  multi-agent runs (2026-10-08 → 11-09). The template now says (#228) to name each
-  agent's sub-directory. Re-count over runs started after the template reaches the
-  installed global file; if concurrent same-path Writes do not fall toward 0, add
-  a report-only warning to `check-workflow-script.py` (the preflight hook), which
-  is the layer that reads the script.
-- [ ] 🔵 **Unverified, from the completeness critic:** 5 path-keyed store dirs (81
+- [ ] **Evidence** 🔵 **Unverified, from the completeness critic:** 5 path-keyed store dirs (81
   notes) without `.migrated-to` duplicate a repo-keyed dir and have no link on
   this host; their `.project-path` prefixes look like another machine's. Check
   `sync-link-projects.sh --dry-run` on that machine before calling it a defect.
@@ -1440,7 +1259,7 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
 
 ## 2026-11-12 Kimi bridge follow-ups (#231, #232, skill scan + view)
 
-- [ ] 🔵 **`stop-check.sh` under headless `kimi -p` workers.** Kimi's single Stop
+- [ ] **Evidence** 🔵 **`stop-check.sh` under headless `kimi -p` workers.** Kimi's single Stop
   continuation could nudge a dispatched worker to commit despite a "do not commit"
   brief. Not observed in the Kimi worker runs of 2026-11-12. Candidate: return early
   under `CLADE_WORKER_TASK_ID`, as `correction-detector.sh` already does.
@@ -1449,7 +1268,7 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
   output could be queued and delivered on the next prompt. Unbuilt. Its precondition
   is met: the path-scoped channel survived its re-measure (2026-11-16, and again on
   Claude Code 2.1.331 on 2026-11-26), so the port can be designed.
-- [ ] 🔵 **Upstream: print-mode subagents time out at 0 ms. Fixed on kimi-code
+- [ ] **Evidence** 🔵 **Upstream: print-mode subagents time out at 0 ms. Fixed on kimi-code
   main, in no stable release yet.**
   `applyPrintModeConfigDefaults` fills `subagent.timeoutMs` with 0, and the Agent
   tool arms `setTimeout` with it. A 2026-11-12 search of MoonshotAI/kimi-code
@@ -1497,15 +1316,7 @@ was reconciled by hand the same day (12 of 32 files defective). Mostly condition
       before retiring anything here.
     - **Clade is not affected.** Its workaround is a `config.toml` value, which
       print defaults keep.
-- [ ] 🔵 **Hand-launched Kimi workers trip the correction detector.** A `kimi -p`
-  worker started outside `run-tasks-parallel.sh` has no `CLADE_WORKER_TASK_ID`, so
-  `correction-detector.sh` reads its brief as an owner prompt. On 2026-11-13 a
-  review brief containing "wrong" was written to `~/.claude/corrections/history.jsonl`
-  as an explicit correction (session `session_e995a546…`). The worker then obeyed
-  the injected "record the lesson" note and wrote a project-local
-  `.claude/corrections/rules.md`. Candidate: have whatever launches a Kimi worker
-  export `CLADE_WORKER_TASK_ID`, or have the Kimi adapter mark `-p` sessions.
-- [ ] 🔵 **Unverified live:** the single Stop continuation, interactive-TUI rendering of
+- [ ] **Owner** 🔵 **Unverified live:** the single Stop continuation, interactive-TUI rendering of
   `<hook_result>`, a hand-typed `/skill:<name>` for a hidden skill in the TUI (print
   mode does not parse it), the skill view under Git Bash on Windows (symlinks), and a
   real Python 3.9 install (only simulated by hiding `tomllib`). `clade-explorer`'s
@@ -1526,13 +1337,13 @@ only and for nothing to be deleted; every item here proposes, none removes.
   `skill-suggest` 86, `workflow-preflight` 68, `prompt-tracker` 41; the Stop
   prompt hook judged 3,140 turn ends. A fire is not an effect. Label each one
   first, then put the preference ones into the half-life ablation as an arm.
-- [ ] 🔵 **State each instruction once.** The project CLAUDE.md says the general
+- [ ] **Owner** 🔵 **State each instruction once.** The project CLAUDE.md says the general
   rules are "NOT repeated here", then repeats the 1500-line cap with the reason
   the global file retired ("Read tool default = 2000 lines"); the
   `pipeline()`-over-`parallel()` rule is in both files. Left for the owner's
   `/doctor prompt-audit` pass rather than edited here, because the owner asked for
   no deletions in this round.
-- [ ] 🔵 **Move the Workflow-script rules behind progressive disclosure.** 2,853
+- [ ] **Owner** 🔵 **Move the Workflow-script rules behind progressive disclosure.** 2,853
   chars of them sit in the always-loaded global file (`configs/CLAUDE.md`
   § Adaptive Delegation) and matter only while a Workflow script is written.
   Clade already has a narrower channel: `workflow-preflight.sh` runs on every
@@ -1540,7 +1351,7 @@ only and for nothing to be deleted; every item here proposes, none removes.
   preflight fires after the script is written, not before, so rules that shape the
   script's design would arrive late; and the project CLAUDE.md "Code Rules" section
   points at the current location.
-- [ ] 🔵 **Re-run the harness-weight check at the next frontier model release.**
+- [ ] **Evidence** 🔵 **Re-run the harness-weight check at the next frontier model release.**
   Anthropic: "when a new model lands, it is generally good practice to
   re-examine a harness, stripping away pieces that are no longer load-bearing to
   performance and adding new pieces". Re-measure the always-loaded total
@@ -1552,7 +1363,7 @@ only and for nothing to be deleted; every item here proposes, none removes.
 `configs/codex-hooks/decision-to-codex.sh`. These are what #239 could not verify,
 or chose not to build.
 
-- [ ] 🟡 **Owner: trust the ten hooks with `/hooks`, then watch one live session.**
+- [ ] **Owner** 🟡 **Trust the ten hooks with `/hooks`, then watch one live session.**
   `install.sh` writes no trust state, so Codex skips the hooks until they are
   reviewed (`codex-rs/hooks/src/engine/discovery.rs:915-926` at `rust-v0.169.0`).
   Since 2026-11-14 they are installed on aries, castor and lynx. Trust is kept
@@ -1562,18 +1373,12 @@ or chose not to build.
   `--dangerously-bypass-hook-trust`, so the installed wiring has not yet run under
   real trust. Acceptance: in a trusted session a `.ruff.toml` write is denied, and
   a turn that ends on an unclean tree gets one Stop continuation.
-- [ ] 🔵 **A reinstall re-adds a Clade group the user deleted.**
-  `codex-hooks-merge.py` appends every Clade group it does not find and keeps no
-  record of a deliberate removal. The Kimi merger (`_kimi_hook_present` in
-  `install.sh`) does the same. The context policy already solves this shape: it
-  records ownership in `~/.claude/.clade-context-state.json` and does not re-add a
-  key the user deleted.
-- [ ] 🔵 **Four ported hooks are verified hermetically only:** `correction-detector`,
+- [ ] **Owner** 🔵 **Four ported hooks are verified hermetically only:** `correction-detector`,
   `revert-detector`, `memory-sync` and `session-end-cleanup`. A live Codex run
   would write test records into the owner's correction history and sync store,
   and a scratch `HOME` loses the Codex login. Needs a way to point those writes at
   scratch paths for one live run.
-- [ ] 🔵 **macOS untested.** `tests/test-codex-hooks.sh` has run only on Linux. The
+- [ ] **Evidence** 🔵 **macOS untested.** `tests/test-codex-hooks.sh` has run only on Linux. The
   adapter and the merger target bash 3.2 and a BSD userland like every shipped
   hook; run the suite on the Mac before calling that true.
 
@@ -1608,14 +1413,14 @@ across the 1,500 transcripts written since (70 main sessions, the rest
 subagents; both profiles), and `skill-suggest.sh` has delivered
 (43 "Test file edited" alone).
 
-- [ ] 🟡 **Owner decision: remove the PreCompact `precompact-state-save` prompt
+- [ ] **Owner** 🟡 **Owner decision: remove the PreCompact `precompact-state-save` prompt
   hook?** The 10-26 sweep removed it: a prompt hook is a single-turn evaluation
   with no tools, yet it asks the model to "use the Write tool", and 0 of 25
   restores (2026-09-18 → 10-26) carried its schema. Its removal and the
   `test-hooks.sh` guard that pins the absence are on the local branch
   `radar/2026-10-26` only. Not landed, because it deletes a shipped hook. Say
   "remove it" and it lands as its own PR; "keep it" retires this item.
-- [ ] 🟠 **Put what the user asked into the compaction note, mechanically.**
+- [ ] **Owner** 🟠 **Put what the user asked into the compaction note, mechanically.**
   The note now stops misdirecting but still carries no task. Compact-Bench
   (arXiv:2610.31710, 2026-10-22): "LLM summaries retain at most 16.0% of
   recurring details, compared with 79.1% for mechanical extraction".
@@ -1655,7 +1460,7 @@ subagents; both profiles), and `skill-suggest.sh` has delivered
   change: `tests/evals/stop_completeness_eval.py` with the final assistant
   message withheld vs shown. Withholding would need a command or agent hook
   that builds its own view.
-- [ ] 🔵 **`skill-suggest.sh` now delivers; measure its precision.** Since
+- [ ] **Evidence** 🔵 **`skill-suggest.sh` now delivers; measure its precision.** Since
   #139, 2026-10-19 → 10-26: 43 "Test file edited", 31 frontend-design, 25 "/cso",
   19 "install.sh", 7 "/seo schema". Two misfires seen in this run, both
   mechanical: `tests/test-hooks.sh` got "Schema markup edited" because its body
@@ -1676,7 +1481,7 @@ Landed 2026-11-17 after review:
 
 Queued, not built:
 
-- [ ] 🟡 **The Bash tool runs zsh on aries, and agents write bash.** Main-thread
+- [ ] **Owner** 🟡 **The Bash tool runs zsh on aries, and agents write bash.** Main-thread
   transcripts on this host (5 config dirs, retained ≤30 days, text mentions not
   excluded): 146 contain `no matches found:` (zsh NOMATCH on an unmatched glob) and
   88 contain `(eval):N: ===== not found` (zsh EQUALS expansion of an unquoted
@@ -1702,12 +1507,12 @@ Queued, not built:
   A narrower plan than a week on `/bin/bash`: an opt-in
   `[[ -n $CLAUDECODE ]] && setopt NO_NOMATCH` in `~/.zshenv`. In a throwaway
   `ZDOTDIR` it passed an unmatched glob through only when `CLAUDECODE` was set.
-- [ ] 🔵 **Did the reworded rm refusal change what the next calls do?** It now names
+- [ ] **Evidence** 🔵 **Did the reworded rm refusal change what the next calls do?** It now names
   its target and what is not refused, and keeps its first sentence so
   `friction-rank.py` still groups it. Gorokh records a guard whose added guidance
   bought nothing; at the next radar, compare the refusal's next-3-calls before and
   after this change rather than assume it helped.
-- [ ] 🔵 **macOS `$TMPDIR` is still refused.** `/var/folders/…/T/<x>` falls under
+- [ ] **Evidence** 🔵 **macOS `$TMPDIR` is still refused.** `/var/folders/…/T/<x>` falls under
   `/var` in the depth rule. Not measured on the Mac; exempt it the way `/var/tmp` is
   if its transcripts show the refusal.
 
@@ -1718,22 +1523,7 @@ Digest: `~/.claude/research/radar-2026-11-16.md`. Weekly cron run on branch
 above the newest section, not at the end of the file, because every earlier
 radar branch conflicts with `main` in TODO.md (see the first item).
 
-- [x] 🟠 **Radar branches go stale on TODO.md within a week.** `radar/2026-10-26`,
-  `radar/2026-11-02` and `radar/2026-11-09` are unlanded, and all three conflict
-  with `main` in TODO.md (`radar-branch-state.tsv`, upkeep 2026-11-16). Their
-  fixes keep reappearing as live friction. In Lane D for the 30 days to
-  2026-11-16, the catastrophic-rm refusal recurs in 21 discovery and 6 held-out
-  sessions, and `pkill` exit 144 in 13 and 2. Both fixes sit on
-  `radar/2026-11-09`. Cheapest structural change: radar stages its TODO
-  additions as `.radar-staged/todo-append-<date>.md`, as it already does for
-  the ledger, and the lander appends them, so a branch carries code and tests
-  only. Not built here: it edits `radar-cron.sh` and its test, which
-  `radar/2026-11-02` also changes.
-  Verified 2026-12-13. #394 stages additions and folds them once with
-  `radar-cron.sh --land`. All 91 radar tests passed, including direct edits
-  and replay. This changes future sweeps and makes no claim about old branches.
-
-- [ ] 🟡 **Build a plateau sampler if the "no sawtooth" correction recurs.** Four
+- [ ] **Evidence** 🟡 **Build a plateau sampler if the "no sawtooth" correction recurs.** Four
   owner corrections in five weeks, across two projects, asked for steadily
   saturated CPU and memory (correction history, 2026-10-12 → 11-12). The compute
   skill gained a "Check the plateau once it runs" step on `radar/2026-11-16`,
@@ -1824,7 +1614,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   prompts" in § 2026-09-20 skill listing budget. It spends quota, so opt-in.
 **Gemini** (sweep note §3)
 
-- [ ] 🔵 **`second-opinion-gemini` cannot produce an answer on any host.** There is
+- [ ] **Owner** 🔵 **`second-opinion-gemini` cannot produce an answer on any host.** There is
   no `gemini` binary on the author's host, the skill logs in through a path Google
   no longer serves, and headless Gemini CLI 0.70.0 exits 55 in an untrusted folder
   (it needs `--skip-trust` or `GEMINI_CLI_TRUST_WORKSPACE=true`). Unattended runs
@@ -1857,13 +1647,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   text`. Neighbours: the items 'Most "explicit corrections" are not
   corrections', 'Promoted rules have no half-life' and 'Corrections never become
   checks'.
-- [ ] 🔵 **fast-run's `os.killpg` may leave a codex 0.172.0 shell-tool command
-  running.** #390 found that codex-cli 0.172.0 runs shell-tool commands in their
-  own session, and fixed `codex-orchestrate`'s cancel to signal every session
-  under the wrapper. `signal_job` in `configs/scripts/fast_run_procs.py` still
-  signals only the job's process group, so a stopped Codex worker can leave such
-  a command alive. Signal every session under the job, as #390 does.
-- [ ] 🔵 **Reviewer recall is unmeasured.** `outcome-scorecard.py` over the 60 days
+- [ ] **Owner** 🔵 **Reviewer recall is unmeasured.** `outcome-scorecard.py` over the 60 days
   to 2026-11-26: 167 of 167 merged PRs had no non-author review, so AI review is
   the only review. A `review-recall.py` would run three independent reviewers on
   the bug-introducing diff of each curated (bug PR, fix PR) pair and count it
@@ -1873,23 +1657,23 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   fixed-forward rows: 45 of the 98 fixed-forward flags share only Markdown paths.
   arXiv:2611.33639: on 90 agent-written patches, 55 of them wrong, every reviewer
   effort setting accepted at least 45% of the wrong ones. Opt-in spend.
-- [ ] 🔵 **Re-verify the Kimi Stop-hook port on 2.7.3 or later.** kimi-code 2.6.3
+- [ ] **Evidence** 🔵 **Re-verify the Kimi Stop-hook port on 2.7.3 or later.** kimi-code 2.6.3
   (2026-11-17, pull 4995) fixed external Stop hooks not running after each reply.
   `docs/kimi.md` marks `stop-check.sh` "ported with adaptation" against 2.6.0, and
   the author's host runs 2.7.3, so the hook now really fires. In a scratch
   repository, check that it blocks once, the circuit breaker holds and nothing
   loops; then refresh the version in `docs/kimi.md`. Related: "`stop-check.sh`
   under headless `kimi -p` workers" (§ 2026-11-12 Kimi bridge).
-- [ ] 🔵 **The cheap Codex agents are pinned to `gpt-5.6-luna`.** In the model
+- [ ] **Owner** 🔵 **The cheap Codex agents are pinned to `gpt-5.6-luna`.** In the model
   catalog Codex 0.172.0 fetched on 2026-11-26 it still has `multi_agent_version:
   v1` and no upgrade target; `gpt-6-luna` has v2. Compare cost and pass rate on a
   few bounded tasks before changing
   `configs/codex-agents/clade_cheap_{worker,explorer}.toml`.
-- [ ] 🔵 **Watch: never name `PreSkillShellCommand` in `settings-hooks.json` until
+- [ ] **Evidence** 🔵 **Watch: never name `PreSkillShellCommand` in `settings-hooks.json` until
   every machine runs Claude Code 2.1.332 or later.** The 2.1.332 changelog: on
   2.1.331 and older "a settings file naming it opens a dialog at start". No Clade
   skill uses an inline `!` shell command today (grep: 0).
-- [ ] 🔵 **`configs/context-policy.json` `verified_through_cc_version` is still
+- [ ] **Owner** 🔵 **`configs/context-policy.json` `verified_through_cc_version` is still
   2.1.283.** The host runs 2.1.331 since 2026-11-23, and the trigger formula and
   the window precedence were not re-read in the 2.1.331 binary. Run the
   re-verification in "`/model-research` re-verify step" and "Re-verify the
@@ -1898,7 +1682,7 @@ and the reviews of the units the sweep closed. Each item names its evidence.
 
 **Path-scoped rule channel** (sweep note §2)
 
-- [ ] 🔵 **Probe whether a Workflow agent with `isolation: "worktree"` gets
+- [ ] **Owner** 🔵 **Probe whether a Workflow agent with `isolation: "worktree"` gets
   user-level rules natively.** Changelog 2.1.161 fixed Workflow agents spawned that
   way. At a recount, 887 of 1,296 hook deliveries on 2.1.331 were in hand-made
   worktrees outside the session's primary directory, where the native loader does
@@ -1908,111 +1692,22 @@ and the reviews of the units the sweep closed. Each item names its evidence.
 
 **Guardian** (found in this batch's reviews, 2026-11-26)
 
-- [ ] 🟡 **On macOS the guardian's force-push walk still outlasts the timeout.**
+- [ ] **Evidence** 🟡 **On macOS the guardian's force-push walk still outlasts the timeout.**
   Under BSD awk a large command takes over 15 s; 3 of the 22 scale cases were
   red on a macOS host during #421. The large-command cases now run under mawk on
   Linux only, so no gate measures the Mac path. Time the walk under BSD awk and
   make it linear there too, or pin the bound per awk.
-- [ ] 🔵 **The pkill self-match rule refuses a bracket pattern.**
-  `pkill -f "[g]ate-x"` is refused when a later `pgrep -af "[g]ate-x"` repeats the
-  pattern, although a bracket pattern cannot match its own command line: the rule
-  counts occurrences of the literal pattern. It should ask whether the pattern, as
-  a regex, matches the command text. Over-blocking, so friction, not a hole.
-
 **Merging** (found landing this batch, 2026-11-26)
-
-- [ ] 🟡 **Two PRs each green on its own head crossed a size limit together,
-  twice in one hour, and nothing tested main after either merge.** #293 and
-  #296 put `configs/CLAUDE.md` 80 bytes over the ceiling #296 had just
-  measured; #290 and #298 put `tests/test-kimi-hooks.sh` at 1,577 lines. Each
-  was gated on its exact head and merged within minutes of the other, and
-  `land-pr.py` checks only that the merge is textually clean. Main stayed red
-  until the next unit's gate failed on it; fixed forward by #300.
-  Two parts:
-  1. **No post-merge run for this repository.** Decided 2026-11-27: none is
-     needed while Clade is public. Hosted CI runs on every push to main at no
-     cost here, so it is the post-merge test, and it went red on each of the
-     eleven bad pushes of 2026-11-26. Nothing watches those runs, though: that
-     red main was noticed when the next unit's gate failed on it. #306 now
-     refuses the merges that caused it. A local `mainline-ci` timer would add
-     its bisect and a status other runs can check. Install
-     `configs/templates/mainline-ci.{service,timer}.example` if the repository
-     goes private, or if a red main ever needs bisecting faster than by reading
-     the merges since the last green run.
-  2. **Limits that sum across PRs.** DONE 2026-11-27: `land-pr.py` runs the
-     merge result's `.claude/merge-check.sh` in a throwaway worktree before
-     merging (exit 22 on a failure); Clade's runs the five drift gates,
-     `test_conventions.py` and `test_codex_plugin.py`, about 3 s. Replayed on
-     the three pairs that kept main red for 2 h 44 min on 2026-11-26 (a third
-     pair took `tests/test-hooks.sh` to 1,503 lines), it refuses all three.
-  3. **A stack landed by squash can duplicate a block.** Landing the fix
-     first, with each dependent branch merging the fix branch before its gate,
-     left one dependent with #298's `docs/kimi.md` uninstall paragraph twice:
-     git saw it added once through the squashed main and once through the
-     branch's own history. Its gate would have passed, since no check reads
-     prose twice. It was caught by diffing the branch against main for files
-     the PR never meant to touch. `land-pr.py` could make that check: name
-     each path the head changes against the merge base that no commit
-     unique to the branch touches.
 
 **Tooling residue** (found in this batch's reviews and gates)
 
-- [ ] 🔵 **The Codex plugin's `+codex.<stamp>` was not refreshed after its
-  generated content changed.** `plugins/clade/.codex-plugin/plugin.json` reads
-  `0.3.1+codex.20261208224433`, and generated plugin skills changed after that
-  (#404's artifact-lint, #409's leftovers). The stamp busts the Codex plugin
-  cache, so installed plugins may keep the old text. Refresh it, and consider
-  having `regen-codex-plugin.py --check` fail when generated content changed
-  under an unchanged stamp.
-  Refreshed to `0.3.1+codex.20261214030029` with the execution queue.
-  The optional automated drift check remains open.
-- [ ] 🔵 **`pytest_report.force_verbose` can split an interpreter path.** It inserts
-  ` -v` after the first `pytest` substring anywhere in the command, so a launcher
-  whose path contains `pytest` (a `~/pytest-env/bin/python`) is split.
-  `worker_utils._capture_test_baseline` passes its launcher through it too. Found
-  reviewing #285.
-- [ ] 🔵 **One sync-health mutation cannot fire on a Mac without `timeout`.** The
-  "the git timeout" mutation in `tests/test-sync-health.sh` stays green on a Mac
-  with neither `timeout` nor `gtimeout`. Found reviewing #288 and
-  #291.
-- [ ] 🔵 **`_kimi_hook_present` ends an entry only at a column-0 `[`.** The rewrite
-  in #290 ends one at any table header, so a column-0
-  `event`/`matcher`/`command` key after an indented header can make the two
-  disagree. The file is contrived, and the behaviour is as before that PR.
-- [ ] 🔵 **`empty-task loop reports max iterations` failed once, then passed
+- [ ] **Evidence** 🔵 **`empty-task loop reports max iterations` failed once, then passed
   (FLAKY).** `tests/test-loop.sh:690`, on its first run at a load average of about
   58: `Max iterations` was missing from the output while
   `logs/loop-empty/last-progress` recorded `Exit: max_iterations`. Green on rerun;
   the first failure is unexplained. Seen gating #292.
 
 **Worktrees and branches** (left open by #306-#308, 2026-11-27)
-
-- [ ] 🔵 **A worker's own git commands can still read a half-written worktree
-  entry.** #308 serialises the runner's `git worktree add` calls with a lock,
-  because an add fails on a sibling's entry that is still being written
-  (`fatal: failed to read .git/worktrees/task-2/commondir: Success`). A worker
-  that runs `git branch -d` or `git checkout <branch>` also walks every
-  worktree, and it does so outside that lock, while a later task's add may be
-  running. Not measured: `tests/test-loop-goal.sh`'s mock workers run neither
-  command. One way to close it is to create every worktree before any worker
-  starts.
-- [ ] 🔵 **Two runner processes in one repository still race each other.** The
-  #308 lock lives in each run's own `RESULTS_DIR`, so two concurrent
-  `run-tasks-parallel.sh` runs on one repository (a `/batch-tasks` during a
-  `/loop`) do not share it. No caller does this today. A lock under the
-  repository's git dir would cover the case, but it would also need a stale-lock
-  rule, which a per-run lock does not.
-- [ ] 🔵 **`branch-sweep.py` sees branch protection rules, not rulesets.**
-  `protected` reads `branchProtectionRule` only. A ruleset that forbids
-  deletion makes the push refuse that branch: the run exits 3 and nothing is
-  lost, but the report calls the branch deletable. `--apply` has also run only
-  against a local bare remote. This repository's 19 merged branches were deleted
-  by hand before the tool existed.
-  Rulesets half done 2026-12-08 (#402): each merged candidate asks
-  `rules/branches` (repository and organisation rulesets), and a deletion rule
-  marks it protected. Still open: `--apply` has run only against a local bare
-  remote, never live (it deletes real branches), and a GitHub Enterprise Server
-  without the `rules/branches` endpoint is untested.
 
 ## 2026-11-28 doc-structure review follow-ups
 
@@ -2041,7 +1736,7 @@ Code best-practices page.
   Progress: #413 (2026-12-09) moved the sync-store incident history to
   `docs/configuration.md` and dropped the incident from that section's title.
   One group per PR; the rest is open.
-- [ ] 🟡 **Auto-audit appends a rule whose lesson already left `rules.md` another
+- [ ] **Owner** 🟡 **Auto-audit appends a rule whose lesson already left `rules.md` another
   way.** Its REDUNDANT check looks for the first 60 characters of a queued rule,
   lowercased with whitespace collapsed, in the target `CLAUDE.md` and nowhere
   else. A rule whose fix was written into `CLAUDE.md` as prose, or that `/audit`
@@ -2067,76 +1762,24 @@ Code best-practices page.
   identity the way `sync-link-projects.sh` keys project memory, inject them
   from there, and change tracked files only through `/audit` in a branch and
   a PR.
+  **2026-12-14** — The archive check already runs for global and project rules (tests/test-audit.sh). The cross-checkout storage choice still needs the owner.
 
 ## 2026-11-28 CI-speed follow-ups
 
 Found while splitting `ci.yml`'s long jobs (#313) and running `ci-local.py`'s
 jobs at once (#314), measured 2026-11-28.
 
-- [ ] 🟢 **The local-CI suites are red on a Mac before they test anything.**
-  Their fixture workflows say `runs-on: ubuntu-latest`, and `ci-local.py`
-  rightly skips a Linux job on a Mac. So on macOS 26 (arm64) at `5687edf`,
-  `tests/test-ci-local.sh` stops at its first assertion ("a macOS job says which
-  platform it needs"), and `tests/test-ci-local-parallel.sh` reads NOTHING RAN.
-  With the labels rewritten to `macos-latest`, and its mutation runs pointed at
-  the rewritten copy, `test-ci-local-parallel.sh` passed 47 of 47 on that host,
-  its 23 mutations and no-op control included. Fix: take the fixture label from
-  the host, and turn the platform-skip cases around on a Mac, so both suites
-  run where the runner does.
-- [ ] 🔵 **`tests/test-ci-local.sh`'s mutants each rerun the whole suite up to
-  their first failure.** With the shared dispatcher
-  (`tests/lib/mutant-dispatch.sh`), its mutation phase is about 390 s of a
-  417 s run on a 32-core host: 195 mutants, 4 at a time, 7.9 s each on
-  average. `tests/test-sync-link-projects.sh` names, per mutation, the
-  sections that catch it (`MUT_ONLY`, `SLP_ONLY`), so each of its mutants runs
-  only those; the same here would cut the phase to the cost of the sections
-  each guard is checked in. Tried and not kept: running the slowest sections
-  last saved 137 mutant-seconds, but the two `--timeout` mutants got 61 s
-  slower each, because the case that catches them then came after the nvm
-  section's 30 s sleeps.
-- [ ] 🔵 **`tests/test-ask-while-live.sh`'s time budget fails on a Mac.**
+- [ ] **Evidence** 🔵 **`tests/test-ask-while-live.sh`'s time budget fails on a Mac.**
   "a 107 MB transcript takes < 2 s" took 2.92 to 2.94 s on macOS 26 (arm64),
   bash 3.2.57, in two runs each of `main` (`baa9787`) and #316's branch. It
   passes on Linux. Found while checking #316 there. Decide whether the budget
   should depend on the platform, or whether the reader is slower there than it
   should be.
-- [ ] 🔵 **On a Mac, `tests/test-context-policy-install.sh` does not check its
+- [ ] **Evidence** 🔵 **On a Mac, `tests/test-context-policy-install.sh` does not check its
   concurrent-write guard.** Its "re-applying after a concurrent write"
   mutation stays green on macOS 26 (arm64), on `main` and on #316's branch, so
   that guard is claimed and not checked there. On Linux the mutation turns the
   suite red. Find why the race case does not need the guard on that host.
-- [ ] 🟡 **A direct `gh pr create` on an ungated head is unguarded.** `committer`
-  lets the first push of a branch through when the branch has no PR yet, and
-  only `/create-pr`'s prose checks the gate record, so a `gh pr create` typed by
-  hand starts hosted CI on a head no local gate passed. Fix: a PreToolUse guard
-  in `configs/hooks/pre-tool-guardian.sh` that refuses `gh pr create` when the
-  head has no passing record, with cases in `tests/test-pre-tool-guardian.sh`.
-  Needs the gate record above.
-- [ ] 🔵 **`gate_record.py check --head <short sha>` reports "no gate record".**
-  It looks up a file named by the SHA as given, so a short SHA never finds a
-  record saved under the full one. Resolve the head with `git rev-parse` first.
-  In #420's code (merged).
-- [ ] 🔵 **Root `CLAUDE.md` § Commits does not mention `committer`'s open-PR
-  hold.** The paragraph lists when `committer` pushes and when it holds; the
-  hold that arrived with the gate record (#420) is not in it.
-- [ ] 🔵 **`tests/test-loop.sh` keeps 16 bare `timeout` calls, and
-  `tests/test-ci-local.sh`'s one runs unbounded on a Mac.** #424 pins
-  `test-loop.sh`'s 16 (and one each in `test-pre-tool-guardian.sh` and
-  `lib/guardian-trap-cases.sh`) in `KNOWN` of
-  `orchestrator/tests/test_with_timeout.py`, so they still fail where no
-  `timeout` exists. `test-ci-local.sh` guards its one call (the mutant runner)
-  on `timeout` being present, so on a stock Mac it runs with no bound. Route
-  both through `tests/lib/with-timeout.sh`, minding the exit 124 vs 142 note
-  above.
-- [ ] 🔵 **`printf … | grep -q` under `pipefail` remains in shipped code.** When
-  `grep -q` exits on its first match, the writer can die of SIGPIPE and
-  `pipefail` turns the match into a failure: the false negative #393 and #410
-  fixed in the tests. Files that set `pipefail` and still pipe into `grep -q` on
-  2026-12-09: hooks `failure-detector.sh`, `permission-request.sh`,
-  `linter-config-guard.sh`, `memory-sync.sh`, and 11 scripts in
-  `configs/scripts/` (`committer.sh`, `start.sh`, `sync-push.sh` among them).
-  Use a here-string (`grep -q … <<<"$x"`) or read the whole input.
-
 ## 2026-11-28 fast-run (快跑) follow-ups
 
 PR 1 (`feat/fast-run-dispatcher`) is the dispatcher and its three worker
@@ -2144,17 +1787,11 @@ adapters: `configs/scripts/fast-run.py`, [docs/reference/fast-run.md](docs/refer
 research in [docs/research/2026-11-28-fast-run-dispatcher.md](docs/research/2026-11-28-fast-run-dispatcher.md).
 Left out of it on purpose:
 
-- [ ] 🔵 **Retire `codex-orchestrate` and `batch-tasks` once fast-run shows
+- [ ] **Evidence** 🔵 **Retire `codex-orchestrate` and `batch-tasks` once fast-run shows
   parity.** Both start workers from inside a chat. Retire them only after a
   real run (the end-to-end item below) has done what each one does, and move
   their routing phrases to fast-run in the same change.
-- [ ] 🟡 **The `Env bootstrap:` line is read from `CLAUDE.md` only.**
-  `fast_run_git.env_bootstrap_command` never reads `AGENTS.md`, so a repository
-  that keeps its agent instructions only there (a Codex-only or Kimi-only one)
-  gets no bootstrap in a new worktree: only the linked `.venv` and
-  `node_modules` are there when `verify` runs. Read `AGENTS.md` as well, after
-  `CLAUDE.md`.
-- [ ] 🟡 **An end-to-end run on a real GitHub repository.** The 2026-11-28 run
+- [ ] **Owner** 🟡 **An end-to-end run on a real GitHub repository.** The 2026-11-28 run
   used the real claude, codex and kimi CLIs and the real `ci-local.py`, but the
   self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
   a small plan (two levels, four or more tasks) with the real `gh` and
@@ -2184,35 +1821,24 @@ Left out of it on purpose:
     attempt merged.
   - Still not covered: two tasks of one Beads-bound run at once (this plan was
     a chain), and Codex or Kimi workers here (both tasks ran on Claude).
-- [ ] 🔵 **The base check could read a `mainline-ci.py` record.** When a gate
-  fails, fast-run gates the task's base commit itself (#342), which costs one
-  full gate per red base. Where `mainline-ci.py` already holds a record of
-  that exact tree, read its verdict and failed steps instead.
-- [ ] 🟡 **`fast-run.py abandon`.** A stopped run keeps holding its files
-  against new runs' overlap check until it is resumed or its run directory is
-  deleted by hand.
-- [ ] 🟡 **fast-run pushes and opens a task's PR before it gates the head.**
-  `start_gates` in `configs/scripts/fast_run_engine.py` calls `publish` before
-  `launch_gate`, so each fast-run PR starts hosted CI on an ungated head, the
-  cost the local-gate-first rule exists to avoid. Gate first; publish on a pass.
-- [ ] 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
+- [ ] **Owner** 🟡 **A host ceiling the plan cannot raise.** The plan's `settings`
   override the private config, so a plan can raise `worker_memory_max_gib` or
   the slots past what the host owner set in `~/.clade/fast-run.json`. Decide
   whether the private config should cap the plan rather than sit under it.
-- [ ] 🟡 **A load hold has no time limit.** Verify and gate jobs wait while
+- [ ] **Owner** 🟡 **A load hold has no time limit.** Verify and gate jobs wait while
   load1/cpus is above `max_load_per_cpu` (3.0), with the reason in `status`.
   On 2026-11-28 this 32-core host sat at 3.4 to 4.1 per CPU for hours. During
   that time a run would have started workers but verified nothing. Decide
   whether a hold that has lasted long enough admits one job at a time, moves the
   gate to another host, or only tells the owner.
-- [ ] 🟡 **Two macOS self-test failures that did not come back.** On
+- [ ] **Evidence** 🟡 **Two macOS self-test failures that did not come back.** On
   2026-11-28, on macOS 26.7.3 with Python 3.14.2, `red_and_flaky_gates_go_back`
   failed once, and `git_paths_and_env_links` failed in every run of one batch of
   10. Neither failed again in the six full runs after them, and neither cause
   was found. A failed run deletes its scratch directory, so if either comes back,
   rerun it with `--only <scenario> --keep` and read the run's state and logs
   before changing anything.
-- [ ] 🟡 **Two shell suites failed once under load, and neither failed case is
+- [ ] **Evidence** 🟡 **Two shell suites failed once under load, and neither failed case is
   known.** In both, the gate record kept the last 40 lines of the failed
   attempt, and the failing line was above them. ci-local's record now ends with
   the lines above its tail that look like a failure (2026-11-29), so the next
@@ -2231,38 +1857,18 @@ Left out of it on purpose:
     alone, 8 at once) or in 2 runs capped at 20% of a CPU. Its one asynchronous
     step is memory-sync's background push, which two cases wait up to 5 s for;
     nothing shows that it was the one.
-- [ ] 🔵 **`tests/test-ensure-dev-server.sh`'s no-setsid-no-perl cold start
+- [ ] **Evidence** 🔵 **`tests/test-ensure-dev-server.sh`'s no-setsid-no-perl cold start
   flaked twice on loaded gate hosts** (STATUS unreachable). #419 added
   diagnostics that print what the script said and the server log when it fails;
   the cause is unknown. Read the next failure's output before changing a wait.
-- [ ] 🔵 **Quota-aware dispatch.** Runtimes are cooled down only after a
-  rate-limit error. Reading each runtime's remaining quota (`codex-usage`,
-  `kimi-usage`, the Claude Code statusline data) before a launch would move work
-  earlier.
 - [ ] 🔵 **Gates on another host, launchd on macOS, notifications.** A Mac runs
   the daemon as a detached process with no restart; gates run on the
   dispatcher's host only; nothing tells the owner when a task blocks except
   `status` and `blockers.md`.
-- [ ] 🔵 **Claude's partial-message log size.** `--include-partial-messages`
+- [ ] **Evidence** 🔵 **Claude's partial-message log size.** `--include-partial-messages`
   makes every token visible progress, so a long turn never reads as a stall,
   but a worker's log grows with every token. Measure it on a long task and cap
   or rotate if it matters.
-- [ ] 🔵 **What scenario selection leaves of fast-run's mutation tests.** On
-  2026-12-01 each fast-run mutation began running only the scenario that
-  catches it (`ONLY` in `orchestrator/tests/can_fire/fast_run.py`). Measured on
-  one 32-core host, fast-run's 132 tests in `test_self_tests_can_fire.py` went
-  from 624 s to 376 s. Half of the rest comes from two costs that change left alone:
-  - Three mutations fail only when `World.run`'s hang guard fires, after 45 s
-    (up to three times that on a loaded host): 136 s. Every scenario that
-    catches them waits for it. A scenario-level check that fails as soon as the
-    property breaks would cut this; a shorter guard would not, since fixed
-    limits of 15 s already failed correct runs.
-  - `test_the_unmutated_self_test_passes` runs the same full suite once per
-    fast-run module, eight times (53 s here, more on a 4-core hosted runner),
-    because every module hands `--self-test` to `fast_run_selftest.main`. One
-    run per distinct suite would do. A broken module entry point still fails
-    that module's mutation tests, which run through it.
-
 ## 2026-12-13 harness-friction goal
 
 The owner asked for one detailed goal for four measured frictions: compaction,
@@ -2272,99 +1878,79 @@ what is wrong, the fix, and the numbers that say it is fixed. The open items are
 here; the goal file carries no checkboxes. Order: W0 first, then W1 and W2, W3,
 and W4 last on the owner's yes. Nothing in it deletes a hook, skill or rule (#238).
 
-W1.1 and W2.1 are in the [execution queue](#execution-queue). W0 shipped
+W1.1, W2.1, W3.1 and the W3.2 guidance shipped. Keep the live checks
+below open until the sample requirements are met. W0 shipped
 with a [matched-window replay](docs/goals/2026-12-13-harness-friction.md#w0-replay).
 The exact transcript cut was never saved. On a common UTC cutoff both
 instruments matched the original scripts. All 479 frozen runs matched.
 
-- [x] 🟠 **W0.1 `context-census.py` per session.** Compactions per main session
-  (buckets 0/1/2/3–5/6–10/11+, interactive and headless apart), session span,
-  first-reply context, `/handoff` and `/pickup` uses, tool-result text by tool
-  and Bash output by size and command. Self-test plus a mutation per guard.
-  Done when it reproduces the frozen 2026-12-13 figures (176 interactive
-  sessions, 1,813 compactions, 37 with 11 or more; 85.0% Bash) on the same
-  transcripts. Goal § [W0](docs/goals/2026-12-13-harness-friction.md#w0--measure-first).
-- [x] 🟠 **W0.2 `workflow-scorecard.py --polls --summary` across sessions, with one shared
-  matcher.** Polls by kind, repeats of one target within 15 minutes, and the
-  poll turns' processed tokens and share. The matcher is one module that W2.1's
-  hook imports. Done when it reproduces 21,159 polls of 145,753 Bash calls,
-  5,701 repeats and the 13.3% token share on the same transcripts.
-- [x] 🟡 **W0.3 Workflow script shape per run.** A `shape` field (pipeline only,
-  `parallel()` only with one call or two or more, both, serial) read from the
-  launching script, kept in the ledger, plus a weekly list of the 10 worst runs
-  with the unit that ran alone. Done when the 479-run table in the goal
-  reproduces. The ledger has had nothing appended since its seed (owner item
-  "schedule the run ledger"), so the baseline row is written by hand.
-
+- [ ] **Evidence** 🟠 **W1.1 `pre-compact.sh` prints compaction instructions.** It replaces
+  the two HTML comments with the keep/drop block drafted in the goal (main
+  thread only, under 2,000 characters). A test runs the real hook, and deleting
+  the `echo` turns it red. Live check: 18 of the first 20 summaries state the
+  goal and the delivery state. Goal § [W1](docs/goals/2026-12-13-harness-friction.md#w1--long-sessions-lose-state-at-compaction).
+  **2026-12-14** — #429 shipped the fixed instructions. Score the first 20 real summaries for both criteria.
 - W1.2, the owner's own words in the compaction note: the existing item "Put
   what the user asked into the compaction note, mechanically" (§ 2026-10-26
   radar sweep follow-ups), with its provenance item "The compaction note's
   queued 'owner's last words' must keep role provenance" (§ 2026-10-05 radar
   sweep follow-ups). Tick them there.
-- [ ] 🟡 **W1.3 Hand-off nudge.** `pre-compact.sh` counts compactions per
+- [ ] **Evidence** 🟡 **W1.3 Hand-off nudge.** `pre-compact.sh` counts compactions per
   session under the runtime directory. A PostToolUse hook adds one line when
   `land-pr.py` or `gh pr merge` succeeds after two or more compactions: run
   `/handoff`, then `/clear` or start a new session. The third compaction's
   restore carries it once. Never in a subagent or a worker. Target: at most 6%
   of interactive sessions compact 11 times or more (21%, 37 of 176, measured at
   `autoCompactWindow` 350000; re-base it if the #175 trial changes the window).
-- [ ] 🟡 **W1.4 NOW.md in the five most-prompted repositories, on the owner's
+  **2026-12-14** — eaf1faa89c added the nudge. Measure the long-session share after deployment.
+- [ ] **Owner** 🟡 **W1.4 NOW.md in the five most-prompted repositories, on the owner's
   go.** They got 1,357 of the owner's 1,503 main-thread prompts in the window,
   and none has a NOW.md; this repository, sixth with 64, does. Each file comes
   from `configs/templates/NOW.md` through that repository's own PR, which also
   adopts the template's rule that each writer changes only their own line.
   Done when a fresh session there shows the "Current work" block.
-- [ ] 🔵 **W1.5 Decide on a read nudge after W0.** Bash output is 85.0% of
+- [ ] **Evidence** 🔵 **W1.5 Decide on a read nudge after W0.** Bash output is 85.0% of
   main-thread tool-result text (sed 24.0%, git 15.1%, cat 10.7%). Design a
   nudge toward `Explore` or `wf-reader` only if reading still dominates once
   W1.1–W1.3 are in.
-- [ ] 🟡 **W2.2 Warn → deny, after 7 days.** Label 50 fires. If at least 90%
+- [ ] **Evidence** 🟡 **W2.2 Warn → deny, after 7 days.** Label 50 fires. If at least 90%
   were real polls, deny a repeat of one target within 5 minutes, naming the
   alternative. Otherwise fix the matcher and warn another week. Targets, 30
   days later: polls at most 5% of main-thread Bash calls (14.5% measured),
   repeats at most 1,000 (5,701), poll turns at most 5% of processed tokens
   (13.3%).
-- [ ] 🟡 **W3.1 Preflight warning on multi-barrier `parallel()`-only scripts.**
-  `workflow-preflight.sh` warns, never denies, on two or more `parallel()` calls
-  and no `pipeline()`, unless a `// barrier: <reason>` comment says why. It
-  would have fired on 27 of 479 recorded launches, whose outlived share was
-  24.0%. Goal § [W3](docs/goals/2026-12-13-harness-friction.md#w3--workflow-runs-end-on-one-straggler).
-- [ ] 🟡 **W3.2 The sizing rule rides on every fan-out warning:** more units
+- [ ] **Evidence** 🟡 **W3.2 The sizing rule rides on every fan-out warning:** more units
   than slots, largest first, split a unit expected past twice the median,
   detach long external jobs. Targets on at least 100 runs launched 7 days after
   W3.1 and W3.2: outlived at most 9% of makespan (12.6% measured), runs losing
   15% or more at most 25% (40%).
+  **2026-12-14** — #434 added sizing guidance. Measure at least 100 runs launched after the seven-day wait.
 - W3.3, detaching long jobs so they outlive the agent: the guidance half of
   "Foreground waits longer than 5 minutes expire the subagent prompt cache"
   (§ 2026-10-22 Workflow efficiency audit). Tick it there.
-- [ ] 🟡 **W4.0 Instruction arm for the replay harness, no spend.** The
-  model-tier A/B harness (`docs/research/model-tier-ab/`) gains an arm. The arm
-  runs its 8 known-answer fixes in headless sessions whose config directory
-  holds the full global file, or the file minus one group. Same grader and
-  leak check, covered by `test_model_tier_ab_harness.py`. Goal § [W4](docs/goals/2026-12-13-harness-friction.md#w4--every-session-opens-heavy-relocate-never-delete).
-- [ ] 🟡 **Owner: W4 replay spend.** A 3-agent pilot (about $9–18 at list
+- [ ] **Owner** 🟡 **W4 replay spend.** A 3-agent pilot (about $9–18 at list
   price), then about 40 agents for four groups at one repetition (about
   $115–235), from subscription quota. Or drop the relocations.
-- [ ] 🔵 **W4.1–W4.4 Relocate one group per PR, each on the owner's yes.**
+- [ ] **Owner** 🔵 **W4.1–W4.4 Relocate one group per PR, each on the owner's yes.**
   Each PR moves its block verbatim, leaves a one-line pointer, tests that the
   new home arrives when needed, and replays the full file against the file
   minus the group (floor: two net solves).
-  - [ ] README & Docs (2,059 chars) → a path-scoped rule in `configs/rules/`.
-  - [ ] CI (7,341 chars) → `/green` and `docs/ci-gates.md`; about 5 lines stay.
-  - [ ] Merge, then test (3,452 chars) → the merge skill and `land-pr.py`;
+  - [ ] **Owner** README & Docs (2,059 chars) → a path-scoped rule in `configs/rules/`.
+  - [ ] **Owner** CI (7,341 chars) → `/green` and `docs/ci-gates.md`; about 5 lines stay.
+  - [ ] **Owner** Merge, then test (3,452 chars) → the merge skill and `land-pr.py`;
         3 lines stay.
-  - [ ] Workflow scripts (2,947 chars), also tracked as "Move the
+  - [ ] **Owner** Workflow scripts (2,947 chars), also tracked as "Move the
         Workflow-script rules behind progressive disclosure" (§ 2026-11-14
         harness-weight research): one rules file read before writing a
         script, plus the preflight warnings.
 - W4.5, this repository's CLAUDE.md (54.8k chars): the existing item "CLAUDE.md
   mixes incident history into current instructions" (§ 2026-11-28 doc-structure
   review), one group per PR. Tick it there.
-- [ ] 🔵 **W4.6 The private tail (outside this repository).** The machine map
+- [ ] **Owner** 🔵 **W4.6 The private tail (outside this repository).** The machine map
   and the CI-hardware table (about 6.5k chars) move into private files that the
   skills needing them already read. The line that defines "artifact" stays.
   Done when the deployed global file is at most 30k chars (48.6k measured).
   With W4.1–W4.5, a fresh session here opens at no more than 70k tokens
   (81.4k measured).
-- [ ] 🟢 **Measure every target and record the outcome at the top of the goal
+- [ ] **Evidence** 🟢 **Measure every target and record the outcome at the top of the goal
   file.** Then it becomes history, and the `docs/README.md` row moves to History.

@@ -68,3 +68,63 @@ def test_archive_refuses_collision_and_duplicate_queue(tmp_path):
     path.write_text(sample + "## Execution queue\n")
     assert "duplicate" in run(tmp_path, "--archive", "2026-12-14", ok=False)
     assert not (dest.parent / "TODO-2026-12-14.md").exists()
+
+
+def test_lanes_include_nested_work_without_claiming_it(tmp_path):
+    path = tmp_path / "TODO.md"
+    path.write_text("""# TODO — Clade
+## Execution queue
+- [ ] Start here
+  - [ ] **Owner** Decide first
+## Backlog
+- [x] Kept parent
+  - [ ] **Evidence** Wait for runs
+  ~~~md
+  - [ ] Example only
+  ~~~
+- [ ] Reproduce
+  on two hosts
+""")
+    before = path.read_bytes()
+    assert "items" not in run(tmp_path)
+    report = run(tmp_path, "--lane", "all")
+    assert [(i["line"], i["lane"]) for i in report["items"]] == [
+        (3, "queue"), (4, "owner"), (7, "evidence"), (11, "backlog")]
+    for item in report["items"]:
+        assert run(tmp_path, "--lane", item["lane"])["items"] == [item]
+    assert report["items"][-1]["text"] == "- [ ] Reproduce\n  on two hosts"
+    assert path.read_bytes() == before
+    assert "invalid choice" in run(tmp_path, "--lane", "typo", ok=False)
+
+
+def test_inventory_includes_unchecked_children_of_plain_lists_and_skips_fences(tmp_path):
+    path = tmp_path / "TODO.md"
+    path.write_text("""# TODO — Clade
+## Execution queue
+- Group
+  * [ ] Review release notes
+    + [ ] **Owner** Approve
+## Follow-ups
+- [x] Completed
+  ```md
+  - [ ] example only
+  ```
++ [ ] Queue later
+""")
+    report = run(tmp_path, "--lane", "all")
+    assert [(i["line"], i["lane"]) for i in report["items"]] == [
+        (4, "queue"), (5, "owner"), (11, "backlog")]
+    assert report["mixed_trees"] == 0
+    assert report["archivable"] == 1
+    moved = run(tmp_path, "--lane", "all", "--archive", "2026-12-14")
+    assert [i["text"] for i in moved["items"]] == [i["text"] for i in report["items"]]
+    assert moved["items"][-1]["line"] == 9
+
+
+def test_ambiguous_fence_cannot_archive_open_work(tmp_path):
+    path = tmp_path / "TODO.md"
+    source = "# TODO — Clade\n- [x] Held\n  ~~~md\n  - [ ] Unclear\n"
+    path.write_text(source)
+    assert "unclosed" in run(tmp_path, "--archive", "2026-12-14", ok=False)
+    assert path.read_text() == source
+    assert not (tmp_path / "docs").exists()

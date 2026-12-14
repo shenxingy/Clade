@@ -21,11 +21,53 @@ OPEN = re.compile(r"^[ \t]*[-*+] \[ \]", re.M)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def split(text: str) -> tuple[str, str, dict]:
+def inventory(lines: list[str]):
+    """Enumerate open descendants too, even when their parent is complete."""
+    fence = None
+    queued = False
+    for offset, line in enumerate(lines):
+        stripped = line.lstrip()
+        if fence:
+            if re.fullmatch(fence[0] + "{" + str(len(fence)) + r",}\s*", stripped):
+                fence = None
+            continue
+        marker = FENCE.match(stripped)
+        if marker:
+            fence = marker[1]
+            continue
+        if re.match(r"^#{1,2} ", line):
+            queued = line.strip() == QUEUE
+        match = OPEN.match(line)
+        if not match:
+            continue
+        label = line[match.end():].lstrip()
+        if label.startswith("**Owner** "):
+            lane = "owner"
+        elif label.startswith("**Evidence** "):
+            lane = "evidence"
+        else:
+            lane = "queue" if queued else "backlog"
+        indent = len(line) - len(stripped)
+        end = offset + 1
+        while end < len(lines):
+            following = lines[end]
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            end += 1
+        yield {"line": offset + 1, "lane": lane, "text": "".join(lines[offset:end]).strip()}
+    if fence:
+        raise ValueError("unclosed code fence in TODO.md, check the list before archiving")
+
+
+def split(text: str, lane: str | None = None) -> tuple[str, str, dict]:
     lines = text.splitlines(keepends=True)
     live: list[str] = []
     history: list[str] = []
     queue: list[dict] = []
+    # Scan the whole document. A checkbox can be nested under an ordinary
+    # bullet and code examples can occur even under a completed parent.
+    items = list(inventory(lines))
+    open_lines = {item["line"] for item in items}
     headings: list[str] = []
     previous: list[str] = []
     found_queue = False
@@ -64,7 +106,7 @@ def split(text: str) -> tuple[str, str, dict]:
             opened += 1
             if QUEUE in headings:
                 queue.append({"line": start, "text": block.rstrip()})
-        elif OPEN.search(block):
+        elif any(n in open_lines for n in range(start + 1, i + 1)):
             held += 1
         else:
             moved += 1
@@ -77,6 +119,7 @@ def split(text: str) -> tuple[str, str, dict]:
     return "".join(live), "".join(history), {
         "open_top_level": opened, "mixed_trees": held, "archivable": moved,
         "queue": queue if found_queue else None,
+        **({"items": [item for item in items if lane in ("all", item["lane"])]} if lane else {}),
     }
 
 
@@ -110,6 +153,8 @@ def archive(path: Path, original: bytes, live: str, history: str, date: str) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--lane", choices=("all", "queue", "backlog", "owner", "evidence"),
+                        help="list open items including nested work, optionally filtered by lane")
     parser.add_argument("--archive", type=datetime.date.fromisoformat, metavar="YYYY-MM-DD")
     args = parser.parse_args()
     path = Path("TODO.md")
@@ -118,20 +163,24 @@ def main() -> None:
         text = original.decode()
         if not text.startswith("# TODO — Clade\n"):
             raise ValueError("expected Clade's TODO.md at the repository root")
-        live, history, report = split(text)
+        live, history, report = split(text, args.lane)
         if args.archive:
             archive(path, original, live, history, args.archive.isoformat())
             moved = report["archivable"]
-            _, _, report = split(path.read_text(encoding="utf-8"))
+            _, _, report = split(path.read_text(encoding="utf-8"), args.lane)
             report["archived"] = moved
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print("  ".join(f"{k}={v}" for k, v in report.items() if k != "queue"))
-        for item in report["queue"] or []:
-            print(f"TODO.md:{item['line']} {item['text'].splitlines()[0]}")
+        print("  ".join(f"{k}={v}" for k, v in report.items() if k not in ("queue", "items")))
+        display = report["items"] if args.lane else report["queue"] or []
+        if args.lane:
+            print(f"lane={args.lane}  matches={len(display)}")
+        for item in display:
+            prefix = f"[{item['lane']}] " if args.lane else ""
+            print(f"TODO.md:{item['line']} {prefix}{item['text'].splitlines()[0]}")
 
 
 if __name__ == "__main__":

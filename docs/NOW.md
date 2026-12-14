@@ -15,7 +15,7 @@ neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
-| Harness-friction goal: W0 instruments, then W1 compaction and W2 waiting | [goal](goals/2026-12-13-harness-friction.md); [`TODO.md`](../TODO.md) § 2026-12-13 harness-friction goal | the owner; agent sessions build it | W0 measured, see [replay](goals/2026-12-13-harness-friction.md#w0-replay). Next are W1.1 and W2.1 in the execution queue |
+| Harness friction and the execution queue | [Goal](goals/2026-12-13-harness-friction.md) · [Queue](../TODO.md#execution-queue) | Owner and agent sessions | Summary guidance, handoff, poll warnings, fan-out advice and offline replay shipped. Live samples and owner decisions remain in [TODO](../TODO.md#2026-12-13-harness-friction-goal). |
 
 ## Needs a decision
 
