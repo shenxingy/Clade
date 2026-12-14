@@ -446,6 +446,12 @@ write tolerates a dead reader, so a closed pipe can no longer kill it between
 `git add` and `git commit`. `tests/test-checks.sh` pins each case against a bare
 remote, and removes each guard in turn to show the suite goes red.
 
+If the branch has an open PR, `committer` holds its push until the local
+gate passes on the clean commit. The commit stays local. Run
+`python3 configs/scripts/ci-local.py --json`, then push that same head.
+`python3 configs/scripts/gate_record.py check --head <sha>` reads the saved
+result for a full SHA or an unambiguous commit prefix.
+
 Conventional commit types: `feat` / `fix` / `refactor` / `test` / `chore` / `docs` / `perf`
 
 ## Release Versioning
