@@ -924,6 +924,9 @@ else
 fi
 unset WID_LOG WID_CONFLICT
 
+# shellcheck source=lib/loop-runner-lock.sh
+. "$TEST_LOOP_DIR/lib/loop-runner-lock.sh"
+
 # Verify after timeout: in tests/lib/loop-timeout-verify.sh (this suite is at its line cap).
 # shellcheck source=lib/loop-timeout-verify.sh
 . "$TEST_LOOP_DIR/lib/loop-timeout-verify.sh"

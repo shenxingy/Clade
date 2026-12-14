@@ -13,7 +13,7 @@
 # Features:
 #   - Parallel execution via git worktrees (each task gets its own working copy)
 #   - Simple conflict detection: tasks touching the same files run serially
-#   - Progress tracking with flock for atomic writes
+#   - One batch per shared Git repository. Exit 75 if busy. Dry runs do not lock.
 #   - Auto-merge results back to main branch
 #   - Falls back to serial on merge conflicts
 
@@ -394,40 +394,14 @@ run_task_in_worktree() {
   max_attempts=$((max_retries + 1))
 
   local wt_dir="$WORKTREE_BASE/task-${task_idx}"
-  local branch_name="batch/task-${task_idx}-${TIMESTAMP}"
   local log_file="$REPO_ROOT/$LOG_DIR/${TIMESTAMP}-task-${task_idx}.log"
 
   echo "[$task_idx] Starting: $task_name [$model]"
 
-  # Create worktree (clean up any leftover from previous failed runs first),
-  # one task at a time. `git worktree add` reads every other worktree's entry,
-  # and an entry a sibling's add is still writing fails that read: measured
-  # 2026-11-27, "fatal: failed to read .git/worktrees/task-2/commondir:
-  # Success", and the task was lost. Under load tests/test-loop-goal.sh failed
-  # 10 of 288 runs on it. The lock lives in this run's own RESULTS_DIR, so a run
-  # killed while holding it cannot block the next one. No `git worktree prune`
-  # here either: the one prune runs before any task starts (see the launch).
-  # The lock is a file created O_EXCL (bash noclobber), not a mkdir: before
-  # uutils 0.11.0, the default mkdir on Ubuntu 26.04 (0.10.0, the hosted CI
-  # runner), a mkdir that loses a race to create the directory still exits 0
-  # (uutils #13970), so two tasks both took this lock and added at once.
-  local add_lock="$RESULTS_DIR/worktree-add.lock" add_err add_rc=0
-  until ( set -C; : > "$add_lock" ) 2>/dev/null; do sleep 0.1; done
-  if [[ -d "$wt_dir" ]]; then
-    git worktree remove "$wt_dir" --force 2>/dev/null || rm -rf "$wt_dir"
-  fi
-  git branch -D "$branch_name" 2>/dev/null || true
-  git branch "$branch_name" "$MAIN_BRANCH" 2>/dev/null
-  add_err=$(git worktree add "$wt_dir" "$branch_name" 2>&1 >/dev/null) || add_rc=$?
-  rm -f "$add_lock"
-  if [[ $add_rc -ne 0 ]]; then
-    echo "[$task_idx] FAILED: Could not create worktree: ${add_err//$'\n'/ }"
-    return 1
-  fi
-
+  # Keep the lock out of bootstraps and workers that can detach long jobs.
   # Give the worker a usable env (symlinked .venv/node_modules, optional
   # project bootstrap). Best-effort by design — never blocks the spawn.
-  bootstrap_worktree_env "$task_idx" "$wt_dir" "$log_file"
+  bootstrap_worktree_env "$task_idx" "$wt_dir" "$log_file" 9>&-
 
   # Arm the per-attempt checkpoint. worker-checkpoint.sh has existed and been
   # tested since it was written, and it was INERT everywhere that matters: its
@@ -450,20 +424,20 @@ run_task_in_worktree() {
       # Reset worktree on retry (git clean -fd also strips the env symlinks —
       # they're untracked, not ignored — so bootstrap again afterwards)
       (cd "$wt_dir" && git checkout . && git clean -fd) 2>/dev/null
-      bootstrap_worktree_env "$task_idx" "$wt_dir" "$log_file"
+      bootstrap_worktree_env "$task_idx" "$wt_dir" "$log_file" 9>&-
     fi
 
     record_task_start_state
 
     local exit_code=0
-    echo "$task_prompt" | run_claude_task "$model" "$task_timeout" "$log_file" "$wt_dir" || exit_code=$?
+    echo "$task_prompt" | run_claude_task "$model" "$task_timeout" "$log_file" "$wt_dir" 9>&- || exit_code=$?
 
     if [[ $exit_code -eq 124 ]]; then
       echo "[$task_idx] Timed out (attempt $attempt/$max_attempts)"
       cleanup_escaped_processes "$task_name"
       # Before analyze_timeout, the next attempt's reset or PERMANENTLY FAILED:
       # a passing verify turns this timeout into a success with the work kept.
-      if verify_after_timeout "$task_idx" "$wt_dir" "$log_file"; then
+      if verify_after_timeout "$task_idx" "$wt_dir" "$log_file" 9>&-; then
         verified_after_timeout=true
         echo "[$task_idx] Verified after timeout — keeping the work"
         echo "=== Verified after timeout: work kept ===" >> "$log_file"
@@ -590,19 +564,53 @@ if [[ "$MODE" == "--dry-run" ]]; then
   exit 0
 fi
 
+# The workers run their own Git commands that walk .git/worktrees. A
+# process-local lock around adds cannot protect those readers or other
+# batches in linked checkouts. Keep one kernel lock through the last merge.
+# The file persists, but a dead holder needs no stale-file timeout. Never
+# unlink it, since a second inode would permit two simultaneous holders.
+common_dir=$(git rev-parse --git-common-dir) || exit 1
+exec 9>>"$common_dir/clade-parallel.lock" || exit 1
+if command -v flock >/dev/null 2>&1; then
+  flock -n -E 75 9
+  lock_rc=$?
+else
+  # macOS has flock(2) but does not ship the Linux command-line tool.
+  python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(75)'
+  lock_rc=$?
+fi
+if [[ $lock_rc -eq 75 ]]; then
+  echo "Another parallel batch owns this repository. Retry after it exits." >&2
+  exit 75
+elif [[ $lock_rc -ne 0 ]]; then
+  echo "Cannot acquire the repository batch lock." >&2
+  exit 1
+fi
+
 update_progress "starting" 0 "$TOTAL" 0 0
-mkdir -p "$WORKTREE_BASE"
+mkdir -p "$WORKTREE_BASE" || exit 1
+RESULTS_DIR=$(mktemp -d /tmp/claude-results-XXXXXX) || exit 1
 
-# Prune once, before any task starts, never while one is setting up. `git
-# worktree add` makes .git/worktrees/<name> and only then writes the `locked`
-# file that keeps prune away; a prune in that gap deletes the entry and the add
-# dies with "could not open .git/worktrees/<name>/locked". Each task used to
-# prune its own way in, concurrently with its siblings' adds: measured
-# 2026-11-27, 3 of 200 adds raced by two prunes on one core failed that way.
+# Register every sibling before launching even the first worker. Concurrent
+# adds and prunes once left half-written commondir entries (#308). Use -b
+# so an existing branch or path cannot be deleted on a retry. A setup failure
+# has no worktree owned by this run and must never reach cleanup_worktree.
 git worktree prune 2>/dev/null || true
-
-# Results dir: subshells write "success"/"failed" files here (avoids bash subshell variable loss)
-RESULTS_DIR=$(mktemp -d /tmp/claude-results-XXXXXX)
+for i in $(seq 1 "$TOTAL"); do
+  wt="$WORKTREE_BASE/task-$i"
+  if [[ -e "$wt" || -L "$wt" ]]; then
+    echo "[$i] FAILED: worktree path already exists: $wt" >&2
+  elif add_err=$(git worktree add -b "batch/task-$i-$TIMESTAMP" "$wt" "$MAIN_BRANCH" 2>&1); then
+    continue
+  else
+    echo "[$i] FAILED: Could not create worktree: ${add_err//$'\n'/ }" >&2
+  fi
+  echo "unavailable" > "$RESULTS_DIR/task-$i" || exit 1
+done
 
 SUCCESS=0
 FAILED=0
@@ -612,6 +620,7 @@ COMPLETED=0
 run_group() {
   local group_tasks="$1"
   for task_idx in $group_tasks; do
+    [[ -e "$RESULTS_DIR/task-$task_idx" ]] && continue
     if run_task_in_worktree "$task_idx"; then
       echo "success" > "$RESULTS_DIR/task-$task_idx"
     else
@@ -651,6 +660,9 @@ for i in $(seq 1 "$TOTAL"); do
     else
       MERGE_FAILURES+=("$i")   # outcome recorded after the serial re-run below
     fi
+  elif [[ "$result" == "unavailable" ]]; then
+    FAILED=$((FAILED + 1))
+    record_task_outcome "$i" failed "$REPO_ROOT/$LOG_DIR/${TIMESTAMP}-task-${i}.log"
   elif [[ "$result" == "failed" ]]; then
     FAILED=$((FAILED + 1))
     record_task_outcome "$i" failed "$REPO_ROOT/$LOG_DIR/${TIMESTAMP}-task-${i}.log"
@@ -681,7 +693,7 @@ if [[ ${#MERGE_FAILURES[@]} -gt 0 ]]; then
     record_task_start_state
     fingerprint_before=$(tree_fingerprint)
     exit_code=0
-    echo "$task_prompt" | run_claude_task "$model" "$task_timeout" "$log_file" || exit_code=$?
+    echo "$task_prompt" | run_claude_task "$model" "$task_timeout" "$log_file" 9>&- || exit_code=$?
 
     if [[ $exit_code -eq 0 ]]; then
       SUCCESS=$((SUCCESS + 1))
