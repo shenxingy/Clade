@@ -34,6 +34,12 @@ if [[ -n "${CLADE_WORKER_TASK_ID:-}" ]]; then
   exit 0
 fi
 
+# Mark ordinary prompts as well as corrections, before keyword filtering.
+source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
+if declare -f cp_mark_prompt >/dev/null; then
+  cp_mark_prompt "$INPUT" 2>/dev/null || true
+fi
+
 # ─── Match what the user typed, not what they pasted ─────────────────
 # Matching runs on SCAN, not PROMPT. Claude Code wraps pasted text in
 # <pasted_content …>…</pasted_content>, and a pasted web page or review brings
@@ -287,11 +293,6 @@ mkdir -p "$CORRECTIONS_DIR"
 HISTORY_FILE="$CORRECTIONS_DIR/history.jsonl"
 TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 PROJECT="${CLAUDE_PROJECT_DIR:-$(pwd)}"
-
-# Sourced here rather than at first use further down: this append needs the
-# atomic-write helper, and an unlocked >> of an oversized record is what
-# truncated the history for every reader.
-source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
 
 # `repo` — the main worktree of the repository PROJECT is in — written beside
 # `project`, so a reader can count one repository once however many checkouts
@@ -611,7 +612,6 @@ CONTEXT="A possible correction was detected in the prompt above (keyword: '${MAT
 # data-only in their async hooks; here we ground the rule in the real files behind
 # "that's wrong" (from revert-detector's reverted_files + the edit-shadow log),
 # not only the user's words. Empty → nothing appended (no noise).
-source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
 if command -v jq &>/dev/null; then
   _recent_files=""
   declare -f cp_recent_files >/dev/null 2>&1 && _recent_files=$(cp_recent_files "$(cp_session_key "$INPUT")" 8)

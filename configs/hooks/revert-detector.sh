@@ -557,6 +557,7 @@ rd_match_shadow() {
       fi
       if [[ "$p" == /* ]]; then cand="$p"; else cand="$base/$p"; fi
       if [[ "$s" == "$cand" || "$s" == "$cand"/* ]]; then printf '%s\n' "$s"; break; fi
+      [[ "${4:-}" == exact ]] && continue
       if [[ "$s" == */"$p" || "$s" == */"$p"/* ]]; then printf '%s\n' "$s"; break; fi
     done <<< "$specs"
   done <<< "$shadow"
@@ -620,6 +621,15 @@ fi
 _matched=""
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   _matched=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files")
+fi
+
+# Keep the existing signal intact. Only exact matches count towards the
+# additional observation, since suffixes can span unrelated checkouts.
+_turn_hits=null
+if [[ "$REVERT_SCOPE" == paths ]] && declare -f cp_turn_hits >/dev/null; then
+  _exact=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files" exact)
+  _sid=$(printf '%s' "$INPUT" | jq -r '.session_id | strings' 2>/dev/null)
+  _turn_hits=$(cp_turn_hits "$_sid" "$(rd_json_array "$_exact")" 2>/dev/null) || _turn_hits=null
 fi
 
 REVERTED_FILES_JSON=$(rd_json_array "$_matched")
@@ -705,7 +715,7 @@ TRANSCRIPT_PATH="${_link#*"$RD_TAB"}"
 # shellcheck disable=SC2016
 RECORD='{timestamp:$ts, prompt:$prompt, project:$project, repo:$repo, worktree:$wt, type:$type,
          reverted_files:$files, session_files:$session, revert_scope:$scope,
-         revert_paths:$paths, repeat:$repeat,
+         revert_paths:$paths, repeat:$repeat, turn_shadow_hits:$turn_hits,
          session_id:($sid | if . == "" then null else . end),
          transcript_path:($tp | if . == "" then null else . end)}'
 
@@ -721,7 +731,7 @@ if declare -f cp_append_history >/dev/null 2>&1; then
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
-    --argjson repeat "$REPEAT" \
+    --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \
     "$RECORD"
@@ -737,7 +747,7 @@ else
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
-    --argjson repeat "$REPEAT" \
+    --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \
     "$RECORD" \

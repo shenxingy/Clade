@@ -1463,6 +1463,31 @@ if lib_mutant m-lidx.sh 'if (substr($1, 2, 1) != " ") print $3' 'print $3'; then
 else anchor_lost "$_m"; fi
 cp "$REPO_ROOT/configs/hooks/lib/correction-pair.sh" "$LMUT/configs/hooks/lib/correction-pair.sh"
 
+section "revert-detector — shadow writes since the last main prompt"
+TSID=turn-sample
+turn_prompt() { correct_in "review ordinary sample" "$TSID" | bash "$CORRECTION_HOOK" >/dev/null; }
+turn_edit() { shadow_in "$PROJ2/src/$1" "$TSID" | bash "$SHADOW_HOOK"; }
+turn_revert() {
+  wrote_record "$REVERT_HOOK" "$(revert_in "$1" "$TSID")" |
+    jq -c '[.revert_scope, (if has("turn_shadow_hits") then .turn_shadow_hits else "missing" end)]'
+}
+turn_edit old.py
+assert_eq "$(turn_revert 'git restore old.py')" '["paths",null]' "no observed prompt boundary means unknown"
+turn_prompt
+turn_edit app.py
+turn_edit app.py
+assert_eq "$(turn_revert 'git restore src/app.py src/old.py && pytest')" '["paths",1]' "one distinct exact path written since the prompt"
+assert_eq "$(turn_revert 'git restore src/old.py')" '["paths",0]' "a prior-turn write is not new"
+assert_eq "$(turn_revert 'git restore app.py')" '["paths",0]' "a suffix match alone is not evidence"
+assert_eq "$(turn_revert 'git reset --hard HEAD')" '["commit",null]' "no path evidence for a commit"
+CLADE_WORKER_TASK_ID=child turn_prompt
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",1]' "a worker prompt cannot reset the boundary"
+turn_prompt
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",0]' "bare restore stays recorded after another prompt"
+assert_not_contains "$(cat "$CP_SHADOW_DIR/session-$TSID.jsonl")" "ordinary sample" "no prompt text in the shadow"
+printf '%s\n' 'not-json' >> "$CP_SHADOW_DIR/session-$TSID.jsonl"
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",null]' "corrupt shadow gives no turn claim"
+
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""
 echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
