@@ -25,13 +25,13 @@
 # how many times a step ran, not only what was printed about it.
 
 FLAKY="$SANDBOX/flaky"; mkdir -p "$FLAKY/.github/workflows"
-cat > "$FLAKY/.github/workflows/flaky.yml" <<'YAML'
+ci_test_workflow > "$FLAKY/.github/workflows/flaky.yml" <<'YAML'
 name: Flaky
 on: [push, pull_request]
 jobs:
   flaky:
     name: Flaky Job
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Passes on rerun
         run: |
@@ -42,7 +42,7 @@ jobs:
         run: touch .after-flake-ran
   twice:
     name: Fails Twice
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Fails both times
         run: |
@@ -53,7 +53,7 @@ jobs:
         run: touch .after-twice-ran
   lane:
     name: Unproven Lane
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Print SHA
         run: echo ${{ github.sha }}
@@ -62,13 +62,13 @@ jobs:
 YAML
 # Its own repository: every other run here would wait out its sleep.
 HANG="$SANDBOX/hang"; mkdir -p "$HANG/.github/workflows"
-cat > "$HANG/.github/workflows/hang.yml" <<'YAML'
+ci_test_workflow > "$HANG/.github/workflows/hang.yml" <<'YAML'
 name: Hang
 on: [push]
 jobs:
   hangs:
     name: Hangs
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Never returns
         run: |
@@ -203,13 +203,13 @@ section "the default limit follows the load while a step runs: it rises, never f
 # host's load (4 per CPU while it exists, 1 otherwise), with a 1 s base and a
 # 0.2 s recheck, so the load rises and falls at known points of the step.
 SPIKE="$SANDBOX/spike"; mkdir -p "$SPIKE/.github/workflows"
-cat > "$SPIKE/.github/workflows/spike.yml" <<'YAML'
+ci_test_workflow > "$SPIKE/.github/workflows/spike.yml" <<'YAML'
 name: Spike
 on: [push]
 jobs:
   passes:
     name: Spike Passes
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Slowed by a passing spike
         run: |
@@ -217,7 +217,7 @@ jobs:
           sleep 1.4; echo finished
   held:
     name: Load Held
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Never returns under a held load
         run: |
