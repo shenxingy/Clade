@@ -340,66 +340,31 @@ How each piece works, its knobs, and the incidents that produced it are in
 **When asked whether things are synced, check all three.** A clean `git status`
 here says nothing about the other two.
 
-## Path-scoped rules — the channel that was wired and empty
+## Path-scoped rules
 
-`configs/rules/*.md` carry rules that only matter for certain files. Each declares
-a `paths:` glob in YAML front matter; `rule-injector.sh` (PostToolUse on Edit|Write
-**and Bash**) injects the body **at the moment a matching file is touched**, not at
-session start. `install.sh` deploys them to `~/.claude/rules/`; a project may also
-carry `.claude/rules/`, which is read first, and any directory under the project
-may carry a nested `<dir>/.claude/rules/` whose globs are relative to `<dir>`.
+Keep `configs/rules/*.md` short. Give each file a YAML `paths:` glob or list.
+`install.sh` deploys them to `~/.claude/rules/`. A rule without `paths:`
+is silently ignored. `rule-injector.sh` runs after Edit, Write and Bash.
+It checks project rules first, including nested `<dir>/.claude/rules/`
+relative to `<dir>`, then global rules. It supplies context on access and
+does not enforce a rule.
 
-**Until 2026-10-18 it mostly could not fire.** Agents touch files through the
-shell: over the author's 40 latest sessions (approximate regex counts), 6,890
-Bash reads (`cat`/`head`/`tail`/`sed -n`) against 484 Read calls, and 2,738 Bash
-writes against 373 Edit/Write — and the hook was Edit|Write only. On Bash it
-now takes path-like tokens of the command that exist as regular files after it
-ran (never expanded, glob tokens skipped, at most 40 files), resolving relative
-ones after a leading `cd DIR` against DIR. It also walks nested `.claude/rules`
-dirs up to the project root, which Claude Code honours natively but the hook
-never scanned — skipping third-party trees (`node_modules`, `vendor`, …, judged
-on the physical path too, so a symlink into one or out of the project is not
-scanned) and any file `claudeMdExcludes` names — and keys its once-per-session
-sentinel on `agent_id` too, because subagents share the parent's `session_id`,
-so no subagent could get a rule the main thread had.
+- For Bash, inspect up to 400 path-like tokens and directory changes.
+  Match at most 40 existing regular files. Resolve paths after a leading
+  `cd DIR`. Never expand tokens or match glob tokens.
+- Respect `claudeMdExcludes`. Keep nested rules inside the project and
+  outside third-party trees such as `node_modules` and `vendor`, checking
+  physical paths as well as written paths.
+- Deduplicate identical bodies per session and agent. Track `agent_id`
+  because subagents share the parent’s `session_id`. The native loader can
+  still duplicate a rule on single-file `cat` or `head`.
+- Keep entries under `CTX_BUDGET`. Name deferred rules and leave them
+  eligible for the next matching access. Claude Code truncates the visible
+  preview above its `additionalContext` limit.
 
-**One command can match many rules, and Claude Code caps a hook's
-`additionalContext` at 10,000 characters**: past that Claude sees a 2,000-character
-preview and is not asked to read the rest. So the hook stops adding rule bodies
-short of the cap (`CTX_BUDGET`), names the rules it held back, and does not
-record them as delivered — they inject on the next matching access. Identical rule text from
-two copies (a worktree's checkout of a root rule) is injected once.
-
-**It overlaps the native loader.** Current Claude Code docs say a path-scoped
-rule also loads when Claude views a matching file with a single-file `cat` or
-`head`, so on those commands a rule can arrive twice. Re-measured on Claude Code
-2.1.331 (2026-11-26, the "Retire `rule-injector.sh`" item in `TODO.md`): the native
-loader covered 6 of the hook's 1,283 deliveries, so the hook stays, and the
-duplicates are too few to pay for a transcript read on every call.
-
-`tests/test-rule-injector.sh` pins all of it, and its last suite removes each
-guard from a copy of the hook in turn and requires the suite to go red, beside
-a no-op control that must stay green, so CI re-checks that every guard is
-observed rather than trusting a one-off mutation run.
-
-This exists because the alternative measurably does not work. A prose rule in a
-context file is followed ~64% of the time and decays ~5.6% in odds per function
-generated, with no detectable effect from file size or position (arXiv:2605.10039)
-— so moving a rule earlier in CLAUDE.md buys nothing, and CLAUDE.md is already 750
-lines. The change here is **proximity, not enforcement**: the rule arrives with the
-edit it governs. That is a bet, not a measured result, and it should be labelled
-that way until the adoption is re-measured.
-
-**It shipped broken and silent.** `install.sh` created `~/.claude/rules` from the
-day the hook landed and nothing ever wrote into it. The hook is silent on no-match
-by design, so an empty channel and a working one produced identical output — the
-same shape as every other instrument this repo has found unable to fire. Pinned now
-by four cases in `tests/test-hooks.sh`, including one that fails if `configs/rules/`
-is empty and one that fails if a rule file omits `paths:` (without which the hook
-ignores it, silently).
-
-A rule file with no `paths:` key is ignored. Keep each short: it is injected into
-context, so a long rule is the context bloat it was meant to avoid.
+Run `bash tests/test-rule-injector.sh` for matching and mutation checks
+and `bash tests/test-hooks.sh` for the shipped rule set.
+See [path rule history and measurements](docs/configuration.md#path-rule-history-and-measurements).
 
 ## Settings
 

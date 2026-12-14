@@ -616,6 +616,43 @@ Case 10 already reports index size) with what is left of the hook's 3-second
 budget. When the budget cuts the scan short, the summary says `partial` and how
 many stores it read, so an unfinished scan never reads as a clean one.
 
+## Path rule history and measurements
+
+[Current authoring and test instructions](../CLAUDE.md#path-scoped-rules)
+describe the rules active today. These observations explain what changed.
+
+**Silent installation failure.** The original installer created
+`~/.claude/rules/` and shipped no rules into it. An empty directory produced
+the same silence as a successful lookup with no matches. Four cases in
+`tests/test-hooks.sh` cover delivery, including an empty `configs/rules/`
+and a file missing `paths:`. The separate `tests/test-rule-injector.sh`
+mutation suite removes each guard in turn and requires a failure. A
+comment-only change must keep the tests green.
+
+**Shell access and subagents.** Until 2026-10-18 the hook covered Edit
+and Write only. Approximate regex counts in the author’s 40 latest sessions
+at the time found 6,890 Bash reads (`cat`, `head`, `tail` and `sed -n`)
+versus 484 Read calls, and 2,738 Bash writes versus 373 Edit/Write calls.
+The hook also missed nested rules that Claude Code supported. A shared
+session marker prevented a child from receiving a rule already delivered
+to its parent. These gaps led to Bash matching, nested lookup and separate
+delivery records for each agent.
+
+**Delivery limits and overlap.** The hook’s size budget accounts for a
+10,000-character `additionalContext` limit. Above it Claude Code showed a
+2,000-character preview without asking Claude to read the rest. On
+2026-11-26, Claude Code 2.1.331’s native loader covered 6 of 1,283 hook
+deliveries, including overlap on single-file `cat` and `head`. That sample
+did not justify reading a transcript on every call to suppress duplicates.
+See the `Retire rule-injector.sh` item in the [December archive](archive/TODO-2026-12-13.md).
+
+**Adoption remains unmeasured.** The original design cited
+arXiv:2605.10039, reporting about 64%
+adherence to prose rules, a 5.6% decline in odds per generated function
+and no detectable effect of file size or position. The instructions then
+ran to about 750 lines. Delivering guidance closer to an edit was a
+hypothesis. Delivery counts alone cannot establish that agents follow it.
+
 ## Add a correction rule manually
 
 Edit `~/.claude/corrections/rules.md`:
