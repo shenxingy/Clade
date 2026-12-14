@@ -897,6 +897,18 @@ $failure_context
   log_info "Created $task_count fix task(s)"
 }
 
+# A missing ledger or an unreadable goal cannot establish exhaustion.
+_attempts_exhausted() {
+  [ -s "$ATTEMPTS_FILE" ] || return 1
+  if python3 "$(_sibling_script loop_attempts.py)" exhausted --ledger "$ATTEMPTS_FILE" \
+       --goal "$GOAL_FILE" --max-attempts "$MAX_ITEM_ATTEMPTS"; then
+    log_warn "Every unchecked item is parked. See .claude/skipped.md before starting a fresh run."
+    exit_reason="attempts_exhausted"
+    return 0
+  fi
+  return 1
+}
+
 # ─── [DET] DETERMINISTIC CONVERGENCE CHECK ──────────────────────
 # Returns 0 (converged, break) or 1 (not converged, continue).
 # Convergence is based on measurable state, NOT LLM judgment.
@@ -930,6 +942,7 @@ _check_convergence() {
         return 0
       fi
     elif [ "$remaining" -gt 0 ]; then
+      _attempts_exhausted && return 0
       log_info "Convergence check: $remaining unchecked items remain — not done yet"
     fi
   fi
@@ -1135,7 +1148,8 @@ run_blueprint_loop() {
     if _check_convergence "$iteration"; then
       generate_loop_report "$iteration" "$exit_reason"
       _clear_checkpoints
-      return
+      if [ "$exit_reason" = "converged" ]; then return 0; fi
+      return 2
     fi
     update_state "$iteration" "${RECOVERED_EXTRA:-0}"
     resume_phase=""
@@ -1155,6 +1169,8 @@ run_blueprint_loop() {
       if ! node_pre_flight; then exit_reason="pre_flight_failed"; break; fi
       ITERATION_START_COMMIT=$(git rev-parse HEAD 2>/dev/null || true)
       if check_interrupt; then exit_reason="interrupted"; break; fi
+      # A resumed pre-done checkpoint can already have an exhausted ledger.
+      if [ "$resume_phase" = "pre-done" ] && _attempts_exhausted; then break; fi
       node_health_check
       node_hydrate_context
       node_parse_todo
@@ -1324,7 +1340,7 @@ run_blueprint_loop() {
 
   generate_loop_report "$iteration" "$exit_reason"
   case "$exit_reason" in
-    converged|max_iterations|stuck_no_commits|stuck_no_tasks)
+    converged|max_iterations|stuck_no_commits|stuck_no_tasks|attempts_exhausted)
       _clear_checkpoints
       ;;
   esac
