@@ -387,26 +387,42 @@ cat > "$TEST_ROOT/bin/df" <<'DF'
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "stub 3900702720 3705667584 ${STUB_FREE_KIB-195035136} ${STUB_PERCENT-50}% /"
 DF
+# Exercise the same output order as a heavily loaded host. start.sh can
+# exit before its logging process forwards the last diagnostic.
+cat > "$TEST_ROOT/bin/tee" <<'TEE'
+#!/usr/bin/env bash
+if [[ "${STUB_FREE_KIB-}" == 0 ]]; then sleep 0.25; fi
+command -p tee "$@"
+TEE
+chmod +x "$TEST_ROOT/bin/tee"
 chmod +x "$SDIR/loop-runner.sh" "$TEST_ROOT/bin/gh" "$TEST_ROOT/bin/df"
 run_start() {
   rm -f "$TEST_ROOT/stub-argv" "$TEST_ROOT/stub-goal"
-  (
+  # Capture through EOF so the tee process has also finished. Reading a
+  # redirected file immediately after the parent exits races its last write.
+  start_status=0
+  start_output=$(
     cd "$REPO" || exit
     rm -f .claude/blockers.md .claude/stop-start
     HOME="$TEST_ROOT/start-home" PATH="$TEST_ROOT/bin:$PATH" \
       STUB_ARGV="$TEST_ROOT/stub-argv" STUB_GOAL="$TEST_ROOT/stub-goal" \
-      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null >"$TEST_ROOT/start-output" 2>&1
-  ) || true
+      with_timeout --kill-after=5s 60s bash "$SDIR/start.sh" --confirm --max-iter 1 "$@" </dev/null 2>&1
+  ) || start_status=$?
 }
 
 STUB_PERCENT=95 STUB_FREE_KIB=195035136 run_start --goal "large volume"
 contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "large volume" "95% with 186 GiB available warns and starts"
-contains "$(cat "$TEST_ROOT/start-output")" "Disk usage at 95%" "a large reserve keeps the warning"
+contains "$start_output" "Disk usage at 95%" "a large reserve keeps the warning"
 STUB_PERCENT=95 STUB_FREE_KIB=33554432 run_start --goal "at reserve"
 contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "at reserve" "the absolute reserve is inclusive"
 for free_kib in 33554431 0 -1 unknown; do
   STUB_PERCENT=95 STUB_FREE_KIB=$free_kib run_start --goal "must abort"
-  contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "low or invalid reserve is diagnosed"
+  contains "$start_output" "ERROR: Disk usage" "low or invalid reserve is diagnosed ($free_kib KiB)"
+  if [[ "$start_status" == 1 ]]; then
+    pass "95% with $free_kib KiB available returns a disk refusal"
+  else
+    fail "expected a disk refusal for $free_kib KiB, got status $start_status"
+  fi
   if [[ -e "$TEST_ROOT/stub-argv" ]]; then
     fail "95% with $free_kib KiB available must stop"
   else
@@ -414,7 +430,7 @@ for free_kib in 33554431 0 -1 unknown; do
   fi
 done
 STUB_PERCENT=100 STUB_FREE_KIB=195035136 run_start --goal "must abort"
-contains "$(cat "$TEST_ROOT/start-output")" "ERROR: Disk usage" "a reported full disk always stops"
+contains "$start_output" "ERROR: Disk usage" "a reported full disk always stops"
 run_start --goal "make the widget faster"
 contains "$(cat "$TEST_ROOT/stub-goal" 2>/dev/null)" "- [ ] make the widget faster" \
   "start.sh writes a string goal as a '- [ ]' item"
