@@ -44,7 +44,7 @@
           },
           {
             "id": "sync-health",
-            "description": "Detect dotfiles sync drift, wedged store state (unmerged paths, autostash, stale or refused sync, upstream divergence), and MEMORY.md index-cap pressure",
+            "description": "Detect dotfiles sync drift, wedged store state (unmerged paths, autostash, stale or refused sync, upstream divergence), MEMORY.md index-cap pressure, and memory-lint counts (plaintext credentials, memory-store hygiene)",
             "type": "command",
             "command": "~/.claude/hooks/sync-health.sh",
             "timeout": 5
@@ -99,12 +99,26 @@
             "onFailure": "block"
           },
           {
+            "id": "wait-guard",
+            "description": "Suggest completion notices or Monitor for repeated status checks and foreground waits. Advisory only, main sessions and headless workers.",
+            "type": "command",
+            "command": "~/.claude/hooks/wait-guard.sh",
+            "timeout": 2
+          },
+          {
             "id": "revert-detector",
             "description": "Record a git revert/reset against the session edit shadow (async, data-only \u2014 it does not warn)",
             "type": "command",
             "command": "~/.claude/hooks/revert-detector.sh",
             "if": "Bash(git *)",
             "async": true,
+            "timeout": 5
+          },
+          {
+            "id": "edit-shadow-snapshot",
+            "description": "Save the repository's dirty state (git status plus a blob id per dirty file of at most 1 MiB) before a Bash command runs, so the PostToolUse edit-shadow-detector entry can record which files the command wrote. Sync on purpose: an async snapshot could be taken after the command already wrote. Fails open: no git repository, more than 500 dirty paths or any error writes no snapshot and the command runs unchanged",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
             "timeout": 5
           }
         ]
@@ -119,6 +133,18 @@
             "command": "~/.claude/hooks/workflow-preflight.sh",
             "timeout": 15,
             "statusMessage": "Preflighting workflow launch..."
+          }
+        ]
+      },
+      {
+        "matcher": "Monitor|Bash",
+        "hooks": [
+          {
+            "id": "monitor-preflight",
+            "description": "Warn, never deny, before a watcher that could fail without anyone seeing it: a Monitor call, or a background Bash call with a loop and a sleep. Flags no state line before the loop, errors swallowed into a default (2>/dev/null, || true, || echo 0), an inline python probe, grep on prose where gh/kubectl/systemctl/curl/JSON has a structured field, and pgrep -f or ps | grep matching the watcher's own command line; any finding adds: run the probe once in the foreground, and prove an alert reaches a human. Each kind is explained in full once per session. A foreground Bash call exits at a string match before any process is spawned.",
+            "type": "command",
+            "command": "~/.claude/hooks/monitor-preflight.sh",
+            "timeout": 5
           }
         ]
       },
@@ -202,14 +228,6 @@
             "timeout": 10
           },
           {
-            "id": "doc-align-check",
-            "description": "Real-time doc-drift guard: after .md edits, check docs/facts.json and warn if the edited file now disagrees with declared facts",
-            "type": "command",
-            "command": "~/.claude/hooks/doc-align-check.sh",
-            "async": true,
-            "timeout": 10
-          },
-          {
             "id": "skill-suggest",
             "description": "Suggest relevant skills after file edits (blog\u2192SEO/GEO, schema\u2192validate, etc.). Runs SYNC on purpose: its only output is hookSpecificOutput.additionalContext, which a background hook cannot deliver, so async:true discarded every suggestion. asyncRewake was rejected \u2014 waking Claude mid-turn for an advisory hint is not worth the interruption (see .claude/decisions.md). Being on the Edit/Write critical path, its cost is bounded twice: this 5s hook timeout, and a `timeout 5` re-exec inside the script itself that also kills a stalled content probe.",
             "type": "command",
@@ -227,6 +245,13 @@
             "type": "command",
             "command": "~/.claude/hooks/failure-detector.sh",
             "timeout": 5
+          },
+          {
+            "id": "handoff-nudge",
+            "description": "Suggest a handoff when an interactive session lands a PR after at least two compactions.",
+            "type": "command",
+            "command": "~/.claude/hooks/handoff-nudge.sh",
+            "timeout": 2
           },
           {
             "id": "rule-injector",
@@ -250,6 +275,14 @@
             "command": "~/.claude/hooks/worker-checkpoint.sh",
             "timeout": 10,
             "async": true
+          },
+          {
+            "id": "edit-shadow-detector",
+            "description": "Log files a Bash command wrote (sed -i, cat > f, a heredoc script) to the session shadow for correction pairing: the paths whose git status or blob id differs from the edit-shadow-snapshot taken before the command. Async, data only; a command that changed more than 20 paths records none",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "async": true,
+            "timeout": 5
           }
         ]
       },
@@ -289,9 +322,9 @@
         "hooks": [
           {
             "id": "stop-completeness-check",
-            "description": "LLM check: did the assistant stop partway through work it could finish without the user? Waiting on the user is a correct stop.",
+            "description": "LLM check: did the assistant stop partway through work it could finish without the user? Waiting on the user is a correct stop, except asking to go on with work the user already authorized in bulk.",
             "type": "prompt",
-            "prompt": "Hook input: $ARGUMENTS\n\nStopping condition: the assistant may end its turn now and hand control back to the user. Judge it MET (ok: true) or NOT MET (ok: false).\n\nCheck the hook input first. If \"stop_hook_active\" is true, the condition is MET and nothing else matters: the assistant was already sent back once, and it is never sent back twice in a row. If \"background_tasks\" is not empty, it is MET: that work reports back on its own and the assistant is re-invoked when it finishes.\n\nOtherwise it is MET when any of these is true:\n- The assistant's last message asks the user a question, offers options for the user to choose from, or waits for the user's confirmation, approval, information, or a step only the user can do. Waiting for the user is a correct place to stop, not unfinished work, even when the user's larger goal is not done yet.\n- The assistant says it is waiting for background work that reports back on its own (a running workflow, subagent, monitor or background job).\n- The last message is a conversational reply (advice, opinion, explanation, discussion) or a report of finished work.\n\nIt is NOT MET only when the assistant announced or started work the user asked for, stopped before doing it, and could finish it without the user: for example it said \"next I'll run the tests\" and stopped there, or it ended partway through a list of steps. Then name that step in reason.\n\nNever treat a choice that belongs to the user as unfinished work. If unsure, it is MET.",
+            "prompt": "Hook input: $ARGUMENTS\n\nStopping condition: the assistant may end its turn now and hand control back to the user. Judge it MET (ok: true) or NOT MET (ok: false).\n\nCheck the hook input first. If \"stop_hook_active\" is true, the condition is MET and nothing else matters: the assistant was already sent back once, and it is never sent back twice in a row. If \"background_tasks\" is not empty, it is MET: that work reports back on its own and the assistant is re-invoked when it finishes.\n\nOtherwise it is MET when any of these is true:\n- The assistant's last message asks the user a question, offers options for the user to choose from, or waits for the user's confirmation, approval, information, or a step only the user can do. Waiting for the user is a correct place to stop, not unfinished work, even when the user's larger goal is not done yet. The one exception is a bulk authorization the user already gave, below.\n- The assistant says it is waiting for background work that reports back on its own (a running workflow, subagent, monitor or background job).\n- The last message is a conversational reply (advice, opinion, explanation, discussion) or a report of finished work.\n\nIt is NOT MET in only two cases.\n\nFirst, the assistant announced or started work the user asked for, stopped before doing it, and could finish it without the user: for example it said \"next I'll run the tests\" and stopped there, or it ended partway through a list of steps. Then name that step in reason.\n\nSecond, the user already authorized the work in bulk. Both must hold:\n1. Earlier in the conversation the user explicitly handed over a whole batch of work, in words such as 按推荐的来, 全部处理, 都开始做, 直接做, 全部开始修, \"go with your recommendation\" or \"do all of them\".\n2. The last message, instead of carrying on with that work, asks whether to continue, asks which remaining item to do next, asks approval for a reversible step inside that work (file edits, commits, a dev or internal deploy, merging the assistant's own pull request whose checks passed), or names a teammate as the approver or decider of it.\nThen name the next step of the authorized work in reason. A bulk authorization never covers an irreversible step, a production or public release, deleting data, credentials or secrets, spending money, or sending a message to a person: a question about any of those stays MET.\n\nNever treat a choice that belongs to the user as unfinished work; a choice the user already handed over in bulk no longer belongs to them. If unsure, it is MET.",
             "timeout": 30,
             "statusMessage": "Checking completion..."
           }
@@ -310,17 +343,6 @@
       }
     ],
     "PreCompact": [
-      {
-        "hooks": [
-          {
-            "id": "precompact-state-save",
-            "description": "Prompt LLM to save active task state to compact-state.md before context compaction",
-            "type": "prompt",
-            "prompt": "[PreCompact State Checkpoint]\n\nContext compaction is about to happen. If you are in the middle of an active task, use the Write tool to save your state to .claude/compact-state.md BEFORE compaction.\n\nFormat (keep it short \u2014 this file is re-read at session start):\n```\n# Compact State \u2014 {ISO timestamp}\n## Identity\n{1 line: your current role \u2014 e.g. \"Claude Code assistant, Clade project, implementing X\"}\n## Active Task\n{1-2 sentences: what you are working on}\n## Progress\n{bullet list: what has been completed}\n## Next Step\n{exactly what to do next \u2014 be specific enough to resume without re-reading the conversation}\n## Key Context\n{critical facts that would be lost: file paths, error messages, variable names, architectural decisions}\n```\n\nThen output: > [Compact Checkpoint] State saved to .claude/compact-state.md\n\nIf you are NOT in the middle of an active task (conversation is idle or task is complete), skip this entirely.",
-            "statusMessage": "Checkpointing task state before compaction..."
-          }
-        ]
-      },
       {
         "hooks": [
           {
@@ -397,6 +419,19 @@
             "description": "Inject tool-specific diagnostic hints after tool call failures",
             "type": "command",
             "command": "~/.claude/hooks/post-tool-use-failure.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "id": "edit-shadow-detector",
+            "description": "The PostToolUse Bash edit-shadow-detector entry, for a command that exited non-zero: Claude Code fires PostToolUseFailure, not PostToolUse, for that call, so a write followed by a failing step (sed -i f && make test) would otherwise never reach the shadow. Async, data only",
+            "type": "command",
+            "command": "~/.claude/hooks/edit-shadow-detector.sh",
+            "async": true,
             "timeout": 5
           }
         ]

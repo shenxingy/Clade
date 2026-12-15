@@ -31,10 +31,13 @@
 #   CI_LOCAL_RUNNER=PATH   test this copy of ci-local.py (ci_local_runner.py
 #                          beside it) instead of the repo's
 #   CI_LOCAL_MUTANT=1      stop at the first failure; skip the mutation suite
+#   CI_LOCAL_ONLY=GROUP    internal selector, ignored outside mutant runs
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/ci-local-platform.sh
+. "$REPO_ROOT/tests/lib/ci-local-platform.sh" || exit 1
 RUNNER="${CI_LOCAL_RUNNER:-$REPO_ROOT/configs/scripts/ci-local.py}"
 CI_LOCAL_MUTANT="${CI_LOCAL_MUTANT:-}"
 VERBOSE="${1:-}"
@@ -75,9 +78,28 @@ trap 'rm -rf "$SANDBOX"' EXIT
 # and every run's fixture is a fresh one: keep it in the sandbox, not ~/.cache.
 export XDG_CACHE_HOME="$SANDBOX/cache"
 
+# Normal runs and the full no-op control always run every section.
+cl_cases() { [[ -z "$CI_LOCAL_MUTANT" || -z "${CI_LOCAL_ONLY:-}" || "$CI_LOCAL_ONLY" == "$1" ]]; }
+
+# check_json JSON PYTHON — run PYTHON with `d` bound to the parsed JSON; it
+# appends to `problems`. Prints "ok" or the problems.
+check_json() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+problems = []
+try:
+    d = json.loads(sys.argv[1])
+except ValueError as exc:
+    print(f"invalid JSON: {exc}")
+    sys.exit(0)
+exec(sys.argv[2])
+print("; ".join(problems) or "ok")
+PY
+}
+
 FAKE="$SANDBOX/repo"
 mkdir -p "$FAKE/.github/workflows"
-cat > "$FAKE/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$FAKE/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on:
   push:
@@ -88,7 +110,7 @@ on:
 jobs:
   good:
     name: Good Job
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -104,7 +126,7 @@ jobs:
 
   bad:
     name: Bad Job
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: This one fails
         run: |
@@ -116,21 +138,21 @@ jobs:
   gated:
     name: Gated Job
     if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Only on a schedule
         run: echo gated-ran
 
-  mac_only:
-    name: Mac Only
-    runs-on: macos-latest
+  other_platform:
+    name: Other Platform
+    runs-on: TEST_OTHER
     steps:
-      - name: Mac step
-        run: echo mac-ran
+      - name: Foreign step
+        run: echo foreign-ran
 
   secretive:
     name: Needs A Secret
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Uses a secret
         env:
@@ -149,7 +171,7 @@ jobs:
 
   conditional_step:
     name: Step Level If
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Only sometimes
         if: github.ref == 'refs/heads/main'
@@ -158,13 +180,14 @@ YAML
 
 run_it() { python3 "$RUNNER" --repo "$FAKE" "$@" 2>&1; }
 
+if cl_cases core; then
 # ─── 1. The plan ─────────────────────────────────────────────────────
 section "the plan names what runs and what does not"
 OUT="$(run_it --list)"
 assert_contains "$OUT" "Good Job"  "a runnable job is listed"
 assert_contains "$OUT" "Bad Job"   "a failing job is still listed (it runs)"
 assert_contains "$OUT" "conditional" "a schedule-gated job is skipped as conditional"
-assert_contains "$OUT" "needs Darwin" "a macOS job says which platform it needs"
+assert_contains "$OUT" "needs $CI_TEST_OTHER" "an incompatible job says which platform it needs"
 # Count the listed jobs rather than grepping for the digit — the first version
 # of this assertion looked for the string "5" anywhere in the output, which is
 # a proxy, not a check, and it failed for the right reason.
@@ -197,17 +220,17 @@ assert_contains "$OUT" "1/1 job(s) passed" "the count reflects what actually ran
 
 # ─── 4. Skips are reported, never silent ─────────────────────────────
 section "nothing-ran must not look like everything-passed"
-OUT="$(run_it --job "Mac Only")"; RC=$?
+OUT="$(run_it --job "Other Platform")"; RC=$?
 assert_eq "$RC" "2" "a job that cannot run here is not a failure (1) and not green: exit 2"
-assert_contains "$OUT" "skipped Mac Only" "the skip is reported in the summary"
+assert_contains "$OUT" "skipped Other Platform" "the skip is reported in the summary"
 assert_contains "$OUT" "0/0 job(s) passed" "zero jobs ran, and the summary says zero"
 # And zero jobs is not a pass. The verdict read "pass" here when it was first
 # added, and /green reads "pass" as green.
 assert_contains "$OUT" "ci-local: NOTHING RAN: 0/0" "the summary line says NOTHING RAN"
-VERDICT=$(python3 "$RUNNER" --repo "$FAKE" --job "Mac Only" --json 2>/dev/null \
+VERDICT=$(python3 "$RUNNER" --repo "$FAKE" --job "Other Platform" --json 2>/dev/null \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['verdict'])" 2>/dev/null)
 assert_eq "$VERDICT" "none" "the JSON verdict is none, not pass, when no job ran"
-run_it --job "Mac Only" --no-strict >/dev/null; RC=$?
+run_it --job "Other Platform" --no-strict >/dev/null; RC=$?
 assert_eq "$RC" "0" "--no-strict exits 0 when nothing ran, as in the report-only week"
 
 # A job whose every step is skipped executed NOTHING. Reporting it as passed is
@@ -244,7 +267,8 @@ assert_contains "$OUT" "lane(s) unproven" "and the unproven lanes are still list
 
 # ─── 5. JSON is usable by an automatic fixer ─────────────────────────
 section "the JSON carries what a fixer needs"
-JSON="$(run_it --json)"
+# stdout only: stderr carries the "gate record saved" line.
+JSON="$(python3 "$RUNNER" --repo "$FAKE" --json 2>/dev/null)"
 for field in '"job": "Bad Job"' '"step": "This one fails"' '"exit_code": 3' '"command"' '"output_tail"' '"seconds"'; do
   assert_contains "$JSON" "$field" "json carries $field"
 done
@@ -263,6 +287,8 @@ EMPTY="$SANDBOX/empty"; mkdir -p "$EMPTY"
 python3 "$RUNNER" --repo "$EMPTY" >/dev/null 2>&1
 assert_eq "$?" "1" "a repo with no .github/workflows exits non-zero"
 
+fi
+if cl_cases lanes; then
 # ─── 7. A multi-lane repository: unproven is not green ───────────────
 # Shaped like a real application repo (unit, services-backed backend, E2E,
 # a nightly tier, a pull_request_target triage bot, workflow-level defaults).
@@ -270,7 +296,7 @@ assert_eq "$?" "1" "a repo with no .github/workflows exits non-zero"
 # touches one too, so the assertions read what happened, not what was printed.
 LANES="$SANDBOX/lanes"
 mkdir -p "$LANES/.github/workflows"
-cat > "$LANES/.github/workflows/lanes.yml" <<'YAML'
+ci_test_workflow > "$LANES/.github/workflows/lanes.yml" <<'YAML'
 name: Lanes
 on:
   push:
@@ -284,7 +310,7 @@ env:
 jobs:
   unit:
     name: Unit Tests
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       CI_LOCAL_T_SHARED: job
       CI_LOCAL_T_QUOTED: 'it''s quoted'   # a trailing comment is not the value
@@ -320,7 +346,7 @@ jobs:
 
   backend:
     name: Backend Tests
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     services:
       postgres:
         image: postgres:16
@@ -337,7 +363,7 @@ jobs:
 
   e2e:
     name: E2E
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -355,7 +381,7 @@ jobs:
   nightly_db:
     name: Nightly DB
     if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     services:
       redis:
         image: redis:7
@@ -366,12 +392,12 @@ jobs:
 # A column-0 comment inside jobs: is a comment, not the end of the section.
   after_comment:
     name: After Comment
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Still a job
         run: touch .after-comment-ran
 YAML
-cat > "$LANES/.github/workflows/triage.yml" <<'YAML'
+ci_test_workflow > "$LANES/.github/workflows/triage.yml" <<'YAML'
 name: Triage
 on:
   pull_request_target:
@@ -379,7 +405,7 @@ on:
 
 jobs:
   triage:
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Label
         id: label
@@ -391,20 +417,20 @@ jobs:
         continue-on-error: true
         run: touch .triage-ran
 YAML
-cat > "$LANES/.github/workflows/defaults.yml" <<'YAML'
+ci_test_workflow > "$LANES/.github/workflows/defaults.yml" <<'YAML'
 name: Defaults
 on: [push]
 
 defaults:
   run:
-    working-directory: app
+    shell: pwsh
 
 jobs:
   build:
     name: Defaults Build
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
-      - name: Build in app/
+      - name: Build in pwsh
         run: touch .defaults-ran
 YAML
 
@@ -499,6 +525,8 @@ PY
 )
 assert_eq "$CHECK" "ok" "verdict, unproven, partial, skipped[].unproven and passed are exact"
 
+fi
+if cl_cases edges; then
 # ─── 8. Lanes that read as reasoned, or as nothing ───────────────────
 # Each job here was reported as a REASONED skip, or not reported at all, by an
 # earlier version of this runner, while the hosted push/PR run executes it:
@@ -516,7 +544,7 @@ assert_eq "$CHECK" "ok" "verdict, unproven, partial, skipped[].unproven and pass
 # a github-script `with: script: |`, and `defaults: run: shell: bash`.
 EDGES="$SANDBOX/edges"
 mkdir -p "$EDGES/.github/workflows"
-cat > "$EDGES/.github/workflows/edges.yml" <<'YAML'
+ci_test_workflow > "$EDGES/.github/workflows/edges.yml" <<'YAML'
 name: Edges
 on:
   push:
@@ -525,7 +553,7 @@ on:
 jobs:
   job_secret:
     name: Job Secret
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       CI_LOCAL_T_COV: ${{ secrets.CODECOV_TOKEN }}
     steps:
@@ -540,7 +568,7 @@ jobs:
 
   step_secret:
     name: Step Secret
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Own secret
         env:
@@ -565,7 +593,7 @@ jobs:
 
   run_expr:
     name: Run Expression
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Print SHA
         run: echo ${{ github.sha }} && touch .sha-ran
@@ -582,7 +610,7 @@ jobs:
   pr_services:
     name: PR Services
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     services:
       postgres:
         image: postgres:16
@@ -593,7 +621,7 @@ jobs:
   pr_only:
     name: PR Only
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Only on a PR
         run: touch .pr-only-ran
@@ -601,7 +629,7 @@ jobs:
   always_job:
     name: Always Job
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Runs whatever happened
         run: touch .always-job-ran
@@ -609,14 +637,14 @@ jobs:
   on_failure:
     name: On Failure
     if: ${{ failure() }}
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Only after a failure
         run: touch .on-failure-ran
 
   block_env:
     name: Block Scalar Env
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       CI_LOCAL_T_OPTS: >-
         --flag-a
@@ -627,7 +655,7 @@ jobs:
 
   env_comment:
     name: Env Comment
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env: # shared settings
       CI_LOCAL_T_C: c
     steps:
@@ -638,7 +666,7 @@ jobs:
 
   script_action:
     name: Script Action
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/github-script@v7
         with:
@@ -653,20 +681,20 @@ jobs:
 
   flow_steps:
     name: Flow Steps
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps: [{name: Flow, run: touch .flow-ran}]
 
   job_defaults:
     name: Job Defaults
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     defaults:
       run:
-        working-directory: app
+        shell: sh
     steps:
-      - name: In app/
+      - name: In sh
         run: touch .job-defaults-ran
 YAML
-cat > "$EDGES/.github/workflows/inherit.yml" <<'YAML'
+ci_test_workflow > "$EDGES/.github/workflows/inherit.yml" <<'YAML'
 name: Inherit
 on:
   push:
@@ -678,7 +706,7 @@ env:
 jobs:
   wf_expr:
     name: Workflow Expression
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Runs without it
         run: |
@@ -687,7 +715,7 @@ jobs:
 
   job_expr:
     name: Job Expression
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     env:
       CI_LOCAL_T_JOBX: ${{ vars.SOMETHING }}
     steps:
@@ -698,7 +726,7 @@ jobs:
 YAML
 # A workflow-level token: run with it unset, `gh` would use this machine's
 # own `gh auth` login. The step must not run at all.
-cat > "$EDGES/.github/workflows/token.yml" <<'YAML'
+ci_test_workflow > "$EDGES/.github/workflows/token.yml" <<'YAML'
 name: Token
 on: [push, pull_request]
 
@@ -708,12 +736,12 @@ env:
 jobs:
   wf_token:
     name: Workflow Token
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Would fall back to gh auth
         run: touch .wf-token-ran
 YAML
-cat > "$EDGES/.github/workflows/shell.yml" <<'YAML'
+ci_test_workflow > "$EDGES/.github/workflows/shell.yml" <<'YAML'
 name: Shell
 on: [push]
 
@@ -724,13 +752,13 @@ defaults:
 jobs:
   bash_defaults:
     name: Bash Defaults
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Plain bash
         run: touch .bash-defaults-ran
 YAML
 # GitHub's own starter template (python-app.yml): step dashes level with steps:.
-cat > "$EDGES/.github/workflows/starter.yml" <<'YAML'
+ci_test_workflow > "$EDGES/.github/workflows/starter.yml" <<'YAML'
 name: Python application
 
 on:
@@ -745,7 +773,7 @@ permissions:
 jobs:
   build:
 
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
 
     steps:
     - uses: actions/checkout@v4
@@ -801,7 +829,7 @@ assert_contains "$(eafter '] Reusable')" "UNPROVEN — uses a reusable workflow"
   "a reusable workflow is UNPROVEN, not a setup-only job"
 assert_contains "$(eafter '] Flow Steps')" "UNPROVEN — uses a steps: block it could not parse" \
   "a steps: block that parses to nothing is UNPROVEN, not a setup-only job"
-assert_contains "$(eafter '] Job Defaults')" "UNPROVEN — uses defaults" "a job-level working-directory default is UNPROVEN"
+assert_contains "$(eafter '] Job Defaults')" "UNPROVEN — uses defaults" "a job-level non-bash shell default is UNPROVEN"
 assert_contains "$OUT" "[run ] Bash Defaults" "defaults: run: shell: bash alone is modelled, not unproven"
 assert_contains "$(eafter '] build')" "1/1 runnable" "the GitHub starter template's step parses"
 
@@ -862,7 +890,7 @@ assert_lacks "$OUT" "normally-skipped" "--all does not announce an if: always() 
 # A step that fails because it ran without inherited env says so: that may be
 # the whole cause, and a fixer must not chase it in the code.
 NOTE="$SANDBOX/note"; mkdir -p "$NOTE/.github/workflows"
-cat > "$NOTE/.github/workflows/note.yml" <<'YAML'
+ci_test_workflow > "$NOTE/.github/workflows/note.yml" <<'YAML'
 name: Note
 on: [push]
 env:
@@ -870,7 +898,7 @@ env:
 jobs:
   needs_it:
     name: Needs It
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Reads the inherited variable
         run: test -n "${CI_LOCAL_T_NEEDED:-}"
@@ -882,53 +910,55 @@ REASON=$(python3 "$RUNNER" --repo "$NOTE" --json 2>/dev/null \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['failed'][0].get('reason', ''))" 2>/dev/null)
 assert_contains "$REASON" "runs without CI_LOCAL_T_NEEDED" "and so does the JSON failed[].reason"
 
+fi
+if cl_cases discovery; then
 # ─── 8b. Job discovery: a lane never vanishes or merges ─────────────
 # Every line at the jobs: indent is a job. A lowercase-only header regex read
 # `Upper_Case:`, `_private:` and `commented:  # note` as nothing, and their
 # keys landed on the job above: its name overwritten, its steps merged.
 JOBS="$SANDBOX/jobs"; mkdir -p "$JOBS/.github/workflows"
-cat > "$JOBS/.github/workflows/jobs.yml" <<'YAML'
+ci_test_workflow > "$JOBS/.github/workflows/jobs.yml" <<'YAML'
 name: Jobs
 on: [push, pull_request]
 
 jobs:
   first:
     name: First
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .first-ran
   commented:  # a trailing comment after the id is legal YAML
     name: Commented
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .commented-ran
   Upper_Case:
     name: Upper Case
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .upper-ran
   _private:
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .private-ran
   "quoted-id":
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .quoted-ran
   deep_keys:
       name: Deep Keys
-      runs-on: ubuntu-latest
+      runs-on: TEST_HOST
       steps:
         - run: touch .deep-ran
-  flow_job: {runs-on: ubuntu-latest, steps: [{run: touch .flow-job-ran}]}
+  flow_job: {runs-on: TEST_HOST, steps: [{run: touch .flow-job-ran}]}
 YAML
-cat > "$JOBS/.github/workflows/wide.yml" <<'YAML'
+ci_test_workflow > "$JOBS/.github/workflows/wide.yml" <<'YAML'
 name: Wide
 on: [push]
 jobs:
     wide:
         name: Wide Indent
-        runs-on: ubuntu-latest
+        runs-on: TEST_HOST
         steps:
             - run: touch .wide-ran
 YAML
@@ -974,7 +1004,7 @@ CONDS="$SANDBOX/conds"; mkdir -p "$CONDS/.github/workflows"
   n=0
   while IFS='|' read -r cname cif; do
     n=$((n + 1))
-    printf '  c%s:\n    name: %s\n    if: %s\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo c%s\n' \
+    printf '  c%s:\n    name: %s\n    if: %s\n    runs-on: TEST_HOST\n    steps:\n      - run: echo c%s\n' \
       "$n" "$cname" "$cif" "$n"
   done <<'CONDS'
 Schedule Or PR|github.event_name == 'schedule' || github.event_name == 'pull_request'
@@ -986,7 +1016,7 @@ Precedence|github.event_name == 'schedule' && github.ref == 'refs/heads/main' ||
 Quoted Operator|github.event_name == 'schedule' && github.head_ref != 'a || b'
 Negated Schedule|${{ !(github.event_name == 'schedule') }}
 CONDS
-} > "$CONDS/.github/workflows/conds.yml"
+} | ci_test_workflow > "$CONDS/.github/workflows/conds.yml"
 
 section "compound job-level if: — || and && over event_name, grouped, quoted, negated"
 OUT="$(python3 "$RUNNER" --repo "$CONDS" --list 2>&1)"
@@ -1003,80 +1033,20 @@ assert_contains "$(cafter 'Quoted Operator')" "conditional" "a || inside a quote
 assert_contains "$(cafter 'Negated Schedule')" "UNPROVEN — job-level if:" "!(schedule) runs on push: UNPROVEN"
 
 # ─── 8d. pull_request_target is GitHub-side only without push/PR ────
-# A substring test over the raw on: block, comments included, ran a
-# pull_request_target job here when a comment said `pull_request:`, and
-# skipped a workflow that ALSO runs on push.
-TRIG="$SANDBOX/trig"; mkdir -p "$TRIG/.github/workflows"
-cat > "$TRIG/.github/workflows/both.yml" <<'YAML'
-name: Both
-on:
-  push:
-  pull_request_target:   # labels fork PRs as well
-jobs:
-  both:
-    name: Push And Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .both-ran
-YAML
-cat > "$TRIG/.github/workflows/target.yml" <<'YAML'
-name: Target
-on:
-# pull_request: retired when fork PRs needed write scopes
-  pull_request_target:   # was pull_request: before
-    types: [opened]
-jobs:
-  target:
-    name: Target Only
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .target-ran
-YAML
-cat > "$TRIG/.github/workflows/flow.yml" <<'YAML'
-name: Flow
-on: [pull_request_target, issues]
-jobs:
-  flow:
-    name: Flow Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .flow-target-ran
-YAML
-cat > "$TRIG/.github/workflows/quoted.yml" <<'YAML'
-name: Quoted
-"on": pull_request_target
-"jobs":
-  quoted:
-    name: Quoted Target
-    runs-on: ubuntu-latest
-    steps:
-      - run: touch .quoted-target-ran
-YAML
-section "pull_request_target: GitHub-side only when no push/pull_request triggers it"
-rm -f "$TRIG"/.*-ran
-OUT="$(python3 "$RUNNER" --repo "$TRIG" 2>&1)"
-assert_contains "$OUT" "ci-local: 1/1 job(s) passed" "only the workflow that also runs on push ran"
-for j in "Target Only" "Flow Target" "Quoted Target"; do
-  assert_contains "$OUT" "skipped $j: runs on GitHub's side only" "$j is GitHub-side only"
-done
-if [[ -e "$TRIG/.both-ran" ]]; then pass "push + pull_request_target runs here: the push run executes it"
-else fail "push + pull_request_target runs here: the push run executes it" "marker missing"; fi
-for m in target flow-target quoted-target; do
-  if [[ -e "$TRIG/.$m-ran" ]]; then fail "the .$m-ran job did not run here" "it executed"
-  else pass "the .$m-ran job did not run here"; fi
-done
+# shellcheck source=lib/ci-local-trigger.sh
+. "$REPO_ROOT/tests/lib/ci-local-trigger.sh"
 
 # ─── 8e. Gates that are actions are UNPROVEN ────────────────────────
 # A job whose only gate is an action — a lint action, a local composite —
 # read as a setup-only skip, so a run of it plus one other job read pass.
 ACTS="$SANDBOX/acts"; mkdir -p "$ACTS/.github/workflows"
-cat > "$ACTS/.github/workflows/acts.yml" <<'YAML'
+ci_test_workflow > "$ACTS/.github/workflows/acts.yml" <<'YAML'
 name: Actions
 on: [push, pull_request]
 jobs:
   lint:
     name: Lint Action
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - uses: golangci/golangci-lint-action@v6   # pinned upstream
@@ -1084,14 +1054,14 @@ jobs:
           version: latest
   composite:
     name: Local Composite
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4
       - name: Run the suite
         uses: ./.github/actions/test
   mixed:
     name: Setup Then Action
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/checkout@v4   # v4.3.1
       - uses: actions/setup-node@v4
@@ -1101,7 +1071,7 @@ jobs:
         uses: super-linter/super-linter@v7
   setup_only:
     name: Setup Only
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: 'actions/checkout@v4'
       - uses: actions/cache@v4
@@ -1109,7 +1079,7 @@ jobs:
           path: x
   notify:
     name: Failure Notice
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - run: touch .notify-job-ran
       - name: Notify
@@ -1153,34 +1123,72 @@ assert_eq "$CHECK" "ok" "verdict, unproven, passed and skipped are exact for act
 python3 "$RUNNER" --repo "$ACTS" --job "Lint Action" >/dev/null 2>&1; RC=$?
 assert_eq "$RC" "2" "a run of only an action-gated job is not green: exit 2"
 
+fi
+if cl_cases flaky; then
 # ─── 8f. A step that passes only on rerun is FLAKY ──────────────────
 # Its fixtures, assertions and mutations live together in a sourced file,
 # because this one sits at the edge of the 1500-line cap.
 # shellcheck source=lib/ci-local-flaky.sh
 . "$REPO_ROOT/tests/lib/ci-local-flaky.sh"
 
+fi
+if cl_cases runner || [[ "${CI_LOCAL_ONLY:-}" == runner-* ]]; then
 # ─── 8h. Runner labels, tag-only tiers, the files every step gets ────
 # shellcheck source=lib/ci-local-runner.sh
 . "$REPO_ROOT/tests/lib/ci-local-runner.sh"
+fi
+if cl_cases host; then
 # 8i. Steps that change the host (sudo, docker prune): skipped-unsafe.
 # shellcheck source=lib/ci-local-host-mutation.sh
 . "$REPO_ROOT/tests/lib/ci-local-host-mutation.sh"
 
+fi
+if cl_cases record; then
 # ─── 8g. The JSON is a gate record: head, dirty, nothing else on stdout ──
 # shellcheck source=lib/ci-local-record.sh
 . "$REPO_ROOT/tests/lib/ci-local-record.sh"
+fi
+if cl_cases lanes; then
 # 8j. Exit 2 by default, --no-strict for the old exit 0.
 # shellcheck source=lib/ci-local-strict.sh
 . "$REPO_ROOT/tests/lib/ci-local-strict.sh"
+fi
+if cl_cases tails; then
 # 8k. A failed step's tail ends with the failure lines above it.
 # shellcheck source=lib/ci-local-failure-lines.sh
 . "$REPO_ROOT/tests/lib/ci-local-failure-lines.sh"
+fi
+if cl_cases folded; then
 # 8l. A run: > block runs as YAML folds it, not as the redirect `>-`.
 # shellcheck source=lib/ci-local-folded.sh
 . "$REPO_ROOT/tests/lib/ci-local-folded.sh"
+fi
+if cl_cases workdir; then
+# 8m. working-directory: own, else job default, else workflow default.
+# shellcheck source=lib/ci-local-workdir.sh
+. "$REPO_ROOT/tests/lib/ci-local-workdir.sh"
+fi
+if cl_cases flaky; then
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
 
+fi
+if cl_cases userbase; then
+# ─── 8m. --clean-home keeps the real user base: a pip --user tool imports ─
+section "--clean-home keeps PYTHONUSERBASE; a value already set wins"
+UB="$SANDBOX/userbase"; mkdir -p "$UB/.github/workflows"
+printf 'name: CI\non: [push]\njobs:\n  ub:\n    name: Ub\n    runs-on: TEST_HOST\n    steps:\n      - name: Show\n        run: printf %%s "$PYTHONUSERBASE" > %s\n' \
+  "$SANDBOX/ub.out" | ci_test_workflow > "$UB/.github/workflows/ci.yml"
+# Without it the step saw a user base under the empty HOME, and ~/.local/bin/mypy
+# crashed with ModuleNotFoundError: four post-edit-check cases red, here only.
+rm -f "$SANDBOX/ub.out"
+env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "$(env -u PYTHONUSERBASE HOME="$SANDBOX/realhome" python3 -m site --user-base)" "a --clean-home step sees the real user base"
+rm -f "$SANDBOX/ub.out"
+PYTHONUSERBASE=/preset/ub python3 "$RUNNER" --repo "$UB" --clean-home >/dev/null 2>&1
+assert_eq "$(cat "$SANDBOX/ub.out")" "/preset/ub" "--clean-home keeps a PYTHONUSERBASE already set"
+
+fi
 # ─── 9. Mutations: removing each guard turns this suite red ──────────
 # A clean run and a run with a guard missing print the same "ALL PASSED"
 # unless something removes the guard and looks. Each entry edits ONE guard out
@@ -1190,7 +1198,7 @@ ci_local_flaky_load_cases
 if [[ -z "$CI_LOCAL_MUTANT" ]]; then
 section "mutations: each guard is observed, not just claimed"
 MUT_DIR="$SANDBOX/mutants"; mkdir -p "$MUT_DIR"
-NMUT=0; MUT_NAMES=(); MUT_EXPECT=()
+NMUT=0; MUT_NAMES=(); MUT_EXPECT=(); MUT_GROUPS=(); CL_GROUP=
 
 # mutation EXPECT NAME ANCHOR REPLACEMENT [ANCHOR REPLACEMENT ...] — literal
 # text, no regex; each anchor must match the current copies exactly once,
@@ -1222,11 +1230,25 @@ PY
     shift 2
   done
   MUT_NAMES[NMUT]="$name"; MUT_EXPECT[NMUT]="$expect"
+  MUT_GROUPS[NMUT]="$CL_GROUP"
   NMUT=$((NMUT + 1))
+}
+
+
+# Exercise each isolated selection on a no-op copy. A missing setup must
+# never make all of that group's red mutants look detected.
+mutation_group() {
+  CL_GROUP=$1
+  mutation green "$1 fixtures in isolation" \
+    '# On by default since the report-only week' '# On by default since the report-only  week'
 }
 
 mutation green "no-op control (a comment reworded)" \
   '# On by default since the report-only week' '# On by default since the report-only  week'
+mutation_group userbase
+mutation red "the real user base under --clean-home" \
+  'env["PYTHONUSERBASE"] = site.getuserbase()' 'pass'
+mutation_group lanes
 mutation red "the reasoned-first order (unmodelled tested before pull_request_target)" \
   '    triggers = workflow_triggers(on_block)
 ' '    if job.unmodelled:
@@ -1245,12 +1267,6 @@ mutation red "always() running on the success path" \
   '"success()": True, "always()": True,' '"success()": True, "always()": False,'
 mutation red "the --strict exit 2" \
   'exit_code = 1 if failed else (2 if verdict != "pass" and args.strict else 0)' 'exit_code = 1 if failed else 0'
-mutation red "telling a secret from other GitHub context" \
-  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r""".|'
-mutation red "the index and toJSON forms of secrets being secrets" \
-  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r"""\bsecrets\.|'
-mutation red "the index form of github.token being the token" \
-  "|\\[\\s*['\"]token['\"]\\s*\\])" ")"
 mutation red "job-level env" \
   'st.env = {**workflow_env, **job.env, **st.env}' 'st.env = {**workflow_env, **st.env}'
 mutation red "workflow-level env" \
@@ -1282,10 +1298,20 @@ mutation red "unproven steps reaching the lane list" \
   'lanes.extend(Lane(r.job, s.name, s.reason) for s in r.unproven_steps)' 'pass'
 mutation red "the PARTIAL prefix on the summary line" \
   'prefix = {"partial": "PARTIAL: ", "flaky"' 'prefix = {"flaky"'
+mutation_group core
 mutation red "the none verdict when no job ran" \
   '    elif not ran:
         verdict = "none"
 ' ''
+mutation_group edges
+mutation red "telling a secret from other GitHub context" \
+  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r""".|'
+mutation red "the index and toJSON forms of secrets being secrets" \
+  '_SECRET_REF = re.compile(r"""\bsecrets\b|' '_SECRET_REF = re.compile(r"""\bsecrets\.|'
+mutation red "the index form of github.token being the token" \
+  "|\\[\\s*['\"]token['\"]\\s*\\])" ")"
+mutation red "a non-bash default shell being unproven" \
+    'if settings.get("shell", "bash") != "bash":' 'if False:'
 mutation red "a workflow-level expression being inherited (run unset), not the step's own" \
   '(workflow_env.keys() | job.env.keys())' 'job.env.keys()'
 mutation red "a job-level expression being inherited (run unset), not the step's own" \
@@ -1326,14 +1352,14 @@ mutation red "a steps: block that parsed to nothing being unproven" \
 mutation red "a reusable workflow being unproven" \
   'current.unmodelled.append(f"a reusable workflow ({_scalar(value)[:60]})")' 'pass'
 mutation red "an env block scalar being unproven" \
-  'return bool(_BLOCK_SCALAR.fullmatch(_scalar(value)))' 'return False'
+  'return bool(_BLOCK_SCALAR.fullmatch(scalar(value)))' 'return False'
 mutation red "only a step's env: children being env" \
   'if step_block == "env":' 'if True:'
 mutation red "env: # comment being a plain mapping" \
   'bare = not _scalar(value)' 'bare = not value'
-mutation red "defaults: run: shell: bash alone being modelled" \
+mutation red "defaults: run: shell: bash being modelled" \
   '    pairs = []
-    for ln in lines:' '    return False
+    for ln in lines:' '    return None
     pairs = []
     for ln in lines:'
 mutation red "job-level defaults being unproven" \
@@ -1354,6 +1380,7 @@ mutation red "a secret skip being unproven" \
                         unproven=True)' \
   '"it, a tool falls back to this machine'"'"'s own credentials")'
 # Job discovery.
+mutation_group discovery
 mutation red "a job id starting with an uppercase letter or _" \
   '[^\s"'"'"'#][^:]*?)\s*:' '[a-z][\w-]*)\s*:'
 mutation red "a trailing comment after a job id" \
@@ -1429,54 +1456,26 @@ mutation red "an action off the success path being reasoned" \
 mutation red "uses: read as a YAML scalar" \
   'step.uses = _scalar(value)' 'step.uses = value'
 # The rerun and FLAKY guards: tests/lib/ci-local-flaky.sh, beside their fixtures.
+mutation_group flaky
 ci_local_flaky_mutations
 # Runner labels, tag tiers and runner files: tests/lib/ci-local-runner.sh.
 ci_local_runner_mutations
+mutation_group host
 ci_local_host_mutation_mutations   # tests/lib/ci-local-host-mutation.sh
+mutation_group record
 ci_local_record_mutations          # tests/lib/ci-local-record.sh
+CL_GROUP=lanes
 ci_local_strict_mutations          # tests/lib/ci-local-strict.sh
+mutation_group tails
 ci_local_failure_lines_mutations   # tests/lib/ci-local-failure-lines.sh
+mutation_group folded
 ci_local_folded_mutations          # tests/lib/ci-local-folded.sh
-
-# A shared host and a 4-core hosted runner both run this: at most 4 at once.
-CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-[[ "$CL_JOBS" =~ ^[0-9]+$ && "$CL_JOBS" -ge 1 ]] || CL_JOBS=2
-[[ "$CL_JOBS" -gt 4 ]] && CL_JOBS=4
-# A mutant that hangs or is starved on a loaded host must not pass for red:
-# only a run that printed a ✗ counts. 300 s is far past a red mutant's ~10 s.
-run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 timeout 300 \
-      bash "$REPO_ROOT/tests/test-ci-local.sh" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 \
-      bash "$REPO_ROOT/tests/test-ci-local.sh" > "$MUT_DIR/m$1.log" 2>&1
-  fi
-}
-# shellcheck source=lib/mutant-dispatch.sh
-. "$REPO_ROOT/tests/lib/mutant-dispatch.sh"
-mutants_run "$NMUT" "$CL_JOBS"
-
-CL_I=0
-while [[ "$CL_I" -lt "$NMUT" ]]; do
-  CL_RC="${MUT_RCS[$CL_I]}"
-  # The escape byte via printf: BSD sed reads `\x1b` as a literal x1b.
-  CL_FIRST=$(grep -m1 '✗' "$MUT_DIR/m$CL_I.log" 2>/dev/null \
-    | sed "s/$(printf '\033')\[[0-9;]*m//g; s/^ *✗ *//")
-  CL_NAME="${MUT_NAMES[$CL_I]}"
-  if [[ "${MUT_EXPECT[$CL_I]}" == green ]]; then
-    if [[ "$CL_RC" -eq 0 ]]; then pass "control: $CL_NAME leaves the suite green"
-    else fail "control: $CL_NAME leaves the suite green" "rc=$CL_RC, first failure: $CL_FIRST"; fi
-  elif [[ "$CL_RC" -eq 124 || -z "$CL_FIRST" ]] && [[ "$CL_RC" -ne 0 ]]; then
-    fail "without $CL_NAME: inconclusive" "rc=$CL_RC with no failed assertion (timed out or crashed)"
-  elif [[ "$CL_RC" -ne 0 ]]; then
-    pass "without $CL_NAME: red — $CL_FIRST"
-  else
-    fail "without $CL_NAME: the suite stayed GREEN" "this guard is claimed and not checked"
-  fi
-  CL_I=$((CL_I + 1))
-done
+mutation_group workdir
+ci_local_workdir_mutations         # tests/lib/ci-local-workdir.sh
+# shellcheck source=lib/ci-local-mutants.sh
+. "$REPO_ROOT/tests/lib/ci-local-mutants.sh"
 fi
+if [[ "$TESTS_RUN" -eq 0 ]]; then echo "No CI fixture ran" >&2; exit 2; fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

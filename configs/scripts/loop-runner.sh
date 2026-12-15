@@ -143,6 +143,7 @@ ITERATION=0
 ITERATION_START_COMMIT=""
 DRY_RUN=false
 RESUME=false
+FREEFORM=false   # --freeform: run a goal file with no checklist items
 HOLDOUT_DIR=""   # --holdout DIR; validated and resolved by loop_holdout.sh
 ATTEMPTS_FILE=""  # set from STATE_FILE in run_blueprint_loop (loop_attempts.py)
 # ────────────────────────────────────────────────────────────────
@@ -896,6 +897,18 @@ $failure_context
   log_info "Created $task_count fix task(s)"
 }
 
+# A missing ledger or an unreadable goal cannot establish exhaustion.
+_attempts_exhausted() {
+  [ -s "$ATTEMPTS_FILE" ] || return 1
+  if python3 "$(_sibling_script loop_attempts.py)" exhausted --ledger "$ATTEMPTS_FILE" \
+       --goal "$GOAL_FILE" --max-attempts "$MAX_ITEM_ATTEMPTS"; then
+    log_warn "Every unchecked item is parked. See .claude/skipped.md before starting a fresh run."
+    exit_reason="attempts_exhausted"
+    return 0
+  fi
+  return 1
+}
+
 # ─── [DET] DETERMINISTIC CONVERGENCE CHECK ──────────────────────
 # Returns 0 (converged, break) or 1 (not converged, continue).
 # Convergence is based on measurable state, NOT LLM judgment.
@@ -929,6 +942,7 @@ _check_convergence() {
         return 0
       fi
     elif [ "$remaining" -gt 0 ]; then
+      _attempts_exhausted && return 0
       log_info "Convergence check: $remaining unchecked items remain — not done yet"
     fi
   fi
@@ -1073,7 +1087,8 @@ run_dry_run_preview() {
   total=$(grep -c '^\- \[' "$GOAL_FILE" 2>/dev/null || true); total=${total:-0}
   verify=$(_read_verify_cmd)
   est=$(( (open + MAX_WORKERS - 1) / MAX_WORKERS )); [ "$est" -gt "$MAX_ITER" ] && est=$MAX_ITER
-  if [ "$total" -eq 0 ]; then plan="freeform (no checklist items in goal file)"
+  if [ "$total" -eq 0 ] && [ "$FREEFORM" = "true" ]; then plan="freeform (no checklist items in goal file)"
+  elif [ "$total" -eq 0 ]; then plan="none -- refused at start: no '- [ ]' items (--freeform waives this)"
   elif [ "$open" -eq 0 ]; then plan="0 -- goal already converged (0 unchecked items)"
   else plan="up to $MAX_WORKERS/iteration, ~$est iteration(s) for $open open item(s) (capped at --max-iter $MAX_ITER)"
   fi
@@ -1133,7 +1148,8 @@ run_blueprint_loop() {
     if _check_convergence "$iteration"; then
       generate_loop_report "$iteration" "$exit_reason"
       _clear_checkpoints
-      return
+      if [ "$exit_reason" = "converged" ]; then return 0; fi
+      return 2
     fi
     update_state "$iteration" "${RECOVERED_EXTRA:-0}"
     resume_phase=""
@@ -1153,6 +1169,8 @@ run_blueprint_loop() {
       if ! node_pre_flight; then exit_reason="pre_flight_failed"; break; fi
       ITERATION_START_COMMIT=$(git rev-parse HEAD 2>/dev/null || true)
       if check_interrupt; then exit_reason="interrupted"; break; fi
+      # A resumed pre-done checkpoint can already have an exhausted ledger.
+      if [ "$resume_phase" = "pre-done" ] && _attempts_exhausted; then break; fi
       node_health_check
       node_hydrate_context
       node_parse_todo
@@ -1322,7 +1340,7 @@ run_blueprint_loop() {
 
   generate_loop_report "$iteration" "$exit_reason"
   case "$exit_reason" in
-    converged|max_iterations|stuck_no_commits|stuck_no_tasks)
+    converged|max_iterations|stuck_no_commits|stuck_no_tasks|attempts_exhausted)
       _clear_checkpoints
       ;;
   esac
@@ -1356,6 +1374,7 @@ main() {
 
   if [ "$DRY_RUN" = "true" ]; then run_dry_run_preview; exit $?; fi
 
+  refuse_checkbox_free_goal || exit 1
   run_blueprint_loop
 }
 

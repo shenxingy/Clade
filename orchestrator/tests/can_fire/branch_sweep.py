@@ -2,7 +2,8 @@
 
 Each one removes one guard that keeps the sweep from deleting a branch that
 still holds something, and its --self-test must turn red. That self-test drives
-main() through a fake gh on PATH (two GraphQL pages, one open-PR page) against
+main() through a fake gh on PATH (two GraphQL pages, one open-PR page, and a
+rules answer per merged candidate, one rule per page) against
 a real bare remote, so the lease and the log-before-delete are exercised
 through the entry point.
 """
@@ -38,6 +39,23 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {"configs/scripts/branch-swee
     ("--min-age-hours reaches the classification",
      "read_repo(slug, now - dt.timedelta(hours=args.min_age_hours))",
      "read_repo(slug, now - dt.timedelta(hours=24))"),
+    # Rulesets: a deletion rule the push would refuse on.
+    ("a merged candidate covered by a ruleset deletion rule is protected",
+     "            if b.rulesets:\n                b.protected = True",
+     "            if False:\n                b.protected = True"),
+    ("only a `deletion` rule protects; other rule types leave the branch merged",
+     '        if isinstance(rule, dict) and rule.get("type") == "deletion":',
+     "        if isinstance(rule, dict):"),
+    ("rulesets are asked for the merged candidates only, one call each",
+     "        if b.cls == DELETABLE:\n            b.rulesets",
+     "        if True:\n            b.rulesets"),
+    ("a ruleset read that fails stops the run before anything is deleted",
+     "            b.rulesets = deletion_rulesets(slug, b.name)\n",
+     "            try:\n                b.rulesets = deletion_rulesets(slug, b.name)\n"
+     "            except SweepError:\n                b.rulesets = []\n"),
+    ("every page of rules is read",
+     '    for line in gh("api", "--paginate", path, "--jq", ".[]").splitlines():',
+     '    for line in gh("api", path, "--jq", ".[]").splitlines():'),
     # Reading: the second page of branches.
     ("every page of branches is read",
      '        if not info.get("hasNextPage"):\n            return',

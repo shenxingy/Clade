@@ -14,6 +14,13 @@
 # "(no current-task.md found)" a not-yet-updated install still writes).
 
 set -euo pipefail
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+set +e
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+set -e
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 
 INPUT=$(cat 2>/dev/null || true)
 
@@ -25,6 +32,7 @@ INPUT=$(cat 2>/dev/null || true)
 # post-compact-reinject.sh recognises one: agent_id (Claude Code 2.1.323+), or
 # a transcript under subagents/. Without jq nothing is known, and it writes as
 # before.
+_main=false
 if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
   _agent=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null || true)
   _transcript=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || true)
@@ -32,11 +40,17 @@ if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
     */subagents/agent-*.jsonl|*/subagents/*/agent-*.jsonl) _agent=${_agent:-subagent} ;;
   esac
   [ -z "$_agent" ] || exit 0
+  if printf '%s' "$INPUT" | jq -e 'type == "object"' >/dev/null 2>&1; then _main=true; fi
 fi
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 CLAUDE_DIR="$PROJECT_DIR/.claude"
 mkdir -p "$CLAUDE_DIR"
+
+# The project snapshot may enter Git. User quotations must never enter it.
+if [ "$_main" = true ]; then
+  python3 -I "${BASH_SOURCE[0]%/*}/../scripts/compact_reminder.py" save <<<"$INPUT" 2>/dev/null || :
+fi
 
 STATE_FILE="$CLAUDE_DIR/compact-state.md"
 
@@ -51,10 +65,10 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   fi
   echo ""
   echo "## Recent Commits"
-  git -C "$PROJECT_DIR" log --oneline -8 2>/dev/null || echo "(git unavailable)"
+  clade_git -C "$PROJECT_DIR" log --oneline -8 2>/dev/null || echo "(git unavailable)"
   echo ""
   echo "## Uncommitted Changes"
-  git -C "$PROJECT_DIR" status -sb 2>/dev/null || echo "(git unavailable)"
+  clade_git -C "$PROJECT_DIR" status -sb 2>/dev/null || echo "(git unavailable)"
   echo ""
   # docs/NOW.md (or NOW.md at the root) is the repository's pointer file for
   # what is in flight. session-context.sh injects it at session start, and the
@@ -65,7 +79,7 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   # pipefail, `grep | head -10 || echo "(none found)"` also ended it with a false
   # "(none found)" whenever head closed the pipe first (3 of 5 runs).
   echo "## Current Work"
-  _root=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_DIR")
+  _root=$(clade_git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$PROJECT_DIR")
   _now=""
   for _rel in docs/NOW.md NOW.md; do
     if [ -f "$_root/$_rel" ]; then _now="$_rel"; break; fi
@@ -87,6 +101,19 @@ STATE_FILE="$CLAUDE_DIR/compact-state.md"
   fi
 } > "$STATE_FILE"
 
-# Output as comment so Claude sees it was saved
-echo "<!-- PreCompact hook: state saved to .claude/compact-state.md -->"
-echo "<!-- After compaction it is re-injected as orientation; it is not an instruction -->"
+# Only static instructions reach the summarizer. Without a parseable event
+# the snapshot above still works, but we cannot rule out a subagent.
+if $_main; then
+  bash "${BASH_SOURCE[0]%/*}/handoff-nudge.sh" count <<<"$INPUT" >/dev/null 2>&1 || :
+  echo "Compaction instructions from Clade (main thread).
+Keep, in the user's own words where possible:
+- the current goal and its acceptance criteria;
+- every decision the user made or approved, with its reason, and every correction;
+- numbers with their population and scope;
+- delivery state: repository or directory, branch, PR number, merged or not,
+  deployed or not, and what is still untested;
+- paths of files created or changed, and the next step.
+Drop command output, poll and status-check results, and file contents that are
+on disk (name the path instead). Keep a failed approach as one line: what
+failed and why. Work the user has not asked for in this session is out of scope."
+fi

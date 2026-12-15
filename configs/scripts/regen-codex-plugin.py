@@ -18,6 +18,7 @@ import re
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -158,6 +159,16 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/green/scripts/ci-local.py",
         ),
     ),
+    "create-pr": (
+        (
+            "~/.claude/scripts/publish-check.py",
+            "<plugin-root>/skills/create-pr/scripts/publish-check.py",
+        ),
+        (
+            "~/.claude/scripts/gate_record.py",
+            "<plugin-root>/skills/create-pr/scripts/gate_record.py",
+        ),
+    ),
     "fast-run": (
         (
             "~/.claude/scripts/fast-run.py",
@@ -178,7 +189,17 @@ SKILL_TEXT_REPLACEMENTS = {
             "<plugin-root>/skills/merge-pr/scripts/branch-sweep.py",
         ),
     ),
+    "frontend-design": (
+        (
+            "~/.claude/scripts/render-matrix.py",
+            "<plugin-root>/skills/frontend-design/scripts/render-matrix.py",
+        ),
+    ),
     "verify": (
+        (
+            "~/.claude/scripts/render-matrix.py",
+            "<plugin-root>/skills/verify/scripts/render-matrix.py",
+        ),
         # The canonical text tells this skill apart from Claude Code's bundled
         # /verify. Codex has a /review built-in but no /verify (codex-rs
         # tui/src/slash_command.rs, rust-v0.157.1), so the rewritten sentence
@@ -207,10 +228,20 @@ SKILL_TEXT_REPLACEMENTS = {
 DECLARED_RESOURCES = {
     "artifact": (
         (REPO_ROOT / "configs/scripts/artifact-lint.py", Path("scripts/artifact-lint.py")),
+        # artifact-lint.py imports its eval-claim and --contrast checks from beside it.
+        (REPO_ROOT / "configs/scripts/artifact_lint_eval.py", Path("scripts/artifact_lint_eval.py")),
+        (REPO_ROOT / "configs/scripts/artifact_lint_contrast.py", Path("scripts/artifact_lint_contrast.py")),
         (REPO_ROOT / "configs/scripts/design-lint.py", Path("scripts/design-lint.py")),
         # design-lint.py imports both from beside it.
         (REPO_ROOT / "configs/scripts/design_lint_common.py", Path("scripts/design_lint_common.py")),
         (REPO_ROOT / "configs/scripts/design_lint_source.py", Path("scripts/design_lint_source.py")),
+    ),
+    # The render matrix both skills run before a UI may be called verified.
+    "frontend-design": (
+        (REPO_ROOT / "configs/scripts/render-matrix.py", Path("scripts/render-matrix.py")),
+    ),
+    "verify": (
+        (REPO_ROOT / "configs/scripts/render-matrix.py", Path("scripts/render-matrix.py")),
     ),
     "green": (
         (
@@ -221,6 +252,27 @@ DECLARED_RESOURCES = {
         (
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
+        ),
+        # ci-local.py saves its gate record through it, from beside it.
+        (
+            REPO_ROOT / "configs" / "scripts" / "gate_record.py",
+            Path("scripts/gate_record.py"),
+        ),
+    ),
+    "create-pr": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "publish-check.py",
+            Path("scripts/publish-check.py"),
+        ),
+        # `gate_record.py check` before the push; it reads records with
+        # land-pr.py's read_record, loaded from beside it.
+        (
+            REPO_ROOT / "configs" / "scripts" / "gate_record.py",
+            Path("scripts/gate_record.py"),
+        ),
+        (
+            REPO_ROOT / "configs" / "scripts" / "land-pr.py",
+            Path("scripts/land-pr.py"),
         ),
     ),
     # The dispatcher and everything it runs from beside itself: its modules,
@@ -239,10 +291,13 @@ DECLARED_RESOURCES = {
             "fast_run_ledger.py",
             "fast_run_plan.py",
             "fast_run_procs.py",
+            "fast_run_quota.py",
             "fast_run_selftest.py",
             "fast_run_selftest_base.py",
+            "fast_run_selftest_runs.py",
             "ci-local.py",
             "ci_local_runner.py",
+            "gate_record.py",
             "land-pr.py",
         )
     ),
@@ -488,10 +543,29 @@ def generate(dest: Path) -> None:
 
 def _tree_hashes(root: Path) -> dict[str, str]:
     return {
-        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def cache_stamp(hashes: dict[str, str], *, update: bool) -> int:
+    """Bind the installed build to its generated files, including in shallow clones."""
+    manifest = PLUGIN_ROOT / ".codex-plugin" / "plugin.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    version = data["version"]
+    payload = json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+    if re.fullmatch(r"[^+]+\+codex\.[0-9]{14}\." + digest, version):
+        return 0
+    if not update:
+        print("Codex plugin cache stamp is stale. Run configs/scripts/regen-codex-plugin.py "
+              "and commit the plugin manifest.", file=sys.stderr)
+        return 1
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    data["version"] = f"{version.split('+', 1)[0]}+codex.{stamp}.{digest}"
+    manifest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0
 
 
 def check() -> int:
@@ -501,7 +575,7 @@ def check() -> int:
         actual_hashes = _tree_hashes(DEFAULT_DEST) if DEFAULT_DEST.exists() else {}
         expected_hashes = _tree_hashes(expected)
         if actual_hashes == expected_hashes:
-            return 0
+            return cache_stamp(expected_hashes, update=False)
         missing = sorted(expected_hashes.keys() - actual_hashes.keys())
         extra = sorted(actual_hashes.keys() - expected_hashes.keys())
         changed = sorted(
@@ -522,7 +596,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.check:
         return check()
-    generate(args.dest.resolve())
+    dest = args.dest.resolve()
+    generate(dest)
+    if dest == DEFAULT_DEST.resolve():
+        cache_stamp(_tree_hashes(dest), update=True)
     print(f"Generated {len(_read_manifest())} Codex skills in {args.dest}")
     return 0
 

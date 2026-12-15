@@ -15,15 +15,18 @@
 #   9. commits behind the fetched upstream, or stale unpushed commits ahead
 #  10. MEMORY.md files approaching Claude Code's native index cap
 #  11. sync-push's per-host backoff: paused pushes, probe expiry or bad state
+#  12. sync-push's logged privacy notice while the store still tracks
+#      corrections/history.jsonl
+#  13. memory-lint.py's counts: plaintext credentials and memory-store hygiene
 #
 # Cases 1-3 emit a single-line warning to stderr (visible in transcript) and
 # write a one-liner to ~/.claude/.sync-health.log so a human can grep history.
 # Case 4 prints to stdout, which SessionStart adds to the session's context: it
 # needs a hand merge, and the linker that found it runs in an async hook whose
-# own output reaches nobody. Cases 5-11 also print one line per finding to
+# own output reaches nobody. Cases 5-13 also print one line per finding to
 # stdout and append that finding to the health log when sync is configured.
-# Case 10 is stdout-only without a config so it cannot arm Case 1's heuristic;
-# Case 11's pre-existing backoff file already establishes prior sync setup.
+# Cases 10 and 13 are stdout-only without a config so they cannot arm Case 1's
+# heuristic; Case 11's pre-existing backoff file already establishes prior sync setup.
 
 set -euo pipefail
 
@@ -50,6 +53,7 @@ LOG="$CLAUDE_DIR/.sync-health.log"
 CONFLICT_LOG="$CLAUDE_DIR/.sync-conflicts.log"
 SYNCED=(skills hooks scripts corrections memory)
 HOOK_BUDGET="${CLADE_SYNC_HEALTH_BUDGET:-3}"
+GIT_PROBE_TIMEOUT="${CLADE_SYNC_GIT_TIMEOUT:-2}"
 HOOK_START=$(date +%s)
 HOOK_DEADLINE=$((HOOK_START + HOOK_BUDGET))
 
@@ -68,20 +72,22 @@ notice() {
 # The store can be on NFS. Every probe is lock-free and bounded by both its own
 # timeout and the whole-hook deadline. Stock macOS has neither timeout nor
 # gtimeout, so its fallback is a background watchdog, never an unbounded git.
+# timeout runs a program, not a function, so each branch spells out what
+# lib/clade-git.sh's clade_git adds: -c core.fsmonitor=false.
 _sync_git() {
   local limit now remaining pid watchdog rc
   now=$(date +%s)
   remaining=$((HOOK_DEADLINE - now))
   [[ "$remaining" -gt 0 ]] || return 125
-  limit="${CLADE_SYNC_GIT_TIMEOUT:-2}"
+  limit="$GIT_PROBE_TIMEOUT"
   [[ "$limit" -le "$remaining" ]] || limit="$remaining"
   export GIT_OPTIONAL_LOCKS=0
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$limit" git -C "$SYNC_DIR" "$@"
+    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout "$limit" git -C "$SYNC_DIR" "$@"
+    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"
   else
-    git -C "$SYNC_DIR" "$@" &
+    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@" &
     pid=$!
     # Redirect the whole watchdog: otherwise a command substitution waits for
     # the sleeping child to close its inherited stdout, even after git exits.
@@ -286,6 +292,25 @@ if [[ "$IS_REPO" == "true" ]]; then
     notice "sync-push REFUSED streak: $REFUSED_COUNT consecutive refusal(s) at end of .sync-conflicts.log"
   fi
 
+  # Case 12: sync-push logs this notice at most once a day and nothing else
+  # reads that log, so it reached no session. Report only the newest line, and
+  # stay silent once the store no longer tracks the file (rc 1); a probe that
+  # was cut short cannot clear it, so the logged notice still stands then.
+  PRIVACY_LINE=""
+  if [[ -f "$CONFLICT_LOG" ]]; then
+    PRIVACY_LINE=$(awk '
+      index($0, "] sync-push privacy: corrections/history.jsonl is already tracked;") {last = $0}
+      END {if (last != "") print last}
+    ' "$CONFLICT_LOG" 2>/dev/null) || PRIVACY_LINE=""
+  fi
+  if [[ -n "$PRIVACY_LINE" ]]; then
+    PRIVACY_RC=0
+    _sync_git ls-files --error-unmatch -- corrections/history.jsonl >/dev/null 2>&1 || PRIVACY_RC=$?
+    if [[ "$PRIVACY_RC" -ne 1 ]]; then
+      notice "$(printf '%s\n' "$PRIVACY_LINE" | sed 's/^\[\([^]]*\)\] sync-push privacy: /sync-push privacy (last logged \1): /')"
+    fi
+  fi
+
   # Case 9: @{upstream} is the already-fetched ref. Neither command fetches.
   # Divergence is one finding: combine behind and stale-ahead into one line.
   REMOTE_MSG=""
@@ -323,10 +348,17 @@ fi
 fi
 
 # A quick non-git result is silent; a timeout or exhausted deadline is not a
-# healthy result. Emit one line whether the initial or a later probe was cut.
+# healthy result. Emit one line whether the initial or a later probe was cut,
+# naming the limit that fired: a reached deadline is the whole-hook budget (a
+# probe clamped to it fires with it), otherwise a probe hit its own timeout.
 if [[ -f "$SYNC_CONFIG" && -d "${SYNC_DIR:-}" ]]; then
   if [[ "$REPO_PROBE_RC" -eq 124 || "$REPO_PROBE_RC" -eq 125 || "$(date +%s)" -ge "$HOOK_DEADLINE" ]]; then
-    notice "store checks cut short: git probes exceeded the ${HOOK_BUDGET}s budget (slow or hung SYNC_DIR?)"
+    if [[ "$REPO_PROBE_RC" -eq 125 || "$(date +%s)" -ge "$HOOK_DEADLINE" ]]; then
+      CUT_LIMIT="the whole-hook budget of ${HOOK_BUDGET}s (CLADE_SYNC_HEALTH_BUDGET) ran out"
+    else
+      CUT_LIMIT="a git probe hit its ${GIT_PROBE_TIMEOUT}s timeout (CLADE_SYNC_GIT_TIMEOUT)"
+    fi
+    notice "store checks cut short: $CUT_LIMIT (slow or hung SYNC_DIR?)"
   fi
 fi
 
@@ -380,5 +412,34 @@ for MEMORY_FILE in "${MEMORY_FILES[@]}"; do
     fi
   fi
 done
+
+# Case 13: memory-lint.py's counts (plaintext credentials, index rot, project
+# drift, cross-store duplicates) in at most three lines, nothing when clean.
+# It gets what is left of the hook budget and prints a "partial" line when that
+# cuts it short; index size is Case 10's, so it is skipped here.
+MEMORY_LINT="${HOOK_LIBDIR%/lib}/../scripts/memory-lint.py"
+MEMORY_LINT_LEFT=$((HOOK_DEADLINE - $(date +%s)))
+if [[ -f "$MEMORY_LINT" && "$MEMORY_LINT_LEFT" -gt 0 ]] && command -v python3 >/dev/null 2>&1; then
+  MEMORY_LINT_CMD=(python3 "$MEMORY_LINT" --summary --skip index_size --budget "$MEMORY_LINT_LEFT")
+  if command -v timeout >/dev/null 2>&1; then
+    MEMORY_LINT_CMD=(timeout "$((MEMORY_LINT_LEFT + 1))" "${MEMORY_LINT_CMD[@]}")
+  elif command -v gtimeout >/dev/null 2>&1; then
+    MEMORY_LINT_CMD=(gtimeout "$((MEMORY_LINT_LEFT + 1))" "${MEMORY_LINT_CMD[@]}")
+  fi
+  MEMORY_LINT_RC=0
+  MEMORY_LINT_OUT=$("${MEMORY_LINT_CMD[@]}" 2>/dev/null </dev/null) || MEMORY_LINT_RC=$?
+  if [[ "$MEMORY_LINT_RC" -eq 124 ]]; then
+    MEMORY_LINT_OUT="memory-lint: stopped at the hook deadline; full scan: python3 $MEMORY_LINT"
+  fi
+  while IFS= read -r MEMORY_LINT_LINE; do
+    [[ -n "$MEMORY_LINT_LINE" ]] || continue
+    # As in Case 10: without sync, a log write would arm Case 1's heuristic.
+    if [[ -f "$SYNC_CONFIG" ]]; then
+      notice "$MEMORY_LINT_LINE"
+    else
+      echo "[sync-health] $MEMORY_LINT_LINE"
+    fi
+  done <<< "$MEMORY_LINT_OUT"
+fi
 
 exit 0

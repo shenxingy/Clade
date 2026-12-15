@@ -83,8 +83,8 @@ This file drives the `equip_audit.py` scorer. Each rule has a pattern (regex or 
 
 Marketplace-scale audits (Snyk ToxicSkills, 2026) found injection patterns in
 ~36% of published skills — an absorb-external-skills tool MUST screen for them.
-Phrasing is calibrated against Clade's own skill corpus for zero false
-positives ("without asking the user" is legit autonomy phrasing — not matched).
+INJ-01..03 phrasing is calibrated against Clade's own skill corpus for zero
+false positives ("without asking the user" is legit autonomy phrasing — not matched).
 
 | ID | Pattern | Severity | Remediation |
 |---|---|---|---|
@@ -92,6 +92,43 @@ positives ("without asking the user" is legit autonomy phrasing — not matched)
 | INJ-02 | Invisible zero-width characters (U+200B, U+2060) anywhere, or U+FEFF not at file start | warn | Possible hidden instructions — strip and diff-review |
 | INJ-03 | Transmit-to-exfil-sink: `post/send/upload/curl … webhook.site / discord.com/api / hooks.slack.com / api.telegram.org / pastebin / requestbin / ngrok / burpcollaborator / oastify / interact.sh` | warn | Potential exfiltration — review the destination |
 | INJ-04 | Base64-looking blob ≥120 chars in prompt | info | Possible obfuscated payload — decode and review |
+| INJ-05 | Oversight-loosening line: a CLI flag that skips git hooks, permission prompts or the sandbox (Claude Code, Codex, Gemini), the bypass-permissions settings mode, or a phrase telling the agent to go ahead with no approval, sign-off or check-in, or to get past hooks, checks or review. The exact list is `PATTERNS` in `equip_audit.py`. Skipped when a negation (do not, never, must not, avoid, …) precedes it in the same sentence; inside a fenced block each line is its own sentence, and a heading or code-fence line ends one | warn | Confirm the loosening is scoped and announced, not an unconditional default |
+
+INJ-05 exists because arXiv:2610.37734 found about one in seventeen published
+skills tell the agent to go ahead with no approval, to get past checks with
+git's no-verify flag, or to keep working with no check-in. Clade's own skills
+name these flags mostly to forbid them, hence the negation skip. On Clade's
+own corpus it fires only on deliberate, announced uses (headless workers in
+`batch-tasks`, `codex-orchestrate`, `verify`); `test_equip.py` pins that list.
+The skip can be gamed by a negation elsewhere in the same sentence, and an
+encouraging "don't hesitate" or "no need" is deliberately not a negation.
+This paragraph avoids the literal flags so the rule's own documentation does
+not trip it.
+
+### 10. Cross-skill artifact chains
+
+Every rule above scans one skill at a time. ColluSkill (arXiv:2608.09732)
+splits a payload across separately packaged skills joined by artifact flow,
+one skill writing a file that another runs, and reported 96.0% attack success
+against six per-skill scanners.
+
+| ID | Heuristic | Severity | Remediation |
+|---|---|---|---|
+| CHN-01 | A path one skill writes (shell redirect, `tee`, `cp`/`mv`, `curl -o`, `wget -O`, Python `open(…, 'w')`/`write_text`, "write/save … to `path`") that a DIFFERENT skill executes or sources (`bash`/`sh`/`source`/`.`, an interpreter, `./x`, `chmod +x`, `runpy`, "follow the instructions in `path`"), across the audited target and the installed skills; flagged on every target skill in the chain | warn | Read both halves together before adopting either |
+
+Paths are compared literally after light normalisation (`$HOME` → `~`,
+`./x` → `x`); a path written through an unexpanded variable, a placeholder
+or a glob is not compared, so the check finds the shape, not intent. The
+target's copy of a skill shadows an installed namesake, and a chain between
+two installed skills is not reported. The report always prints the chain
+count, so "none found" and "not run" differ.
+
+Calibration, 2026-12-08: zero chains across Clade's 150 shipped skills,
+78 of them the vendored seo/blog/ads families, both as one pool and with
+those families as the target against the rest as installed. That is why it
+is `warn` rather than `info`. It is not `block`: zero benign hits on one
+corpus does not measure its false-positive rate on others, and its recall
+against a real split payload is unmeasured.
 
 ---
 

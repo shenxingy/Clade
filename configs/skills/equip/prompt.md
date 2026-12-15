@@ -75,6 +75,8 @@ After the script completes, read the generated audit report at `.claude/equipmen
 - Total skills evaluated
 - Count by decision: ADOPT / NEEDS-REVIEW / SKIP
 - Surface the top 3 concerns (NEEDS-REVIEW items with their red flags + proposed remediation)
+- Report the **Cross-skill artifact chains (CHN-01)** count. Any chain is a path one skill writes and
+  another executes; present both halves together, since each can pass a per-skill scan on its own
 - Mention the path to the full report for user review
 - Tell the user: "Edit the audit file to adjust decisions, then run `/equip sync <id> --apply`"
 

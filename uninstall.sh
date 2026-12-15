@@ -284,6 +284,10 @@ unset _codex_hooks _codex_out _codex_still
 # The adapter goes once the file no longer names it. statusline.sh stays:
 # tui.toml may still run it, and with the kimi-usage helper gone it prints
 # nothing, which Kimi takes as "use the built-in footer".
+# .clade-hooks-state, install.sh's record of the groups it wired, loses the
+# line of each group removed here (event^matcher^hook, the matcher without the
+# ^(…)$ install.sh adds); a group the user had already deleted stays recorded,
+# so a reinstall still leaves it out. The file goes once it records nothing.
 
 KIMI_DIR="$HOME/.kimi-code"
 KIMI_CONFIG="$KIMI_DIR/config.toml"
@@ -369,14 +373,37 @@ PY
   if [[ -n "$_kimi_problem" ]]; then
     echo "  WARNING: Kimi hooks unchanged ($_kimi_problem)"
   elif [[ "$_kimi_removed" -gt 0 ]]; then
+    _kimi_state="$KIMI_DIR/.clade-hooks-state"
+    [[ ! -f "$_kimi_state" ]] || _kimi_forget=$(CLADE_KIMI_COMMAND_PREFIX="\"$KIMI_ADAPTER " awk '
+      function value(s) { sub(/^[^=]*=[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+      function emit(  n, part) {
+        if (!inside || index(command, ENVIRON["CLADE_KIMI_COMMAND_PREFIX"]) != 1) return
+        gsub(/"/, "", matcher); gsub(/"/, "", event); sub(/"$/, "", command)
+        if (matcher ~ /^\^\(.*\)\$$/) matcher = substr(matcher, 3, length(matcher) - 4)
+        n = split(command, part, "/")
+        print event "^" matcher "^" part[n]
+      }
+      /^[[:space:]]*\[/ { emit(); inside = ($0 ~ /^[[:space:]]*\[\[[[:space:]]*hooks[[:space:]]*\]\]/); event = matcher = command = ""; next }
+      inside && /^[[:space:]]*event[[:space:]]*=/ { event = value($0) }
+      inside && /^[[:space:]]*matcher[[:space:]]*=/ { matcher = value($0) }
+      inside && /^[[:space:]]*command[[:space:]]*=/ { command = value($0) }
+      END { emit() }' "$KIMI_CONFIG")
     if { cat "$_kimi_candidate" > "$KIMI_CONFIG"; } 2>/dev/null; then
       echo "  Kimi hooks: $_kimi_removed removed from $KIMI_CONFIG"
+      if [[ -f "$_kimi_state" ]]; then
+        _kimi_kept=$(grep -vxF -e "${_kimi_forget:-#}" "$_kimi_state" || true)
+        if grep -q '^[^#]' <<< "$_kimi_kept"; then
+          printf '%s\n' "$_kimi_kept" > "$_kimi_state" || echo "  WARNING: $_kimi_state not updated"
+        else
+          rm -f "$_kimi_state"
+        fi
+      fi
     else
       echo "  WARNING: Kimi hooks unchanged (cannot write $KIMI_CONFIG)"
     fi
   fi
   [[ -z "$_kimi_candidate" ]] || rm -f "$_kimi_candidate"
-  unset _kimi_candidate _kimi_removed _kimi_problem
+  unset _kimi_candidate _kimi_removed _kimi_problem _kimi_state _kimi_forget _kimi_kept
 fi
 if [[ -f "$KIMI_ADAPTER" ]]; then
   if [[ -f "$KIMI_CONFIG" ]] && grep -qF 'hooks/decision-to-kimi.sh' "$KIMI_CONFIG"; then

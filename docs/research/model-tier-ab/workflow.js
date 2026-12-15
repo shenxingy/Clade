@@ -6,6 +6,7 @@ export const meta = {
 // Protocol: docs/research/2026-10-23-workflow-effort-and-reader-ab.md
 // § "Queued: model tier for implement stages". Launch with args = the JSON
 // object prep.sh writes to $AB/args.json, passed as a JSON value, not a string.
+if (args.instruction_pair) throw new Error('Use instruction-arm.py for a paired instruction replay')
 const { root, py, reps, tasks } = args
 if (!Array.isArray(tasks) || !tasks.length) throw new Error('args.tasks is empty; pass $AB/args.json as a JSON value')
 // Every arm names its model: a run that inherits the session's model is how the

@@ -15,6 +15,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 RUNNER="$REPO_ROOT/configs/scripts/run-tasks-parallel.sh"
 HOOK="$REPO_ROOT/configs/hooks/post-tool-use-lint.sh"
 
@@ -149,9 +152,9 @@ EOF
 run_parallel() {
   # One full runner pass against the temp repo with the stub claude on PATH.
   ( cd "$WTREPO" && \
-    env PATH="$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
+    with_timeout 180 env PATH="$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
         WORKTREE_BASE="$TMP/wt" MAX_WORKERS=1 \
-        timeout 180 bash "$RUNNER" "$TASKS" 2>&1 )
+        bash "$RUNNER" "$TASKS" 2>&1 )
 }
 
 # ── Run 1: no bootstrap cmd (template placeholder) → symlinks only ──
@@ -239,8 +242,8 @@ for n in 1 2 3; do
 done > "$TASKS3"
 : > "$TMP/git-calls"
 MARKER_FILE="$TMP/marker-4"
-OUT=$( cd "$WTREPO" && env PATH="$TMP/gitshim:$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
-         WORKTREE_BASE="$TMP/wt4" MAX_WORKERS=3 timeout 180 bash "$RUNNER" "$TASKS3" 2>&1 )
+OUT=$( cd "$WTREPO" && with_timeout 180 env PATH="$TMP/gitshim:$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
+         WORKTREE_BASE="$TMP/wt4" MAX_WORKERS=3 bash "$RUNNER" "$TASKS3" 2>&1 )
 CALLS=$(cat "$TMP/git-calls")
 last_prune=$(grep -n '^worktree prune$' <<< "$CALLS" | tail -1 | cut -d: -f1)
 first_add=$(grep -n '^worktree add$' <<< "$CALLS" | head -1 | cut -d: -f1)
@@ -262,8 +265,8 @@ assert_eq "1" "$max_open" "run 4: no two worktree adds run at once"
 mkdir -p "$TMP/wt5"
 echo "not a worktree" > "$TMP/wt5/task-1"
 MARKER_FILE="$TMP/marker-5"
-OUT=$( cd "$WTREPO" && env PATH="$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
-         WORKTREE_BASE="$TMP/wt5" MAX_WORKERS=1 timeout 180 bash "$RUNNER" "$TASKS" 2>&1 )
+OUT=$( cd "$WTREPO" && with_timeout 180 env PATH="$TMP/bin:$PATH" MARKER_FILE="$MARKER_FILE" \
+         WORKTREE_BASE="$TMP/wt5" MAX_WORKERS=1 bash "$RUNNER" "$TASKS" 2>&1 )
 assert_contains "$OUT" "Could not create worktree: " "run 5: the failure line carries git's message"
 assert_contains "$OUT" "already exists" "run 5: the message is git's own"
 

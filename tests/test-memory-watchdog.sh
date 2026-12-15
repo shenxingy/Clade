@@ -107,7 +107,7 @@ section "Regression: the pattern that matched nothing"
 # Kept as an explicit record of the defect. The old selector was:
 #   pgrep -f "claude[[:space:]].*[[:space:]]-p[[:space:]]"
 # Applied to the command the orchestrator builds, it finds no match.
-if printf '%s' "$WORKER_ARGS" | grep -qE "claude[[:space:]].*[[:space:]]-p[[:space:]]"; then
+if grep -qE "claude[[:space:]].*[[:space:]]-p[[:space:]]" <<<"$WORKER_ARGS"; then
   fail "the old pattern is documented as non-matching" "it matched — the premise of this fix is wrong"
 else
   pass "the old pattern matches none of the commands worker_provider builds"

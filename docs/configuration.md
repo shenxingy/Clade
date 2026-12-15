@@ -13,13 +13,15 @@
 5. [Standing multi-agent orchestration](#standing-multi-agent-orchestration)
 6. [Context window policy](#context-window-policy)
 7. [Memory staleness anchors](#memory-staleness-anchors)
-8. [Add a correction rule manually](#add-a-correction-rule-manually)
-9. [Keep corrected sessions](#keep-corrected-sessions)
-10. [Conversation-mode projects](#conversation-mode-projects)
-11. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
-12. [Add a new hook](#add-a-new-hook)
-13. [Add a new agent](#add-a-new-agent)
-14. [Add a new skill](#add-a-new-skill)
+8. [Memory store lint](#memory-store-lint)
+9. [Add a correction rule manually](#add-a-correction-rule-manually)
+10. [Keep corrected sessions](#keep-corrected-sessions)
+11. [Conversation-mode projects](#conversation-mode-projects)
+12. [Dotfiles sync store](#dotfiles-sync-store)
+13. [Adjust quality gate thresholds](#adjust-quality-gate-thresholds)
+14. [Add a new hook](#add-a-new-hook)
+15. [Add a new agent](#add-a-new-agent)
+16. [Add a new skill](#add-a-new-skill)
 
 ---
 
@@ -457,6 +459,28 @@ drops) it prints the default point, not one computed from the dropped value. A m
 `retire_from_cc_version`: the next install at or above that version removes the
 Clade-owned value and only that.
 
+**Measuring the trial.** `context-census.py` reads the transcripts of every
+profile and reports, over `--since` days (default 30): subagent transcripts by
+`agentType` (Workflow and plain agents apart), main and subagent compactions with
+their `preTokens`, input volume per main session, and the trial's exploratory
+proxy 8 (thinking tokens and edit size per API call, binned by that call's context
+tokens). `--split-at` reports sessions started before and after an instant apart,
+since a session reads the window once, when it starts; a subagent goes with its
+lead session. It is report-only and never a rollback signal.
+
+```bash
+python3 ~/.claude/scripts/context-census.py                            # 30 days, every profile
+python3 ~/.claude/scripts/context-census.py --split-at <enable time, ISO>
+python3 ~/.claude/scripts/context-census.py --snapshot --json > /dev/null  # keep a baseline
+python3 ~/.claude/scripts/context-census.py --root <unpacked archive>/projects --now <ISO>
+```
+
+`--snapshot` writes `<config dir>/context-census/census-<date>-<N>d.json` and
+refuses to overwrite one. Claude Code deletes transcripts after 30 days, so a
+baseline older than that is read from an archive with `--root` and `--now`.
+Definitions (what an API call is, the window by record time, what is tallied
+rather than dropped) are in the script's docstring.
+
 **Codex and Kimi: report-only.** `status` reads a few non-secret keys of
 `~/.codex/config.toml` and `~/.kimi-code/config.toml`, prints where each
 compacts, and writes nothing to either.
@@ -498,10 +522,20 @@ anchors:
 ---
 ```
 
+`anchors:` may also sit directly under the `metadata:` block Claude Code writes
+(`  anchors:` beside `  type:`), as an indented list or an inline `[a, b]` list;
+under any other block, or deeper, it is ignored. A commit anchor is spelled
+`commit: SHA`, `commit:SHA` or `commit : SHA`, the SHA bare, single- or
+double-quoted, with or without a trailing `# comment`, 7-40 hex digits in either
+case; `Commit:`, a ref such as `HEAD~1` and a 6-digit prefix are not anchors.
+`path: P` is a path anchor.
+
 Paths and globs are repository-relative (a leading `./` is accepted), and `**`
 matches zero or more directories, so `**/package.json` also covers the root
 file. Literal paths take precedence over glob interpretation, so an anchor such
-as `app/[id]/page.tsx` names that exact dynamic-route file. A directory matched by a glob also covers files below it.
+as `app/[id]/page.tsx` names that exact dynamic-route file. A glob's brackets are
+read both as a class and literally, so `app/[slug]/*.tsx` covers the files in the
+`[slug]` directory. A directory matched by a glob also covers files below it.
 Without a `commit:` anchor, a memory is reported as `⚠STALE` when an anchored
 path's latest commit is newer than the memory's `modified:` time (file mtime
 when `modified:` is absent or invalid), or when an anchored path or glob no
@@ -511,9 +545,18 @@ non-empty, regardless of the memory timestamp. An unknown baseline produces
 `⚠STALE <file>: anchor commit <X> not in this repository`. A commit anchor with
 no path anchors is never STALE and appears in `--review` as `commit anchor
 without paths`. Replace the example SHA with `git rev-parse HEAD` when writing
-the memory. Unknown frontmatter shapes are skipped.
+the memory. Unknown frontmatter shapes are skipped. An anchor behind a directory
+this user cannot read (a chmod-000 directory on its path, or one a glob walk
+cannot open) is never reported as missing: unless its history shows a change, it
+is `⚠UNREADABLE <file>: <anchor> could not be checked`.
 
-At SessionStart, `memory-staleness.sh` prints a short header and at most 10
+At SessionStart, `memory-staleness.sh` reads the memory directory Claude Code
+loads: `<projects>/<slug>/memory`, where the slug is the canonical git root of
+the session's directory (a linked worktree maps to its main checkout) with every
+character outside `[A-Za-z0-9]` replaced by `-`. It falls back to the
+transcript's own directory only when that one does not exist (outside git, or a
+root path past 200 characters, whose hashed slug it does not reproduce).
+It prints a short header and at most 10
 stale memories, plus the number omitted. It prints nothing when there is no
 memory directory, a completed scan finds nothing, or there is no git repository.
 The pass never rewrites `MEMORY.md`: that index lives in the multi-host sync
@@ -528,7 +571,7 @@ For a monthly review of unanchored memories older than 60 days, run:
 
 ```bash
 python3 ~/.claude/scripts/memory-staleness.py \
-  /path/to/transcript-dir/memory /path/to/project --review --days 60
+  ~/.claude/projects/<slug of the git root>/memory /path/to/project --review --days 60
 ```
 
 This prints one `⚠REVIEW` line per old unanchored memory. `--days` changes the
@@ -536,13 +579,122 @@ threshold. Review mode is deliberately not part of every SessionStart; invoke
 it from a monthly review routine. Both modes are read-only. The scanner's
 2-second default budget covers git calls and recursive directory walks.
 
+## Memory store lint
+
+`memory-lint.py` reads every project-memory store on the host once, by its
+physical path: the sync store's `projects-memory/*` (`SYNC_DIR` from
+`~/.claude/.sync-config`), `~/.claude/projects/*/memory` and
+`~/.claude-profiles/*/projects/*/memory`. A profile's link into the store is
+reported at the store path. It changes nothing.
+
+```bash
+python3 ~/.claude/scripts/memory-lint.py            # per-store findings
+python3 ~/.claude/scripts/memory-lint.py --json     # machine-readable; "complete" says whether it finished
+python3 ~/.claude/scripts/memory-lint.py --summary  # at most three count lines, nothing when clean
+python3 ~/.claude/scripts/memory-lint.py --skip large_file,duplicate_title --strict
+```
+
+| Check | Fires on |
+|---|---|
+| `credential` | a plaintext secret: redact.py's token and private-key patterns, plus unquoted `password=`/`secret=`/`token=` assignments and a password in inline code. The output names file, line and kind; the value is never printed. |
+| `large_file` | a topic file over 8,192 bytes |
+| `index_size` | `MEMORY.md` at 160 lines or 20,000 bytes, 80% of the 200 lines and 25,000 characters Claude Code loads |
+| `index_missing` | a `MEMORY.md` link to a file that does not exist |
+| `unindexed` | a topic file `MEMORY.md` does not link, so no session loads it |
+| `dangling_link` | a `[[name]]` matching no file name or frontmatter `name` in the store (`-` and `_` alike; code spans and bash `[[ … ]]` are not links) |
+| `empty_name` | a topic file with an empty frontmatter `name`, or no frontmatter |
+| `log_density` | 5 or more timestamped lines (`State at 01:25`, `- 2026-12-01 08:59Z:`): a work log kept in memory, which every session loads |
+| `missing_project` | the project is gone from this host: a `.project-paths` line for this hostname whose directory is missing, or a local slug that decodes to no directory |
+| `duplicate_title` | near-identical titles (token overlap of 75% or more) in two or more stores: one lesson learned per repository, a candidate for the global file |
+
+A store marked `.migrated-to` (retired by `sync-link-projects.sh`) or
+`.archived` gets the credential check only: its text still sits in the synced
+store, but its hygiene is nobody's work.
+
+At SessionStart, `sync-health.sh` runs `--summary --skip index_size` (its own
+Case 10 already reports index size) with what is left of the hook's 3-second
+budget. When the budget cuts the scan short, the summary says `partial` and how
+many stores it read, so an unfinished scan never reads as a clean one.
+
+## Path rule history and measurements
+
+[Current authoring and test instructions](../CLAUDE.md#path-scoped-rules)
+describe the rules active today. These observations explain what changed.
+
+**Silent installation failure.** The original installer created
+`~/.claude/rules/` and shipped no rules into it. An empty directory produced
+the same silence as a successful lookup with no matches. Four cases in
+`tests/test-hooks.sh` cover delivery, including an empty `configs/rules/`
+and a file missing `paths:`. The separate `tests/test-rule-injector.sh`
+mutation suite removes each guard in turn and requires a failure. A
+comment-only change must keep the tests green.
+
+**Shell access and subagents.** Until 2026-10-18 the hook covered Edit
+and Write only. Approximate regex counts in the author’s 40 latest sessions
+at the time found 6,890 Bash reads (`cat`, `head`, `tail` and `sed -n`)
+versus 484 Read calls, and 2,738 Bash writes versus 373 Edit/Write calls.
+The hook also missed nested rules that Claude Code supported. A shared
+session marker prevented a child from receiving a rule already delivered
+to its parent. These gaps led to Bash matching, nested lookup and separate
+delivery records for each agent.
+
+**Delivery limits and overlap.** The hook’s size budget accounts for a
+10,000-character `additionalContext` limit. Above it Claude Code showed a
+2,000-character preview without asking Claude to read the rest. On
+2026-11-26, Claude Code 2.1.331’s native loader covered 6 of 1,283 hook
+deliveries, including overlap on single-file `cat` and `head`. That sample
+did not justify reading a transcript on every call to suppress duplicates.
+See the `Retire rule-injector.sh` item in the [December archive](archive/TODO-2026-12-13.md).
+
+**Adoption remains unmeasured.** The original design cited
+arXiv:2605.10039, reporting about 64%
+adherence to prose rules, a 5.6% decline in odds per generated function
+and no detectable effect of file size or position. The instructions then
+ran to about 750 lines. Delivering guidance closer to an edit was a
+hypothesis. Delivery counts alone cannot establish that agents follow it.
+
 ## Add a correction rule manually
 
 Edit `~/.claude/corrections/rules.md`:
 ```
-- [2026-02-17] imports: Use @/ path aliases instead of relative paths
-- [2026-02-17] naming: Use camelCase for TypeScript variables, not snake_case
+- [2026-02-17] imports (standing-preference): Use @/ path aliases instead of relative paths
+- [2026-02-17] naming (standing-preference): Use camelCase for TypeScript variables, not snake_case
 ```
+
+### Check the evidence for a rule
+
+Run `python3 configs/scripts/rule-evidence.py --catalog` locally. Match the
+one-based line numbers in the catalog to the rule and the explicit corrections
+you reviewed. Use `--rules FILE --history FILE` on both commands for other
+sources. Keep the catalog and links private. A digest can still identify a
+known prompt.
+
+For each incident, inspect the diff and record the PR where it occurred.
+Keep a JSON array outside the checkout, for example in
+`~/.claude/corrections/links.json`. Replace the placeholders below with the
+64-character IDs from the catalog.
+
+```json
+[
+  {"rule":"RULE_ID","incident":"FIRST_EVENT_ID","pr":"team/repo#123"},
+  {"rule":"RULE_ID","incident":"SECOND_EVENT_ID","pr":"team/repo#456"}
+]
+```
+
+```bash
+python3 configs/scripts/rule-evidence.py --rule-line 2 --links ~/.claude/corrections/links.json
+```
+
+A rule ID hashes the exact UTF-8 rule line without its line ending. An incident
+ID hashes the entire explicit JSON record with sorted keys, compact separators
+and Python's default ASCII escaping. Both use SHA-256. Reordering rows keeps
+these IDs stable. After edits, review the new IDs before relinking.
+
+Exit 0 means the selected rule has unambiguous links to at least two distinct
+PRs. Repeated links count once. Exit 1 covers missing, ambiguous or insufficient
+evidence. Exit 2 indicates unreadable or malformed input. This local check
+trusts the reviewer's PR references. It never fetches a diff, decides whether a
+correction applies or changes automatic promotion.
 
 ## Keep corrected sessions
 
@@ -646,6 +798,20 @@ content local, whichever writer slips:
   `sync-link-projects.sh --dry-run` lists what would move, including the links
   and link conflicts its own planned adoptions and migrations would cause, also
   through a profile link that chains to `~/.claude/projects`.
+- **Session-start health check.** `sync-health.sh` also prints, once per
+  session, the newest `sync-push privacy` notice that
+  `corrections/history.jsonl` is already tracked in the store, with the
+  `git rm --cached` command that untracks it, until the store no longer tracks
+  the file. Its knobs, all environment variables:
+
+  | Variable | Default | What it bounds |
+  |---|---|---|
+  | `CLADE_SYNC_HEALTH_BUDGET` | `3` | Seconds for all of the hook's git probes together. No probe starts after it; a cut-short run names this variable. |
+  | `CLADE_SYNC_GIT_TIMEOUT` | `2` | Seconds for any one git probe, lowered to what is left of the budget. A probe it stops names this variable. |
+  | `CLADE_SYNC_STALE_DAYS` | `7` | Days after which this host's last sync commit, or its oldest unpushed commit, is reported as stale. |
+  | `CLADE_SYNC_MEMORY_LINE_CAP` | `200` | Lines of a `MEMORY.md` index Claude Code loads. |
+  | `CLADE_SYNC_MEMORY_BYTE_CAP` | `25000` | Size of that index Claude Code loads (counted in bytes, so never late). |
+  | `CLADE_SYNC_MEMORY_WARN_PERCENT` | `80` | Percent of either cap at which an index is reported. |
 - **Private sessions.** A personal-mode skill can mark a session wherever it was
   started: `touch ~/.claude/private-sessions/$CLAUDE_CODE_SESSION_ID`. The
   correction hook then treats it like a conversation-mode project.
@@ -656,6 +822,107 @@ hold those files back too, and the log is where that shows up.
 Measured on the repository this was written for: 103 rules, 90,172 characters,
 had been promoted into the CLAUDE.md loaded by every chat, and 13 of them
 recorded that an earlier rule had not prevented the same mistake.
+
+## Dotfiles sync store
+
+Moved from the repository `CLAUDE.md` on 2026-12-08, where it was the section
+"The dotfiles sync store — a THIRD remote, and it was eating data". `CLAUDE.md`
+keeps the current rules and points here for how each piece works and the
+incidents behind it. The text below is unchanged apart from the subheadings.
+What keeps private content out of the store is in
+[Private stays on this machine](#private-stays-on-this-machine).
+
+### A third remote
+
+`~/.claude/{skills,hooks,scripts,corrections}` can be symlinks into a sync store
+(`~/.claude/.sync-config` → `SYNC_DIR`) that is **its own git repository with its
+own GitHub remote**. So "everything is pushed" has three answers, not one: this
+repo's `origin`, the machines in `~/.claude/fleet.conf`, and that store. Nothing
+said so, which is how the next defect went unseen for months.
+
+### Conflict markers and lost appends (found 2026-09-17)
+
+`sync-push.sh` ran `git pull --rebase --autostash` and, on conflict,
+`git merge -X ours`. Two failures compounded:
+
+- The **autostash pop** (not the rebase) writes `<<<<<<< Updated upstream` /
+  `>>>>>>> Stashed changes` into the working tree, and `git rebase --abort` does
+  not clean that. The next run's `git add -A` committed the markers; the run
+  after conflicted on a file that already held them, so they NESTED. Found
+  2026-09-17: 11 marker lines two deep in `corrections/rules.md`, a file injected
+  into every session's context. `correction-detector.sh` already carried a
+  self-heal for exactly this in `stats.json` — the symptom was patched twice and
+  the producer never was.
+- **`-X ours` on an append-only log discards the other machine's appends.**
+  Measured: 191 rule disappearances from `corrections/rules.md`, every one inside
+  a `sync:` or `Merge` commit and **not one** inside an audit/promote commit,
+  which is what a deliberate retirement looks like. 178 rules survived only in
+  git history; they are now parked in `corrections/rules-archive.md`.
+
+Fixed by `.gitattributes merge=union` on the append-only files (verified to keep
+both sides where `-X ours` dropped one), plus a guard that refuses to commit any
+file carrying conflict markers. Both pinned by `tests/test-hooks.sh`. A merge
+`-X ours` cannot settle (a modify/delete) is aborted before the run records
+`unresolved-conflict`, so the next run is not refused on unmerged paths; an abort
+that itself fails records `merge-abort-failed` (`tests/test-memory-sync-breaker.sh`).
+
+### The per-host circuit breaker
+
+**A per-host circuit breaker stops a wedged store from spawning endless pushes.**
+`sync-push.sh` records conflict, staging, commit and push failures as one
+`<epoch> <count> <reason>` line in `~/.claude/.sync-push-backoff` (outside every
+synced directory). `memory-sync.sh` checks it before all topic gates: the window
+starts at 30 minutes, doubles per failure to 24 hours, then admits one claimed
+probe; the claim timestamp is the last probe time. Success clears it, and a manual
+`sync-push.sh` always runs. An empty-index run stays offline unless HEAD is ahead
+of its upstream or backoff exists. Tests override the window and clock with
+`CLADE_SYNC_PUSH_BACKOFF_BASE_SECONDS`, `CLADE_SYNC_PUSH_BACKOFF_MAX_SECONDS` and
+`CLADE_SYNC_PUSH_BACKOFF_NOW`. `tests/test-memory-sync-breaker.sh` uses temporary
+stores and remotes, and mutates every breaker guard.
+
+### Project auto-memory: `sync-link-projects.sh`
+
+**Project auto-memory reaches the store only through `sync-link-projects.sh`**
+(run by `sync-pull.sh` at every session start). Until 2026-11-06 it never did:
+the linker matched projects by basename with `find -name` (so `clade` resolved
+to some repository's `.git/clade`), wrote links without the leading `-` Claude
+Code's slugs carry, died under `set -e` after its first entry, and never moved a
+local memory directory into the store. On the author's main host that left 24
+non-empty memory directories, including the one this repository's sessions
+load, with no git history. It now scans `~/.claude/projects`,
+`$CLAUDE_CONFIG_DIR/projects` and every `~/.claude-profiles/*/projects`, and
+adopts a real memory directory into `projects-memory/<key>/` (verified by cksum,
+original kept as `memory.pre-sync-<stamp>`). A normalised `origin` at a physical
+repository root (not a subdirectory or linked worktree) makes the key `repo-…`:
+`.project-remote` holds the identity and `.project-paths` appends one relative
+path per hostname and checkout, so every checkout on every machine keeps a link
+to the shared memory; stale lines stay because a missing NFS path is not proof
+of deletion. Without an origin the old path key and `.project-path` remain.
+A local path-keyed entry with an origin is union-copied to the remote entry;
+a differing same-name file blocks it, and success leaves the old entry with
+`.migrated-to`, preserves its old link beside the new one, and never deletes
+store content. The linker prunes wrong links and links each active entry at every
+matching slug Claude Code reads. Origin discovery builds one deduplicated index
+of candidate roots per run, skipping non-HOME slugs before decoding and checking
+the budget between slugs. A partial index still supplies matches; an entry with
+no match in an incomplete index is deferred, not called absent. A private project
+is skipped in every pass, and a link it already has is replaced by a local copy
+without linker metadata. It commits whenever `projects-memory/` has anything
+uncommitted, so a commit lost to a killed run or a held lock is made next time.
+A store copy that differs is a conflict: written to
+`~/.claude/.sync-memory-conflicts`, which `sync-health.sh` prints at session
+start, and once a day to `~/.claude/.sync-conflicts.log`. The hook it runs in
+times out at 30 s, so adoption and migration defer after
+`CLADE_SYNC_LINK_BUDGET` seconds (default 10), discovery stops between slugs,
+and the next session resumes.
+Run `bash configs/scripts/sync-link-projects.sh --dry-run` to see what it would
+do on a machine. Pinned by `tests/test-sync-link-projects.sh` and
+`tests/test-sync-link-projects-remote.sh`.
+
+### Checking whether things are synced
+
+**When asked whether things are synced, check all three.** A clean `git status`
+here says nothing about the other two.
 
 ## Adjust quality gate thresholds
 

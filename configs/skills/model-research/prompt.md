@@ -79,6 +79,20 @@ Recommendation:
 
 If nothing has changed, report that and stop — don't make unnecessary updates.
 
+### 3b. Re-verify the context policy
+
+Clade's opt-in `autoCompactWindow` default (`configs/context-policy.json`) is checked only through one Claude Code version. Run:
+
+```bash
+python3 ~/.claude/scripts/context-policy.py status --json   # configs/scripts/ in the kit repo
+```
+
+Compare `claude_code.version` with `verified_through_cc_version` in `configs/context-policy.json`:
+
+- `newer_than_verified` false → add `✅ Context policy: verified through <X>, running <Y>` to the summary.
+- true, or a new model changed the documented default window → flag `⚠ Context policy: re-measurement needed (running <Y>, verified through <X>)`. Re-verify the key's precedence and the trigger formula (W − min(maxOut, 20000) − 13000) against https://code.claude.com/docs/en/model-config with a throwaway `CLAUDE_CONFIG_DIR`, then raise `verified_through_cc_version` — or, if the documented default is at or below the policy value, set `retire_from_cc_version` — in its own PR. Never raise the version without that check.
+- Version unreadable → say so; it is not a pass.
+
 ---
 
 ## Step 4: Update configs (if --apply)

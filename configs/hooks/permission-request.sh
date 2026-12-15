@@ -44,7 +44,8 @@ if [[ "$TOOL_NAME" != "Bash" ]]; then
 fi
 
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || echo "")
-if [[ -z "$COMMAND" ]]; then
+# Never let a matching line grant permission for an entire multiline request.
+if [[ -z "$COMMAND" || "$COMMAND" == *$'\n'* || "$COMMAND" == *$'\r'* ]]; then
   exit 0
 fi
 
@@ -66,7 +67,7 @@ READONLY_GIT_PATTERNS=(
 )
 
 for pattern in "${READONLY_GIT_PATTERNS[@]}"; do
-  if echo "$CMD_TRIMMED" | grep -qE "$pattern"; then
+  if grep -qE "$pattern" <<<"$CMD_TRIMMED"; then
     RULE=$(echo "$CMD_TRIMMED" | sed 's/[[:space:]].*//')  # "git" → store as rule prefix
     jq -n \
       --arg rule "$(echo "$CMD_TRIMMED" | awk '{print $1, $2}')*" \
@@ -106,7 +107,7 @@ READONLY_FILE_PATTERNS=(
 )
 
 for pattern in "${READONLY_FILE_PATTERNS[@]}"; do
-  if echo "$CMD_TRIMMED" | grep -qE "$pattern"; then
+  if grep -qE "$pattern" <<<"$CMD_TRIMMED"; then
     CMD_BASE=$(echo "$CMD_TRIMMED" | awk '{print $1}')
     jq -n \
       --arg rule "${CMD_BASE} *" \
@@ -138,7 +139,7 @@ TEST_PATTERNS=(
 )
 
 for pattern in "${TEST_PATTERNS[@]}"; do
-  if echo "$CMD_TRIMMED" | grep -qE "$pattern"; then
+  if grep -qE "$pattern" <<<"$CMD_TRIMMED"; then
     jq -n '{
       "hookSpecificOutput": {
         "hookEventName": "PermissionRequest",

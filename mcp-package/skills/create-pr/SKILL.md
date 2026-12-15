@@ -2,7 +2,7 @@
 name: create-pr
 description: Publish or update one repository-adaptive, exact-SHA pull request without duplicating or broadening authority
 when_to_use: "create PR, update PR, open pull request, 提 PR, 开 PR, publish this delivery — NOT release aggregation (use /ship)"
-argument-hint: '[--draft] [--base <branch>] [--dry-run]'
+argument-hint: '[--draft] [--base <branch>] [--dry-run] [--ungated]'
 user_invocable: true
 ---
 

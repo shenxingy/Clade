@@ -752,8 +752,11 @@ done
 section "Smoke-run installed scripts"
 
 if command -v python3 &>/dev/null; then
-  if python3 "$CLAUDE_DIR/scripts/skill_frontmatter.py" catalog "$CLAUDE_DIR/skills" \
-      | grep -q '^## commit$'; then
+  # Captured, not piped: `| grep -q` exits at its first match and the catalog
+  # writer then dies of a broken pipe, which pipefail reports as a failure
+  # (a branch whose catalog outgrew the pipe buffer failed here every run).
+  _catalog=$(python3 "$CLAUDE_DIR/scripts/skill_frontmatter.py" catalog "$CLAUDE_DIR/skills"); _catalog_rc=$?
+  if [[ $_catalog_rc -eq 0 ]] && grep -q '^## commit$' <<<"$_catalog"; then
     pass "installed skill_frontmatter.py catalog runs"
   else
     fail "installed skill_frontmatter.py catalog runs"
@@ -770,8 +773,9 @@ if command -v python3 &>/dev/null; then
   # from beside itself, so the *.py sweep must have installed both, and the
   # run must leave no bytecode for them in the installed scripts directory.
   printf '.x { padding: 13px; }\n' > "$SANDBOX/design-lint-probe.css"
-  if env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/design-lint.py" source \
-      "$SANDBOX/design-lint-probe.css" --json 2>&1 | grep -q '"check": "source.spacing.grid"'; then
+  _dl_out=$(env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/design-lint.py" source \
+      "$SANDBOX/design-lint-probe.css" --json 2>&1); _dl_rc=$?
+  if [[ $_dl_rc -eq 0 ]] && grep -q '"check": "source.spacing.grid"' <<<"$_dl_out"; then
     pass "installed design-lint.py runs its source lane"
   else
     fail "installed design-lint.py runs its source lane"
@@ -780,6 +784,21 @@ if command -v python3 &>/dev/null; then
     fail "installed design-lint.py writes no bytecode"
   else
     pass "installed design-lint.py writes no bytecode"
+  fi
+
+  # artifact-lint.py --contrast imports artifact_lint_contrast.py from beside
+  # itself, which loads design-lint.py from there too; its self-test drives
+  # --contrast through main(), so a sibling the sweep missed turns it red.
+  if env -u PYTHONDONTWRITEBYTECODE python3 "$CLAUDE_DIR/scripts/artifact-lint.py" --self-test \
+      2>&1 | grep -q 'PASSED'; then
+    pass "installed artifact-lint.py --contrast reaches design-lint.py"
+  else
+    fail "installed artifact-lint.py --contrast reaches design-lint.py"
+  fi
+  if find "$CLAUDE_DIR/scripts" -name 'artifact_lint_*.pyc' -print -quit | grep -q .; then
+    fail "installed artifact-lint.py writes no bytecode"
+  else
+    pass "installed artifact-lint.py writes no bytecode"
   fi
 
   # Claude Code >=2.1.80 supplies authoritative rate-limit data in the

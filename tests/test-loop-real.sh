@@ -64,7 +64,7 @@ fail() {
 
 assert_contains() {
   TESTS_RUN=$((TESTS_RUN + 1))
-  if echo "$1" | grep -qF "$2"; then pass "$3"; else fail "$3" "output does not contain '$2'"; fi
+  if grep -qF "$2" <<<"$1"; then pass "$3"; else fail "$3" "output does not contain '$2'"; fi
 }
 
 assert_file_exists() {
@@ -93,6 +93,9 @@ fi
 
 # ─── Setup: throwaway repo + mock committer (claude stays REAL) ──────
 SCRIPTS_DIR="$(cd "$(dirname "$0")/../configs/scripts" && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$(dirname "$0")/lib/with-timeout.sh"
 TEST_DIR=$(mktemp -d /tmp/test-loop-real-XXXXXX)
 ORIG_DIR=$(pwd)
 MOCK_BIN="$TEST_DIR/mock-bin"
@@ -139,7 +142,7 @@ EOF
 # ─── One cheap live scenario ─────────────────────────────────────────
 echo "  (live run: supervisor=haiku, max-iter=1, max-workers=1, ~\$0.05)"
 output=$(
-  timeout --kill-after=10s 600s bash "$SCRIPTS_DIR/loop-runner.sh" goal.md \
+  with_timeout --kill-after=10s 600s bash "$SCRIPTS_DIR/loop-runner.sh" goal.md \
     --model haiku --max-iter 1 --max-workers 1 \
     --state .claude/loop-state-real --log-dir logs/loop 2>&1
 ) || true
@@ -167,7 +170,7 @@ fi
 
 # Diagnostic hint (header note): Stop-prompt-hook poisoning of the supervisor
 # leg is fixed — loop-runner passes --setting-sources "" on parsed-output calls.
-if echo "$output" | grep -q "Supervisor returned no tasks"; then
+if grep -q "Supervisor returned no tasks" <<<"$output"; then
   echo "  (hint) supervisor replied but no task array was extracted. The old cause"
   echo "         (deployed Stop prompt-hook printing {\"ok\":true} as the -p reply) is"
   echo "         fixed via --setting-sources \"\" on supervisor calls — so this is now"

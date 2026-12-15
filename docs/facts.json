@@ -21,7 +21,7 @@
     },
     {
       "name": "hooks",
-      "value": 36,
+      "value": 38,
       "derive": {
         "type": "count_glob",
         "pattern": "configs/hooks/*.sh"
@@ -69,7 +69,7 @@
     },
     {
       "name": "scripts",
-      "value": 45,
+      "value": 46,
       "derive": {
         "type": "count_glob",
         "pattern": "configs/scripts/*.sh"
@@ -83,7 +83,7 @@
     },
     {
       "name": "python_scripts",
-      "value": 79,
+      "value": 100,
       "derive": {
         "type": "count_glob",
         "pattern": "configs/scripts/*.py"

@@ -20,32 +20,33 @@
 
 | Hook | Trigger | What it does |
 |------|---------|-------------|
-| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance and correction rules. A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
-| `pre-tool-guardian.sh` | PreToolUse (Bash) | Blocks dangerous commands (force-push, rm -rf, migrations outside dev mode). Inside a subagent, warns — never blocks — when a foreground wait (`until … sleep`, `sleep 600`, `tail -f`, …) can outlive the subagent prompt cache (5 minutes by default). Fails closed: wired with `"onFailure": "block"`, so on Claude Code 2.1.295+ a guardian that crashes or times out (15 s) refuses the call instead of letting it run unchecked |
+| `session-context.sh` | SessionStart | Injects git state, the repository's current-work file (`docs/NOW.md`, see below), the next backlog item labelled as backlog, a recent handoff framed as a snapshot, model guidance, correction rules and the owner's decisions of record whose scope matches the directory (`~/.claude/decisions-of-record.md`, at most 600 bytes). A checkout it cannot pull up to its upstream is named `⚠ STALE CHECKOUT`, with HEAD's date and the commit count |
+| `pre-tool-guardian.sh` | PreToolUse (Bash) | Blocks dangerous commands (force-push, rm -rf, migrations outside dev mode). Inside a subagent, warns — never blocks — when a foreground wait (`until … sleep`, `sleep 600`, `tail -f`, …) can outlive the subagent prompt cache (5 minutes by default), and on any call when the command holds a shell trap with a silent wrong result (`lib/bash-tool-traps.sh`: a self-matching `pgrep -f`, a `while read` loop whose body eats its input, and under zsh an unbraced `$name:r` modifier, an unsplit `$VAR`, a variable named `path`). Fails closed: wired with `"onFailure": "block"`, so on Claude Code 2.1.295+ a guardian that crashes or times out (15 s) refuses the call instead of letting it run unchecked |
 | `linter-config-guard.sh` | PreToolUse (Edit/Write) | Guards linter config files from accidental overwrite |
 | `workflow-preflight.sh` | PreToolUse (Workflow) | Runs `check-workflow-script.py --hook` on the launch. **Denies** args that carry a placeholder sentinel instead of data (`"__FILL__"`, `{"__see": …}`, `"(see packet file)"`, a lone `...`): 10 of 324 launches on one host did and one ran to "completed" on it; replayed over all 370 launches in that host's transcripts (2026-09-22 → 10-23), it denies 9 of those 10 plus one later placeholder launch, and no real data. **Warns** (the launch proceeds) when a stringified prior result is `.slice()`d into a prompt with no `log()` naming the cut, when `args` is a JSON-encoded string, and when the profile's usage cache is under 10 minutes old and reads 7-day ≥ 90% or 5-hour ≥ 85% — refreshing that cache first with `claude-usage-watch.py --refresh-only`, because the status line rarely writes it. Reads inline `script`, `scriptPath` and saved `name` launches. Fails open on every error |
 | `wf-reader-guard.sh` | PreToolUse (Bash), **wf-reader only** | Makes the `wf-reader` agent's Bash read-only by control: wired in that agent's frontmatter (never in `settings-hooks.json`), it denies every call that is not on a read allowlist — `cat`/`head`/`tail`/`grep`/`ls`/…, `sed -n` print scripts, `find`/`rg`/`sort`/`uniq`/`file` without their write or exec options, read-only `git`, output only to `/dev/null` — and every `$(…)`, interpreter and redirect to a file. Run as `bash … \|\| exit 2`, so a missing script blocks instead of letting the call through. Not enforced where hooks are off — `disableAllHooks` in any settings file (a repository's included), a managed `allowManagedHooksOnly`, or a managed `strictPluginOnlyCustomization` covering hooks — and the agent still loads there |
 | `ask-while-live.sh` | PreToolUse (AskUserQuestion) | Refuses AskUserQuestion while a background task this session launched is still running (Workflow, background Bash, async Agent, Monitor), and tells Claude to ask in plain text and end its turn. The question parks the session until you answer, so the task's completion notice cannot wake it: 4 of 26 questions in 59 Workflow sessions were open when a run finished, and 7 completions sat unread for 36.5 h. Reads the transcript (launches from each tool's structured result; ends from `<task-notification>`, TaskStop, TaskOutput, a Monitor's expiry); a task launched before the live process started is treated as gone. Main thread only (`agent_id` → silent) |
+| `wait-guard.sh` | PreToolUse (foreground Bash) | Suggests a completion notice, Monitor or the CI workflow on repeated status reads within 15 minutes and on polling loops. Warnings only. Skips subagents and background calls. |
+| `monitor-preflight.sh` | PreToolUse (Monitor, background Bash) | **Warns, never denies**, before a watcher that could fail without anyone seeing it: a Monitor call, or a background Bash call with a loop and a `sleep` (a foreground Bash call exits at a string match, spawning nothing). It flags a loop with no unconditional state line before it or at the top of its body, errors swallowed into a default (`2>/dev/null`, `|| true`, `|| echo 0`, `|| echo '[]'`), an inline `python -c` / `python - <<` probe, grep over prose where gh/kubectl/systemctl/curl or a JSON file has a structured field, and `pgrep -f` or `ps | grep` matching the watcher's own command line. Any finding adds one line: run the probe once in the foreground first, and prove an alert reaches a human. Each kind is explained in full once per session, then named in one line. Exists because watchers and alarms that never fired, or fired into a file nobody read, kept being found by the owner asking |
 | `revert-detector.sh` | PreToolUse (Bash), async | Records a git revert/reset against the session's edit shadow for correction pairing. Main thread only: a subagent's (`agent_id`) or dispatched worker's revert writes nothing. **Silent by design** — async hooks have no channel back into the turn, and the gate is that only an explicit "that's wrong" escalates to context |
 | `permission-request.sh` | PermissionRequest | Handles elevated permission requests |
 | `post-edit-check.sh` | PostToolUse (Edit/Write) | Per-file type check (tsc / pyright / mypy / cargo check / go vet / …) plus an uncommitted-file nudge; wakes Claude via asyncRewake **only on failure** (exit 2 + stderr) |
 | `post-tool-use-lint.sh` | PostToolUse (Edit/Write) | Runs project verify_cmd; exits 2 on failure so Claude fixes it immediately |
 | `post-tool-use-failure.sh` | PostToolUseFailure | Injects a recovery hint chosen by the failed call's own `error` (a Read over the token limit is told to read in parts, not that the file is missing; an error it does not recognise gets none), at most once per identical hint per thread (session + subagent) |
 | `rule-injector.sh` | PostToolUse (Edit/Write **and Bash**) | Injects path-scoped rules from `.claude/rules/`, nested `<dir>/.claude/rules/` (globs relative to `<dir>`) and `~/.claude/rules/` when the edited file — or an existing file named in a Bash command (`cat`, `sed -i`, a heredoc write) — matches their `paths:` frontmatter (once per session per rule, and once per subagent via `agent_id`) |
-| `edit-shadow-detector.sh` | PostToolUse (Edit/Write) | Logs every file Claude writes to a session-keyed shadow, for correction pairing; async, data-only, no output |
+| `edit-shadow-detector.sh` | PostToolUse (Edit/Write, Bash) + PreToolUse (Bash) + PostToolUseFailure (Bash) | Logs every file Claude writes to a session-keyed shadow, for correction pairing; async, data-only, no output. For a Bash command it snapshots the repository's dirty state (git status plus blob ids) before the command, sync, and records the paths that changed after it, whether the command exited zero (PostToolUse) or not (PostToolUseFailure); a command that changed more than 20 paths records none. Claude Code only: the Codex and Kimi ports still hear Edit/Write alone |
 | `worker-checkpoint.sh` | PostToolUse (Edit/Write **and Bash**) | One shadow-repo commit per agent write, so a failed attempt can say *when* it went wrong. Armed by `run-tasks-parallel.sh` on the terminal path and by orchestrator workers; inert unless `CLADE_WORKER_SHADOW_DIR` is set. It watches Bash too, because an agent that abandons the edit tool for a `python - <<EOF` heredoc is exactly the case a checkpointer exists for |
 | `failure-detector.sh` | PostToolUse (Bash) | Tracks consecutive Bash failures; injects debugging pressure |
 | `memory-sync.sh` | PostToolUse (Write/Edit) | Syncs memory files to NFS/GitHub when written |
-| `doc-align-check.sh` | PostToolUse (Edit/Write) | Advisory: warns if edited markdown disagrees with docs/facts.json; async systemMessage only |
-| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md |
+| `correction-detector.sh` | UserPromptSubmit | Detects correction patterns; saves rules to corrections/rules.md. A phrase that closes a question (不要再提, 别再问, "don't mention", "I already told you") also appends an unreviewed line to `~/.claude/decisions-of-record.md`, scoped to the project |
 | `prompt-tracker.sh` | UserPromptSubmit, **sync** | Fingerprints long prompts and, once per pattern, injects a note through `hookSpecificOutput.additionalContext` when the same standing brief is being typed again. Stores fingerprints only, never prompt text |
-| `pre-compact.sh` | PreCompact | Saves a repository snapshot (commits, uncommitted changes, the current-work file) before compaction, and nothing for a subagent's compaction; `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
+| `pre-compact.sh` | PreCompact | Saves a repository snapshot and a separate private user reminder for main-thread compaction. `post-compact-reinject.sh` re-injects it as orientation, and as a task to resume only when `.claude/current-task.md` recorded one |
 | `stop-check.sh` | Stop | Blocks stop on uncommitted changes this session produced, or on `## Blocker` headings this session added to blockers.md (against the snapshot `session-baseline.sh` takes) |
 | `verify-task-completed.sh` | TaskCompleted | Runs quality gate after task completion |
 | `notify-telegram.sh` | Notification | Forwards Claude notifications to Telegram |
 | `session-end-cleanup.sh` | SessionEnd | Removes <runtime>/claude-edit-shadows/session-<session_id>.jsonl when session terminates, and under Kimi that session's `--once-per-session` sentinels (<runtime>/kimi-session-context/<session_id>.<hook>.once) |
 
-Most hooks are shell scripts — zero API cost, sub-second execution. Two are `type: "prompt"` LLM hooks and cost a model call each time they fire: `stop-completeness-check` (asks whether the assistant stopped partway through work it could finish on its own; waiting on the user is a correct stop) and the pre-compact state saver. Budget for those two; the shell hooks make no model call.
+Only `stop-completeness-check` uses a model call. It checks whether the assistant stopped partway through work it could finish. Waiting on a necessary user decision is a valid stop. The compaction hooks use local scripts.
 
 **`post-tool-use-lint.sh`** runs your project's `verify_cmd` after every file edit. On failure it writes `.claude/lint-feedback.md` and exits with code 2 — Claude sees the error output and fixes it in the next turn. Configure via `.claude/orchestrator.json`:
 
@@ -79,6 +80,16 @@ Claude auto-selects agents. Haiku agents are fast and cheap for mechanical check
 **`/handoff`** saves the entire session state to `.claude/handoff-{timestamp}.md`: what was accomplished, git state, blockers, the hypotheses the work rests on (with evidence, status and what would drop each, ruled-out ones included), stop conditions and scope, ordered next steps, and gotchas. Run this when context is ~80% full, before stopping work, or before handing off to a parallel agent. For 24 hours, `session-context.sh` shows it to the next session as a snapshot. Its header counts the commits that landed after it was written. `/pickup` restores it when the new request continues that work.
 
 **`/pickup`** reads the latest handoff, verifies git state, and re-checks the handoff's current hypothesis against the repository before acting. Next Steps are proposals: if the check holds it starts the first one without asking; if the check contradicts the hypothesis it re-plans. Zero briefing required for the new session or agent. It also checks every PR and branch the handoff names, because a handoff can call a PR open after it has merged.
+
+**Compaction reminders.** Claude Code can restore up to three recent user
+messages (500 characters each) from the same session and working directory.
+Only typed user text from a local main-thread transcript qualifies. The
+redactor runs before storage. Quotes stay under
+`~/.local/share/clade/private/compaction/` and never enter the project
+snapshot. The hook checks private-session and private-project markers on
+both save and restore. Reminders expire after two hours and the next save
+cleans expired files. Redaction is pattern-based, so mark sensitive sessions
+private before working with them.
 
 **Current work (`docs/NOW.md`)** is a convention, not a skill. A repository can keep a short pointer file at `docs/NOW.md` or `NOW.md` at its root (template: `~/.claude/templates/NOW.md`): one line per workstream in flight, the decisions the work waits on, and the holds in force. Each session edits only its own workstream's line, in its own branch, because git merges two edited rows only when an unchanged row lies between them (measured with `git merge-file`): edits to adjacent rows, or two rows added at the end, conflict, and `merge=union` would merge them by keeping both versions of an edited row, with no conflict to say so. `session-context.sh` injects it ahead of the backlog line, dated by its last commit, and `pre-compact.sh` carries it through a compaction. The compact snapshot used to list the first ten open TODO items, which in a long TODO.md were the ten oldest. About 2,000 bytes are injected (`CLADE_NOW_BUDGET_BYTES`). When the file has not changed for 14 days (`CLADE_NOW_STALE_DAYS`), a note asks the session to confirm it with the user. Codex sessions get the same file from the plugin's session hook. A repository without the file sees no change.
 
@@ -300,7 +311,7 @@ Theme is saved to `~/.claude/.statusline-theme` and persists across sessions.
 | 1h – 24h | hours | `18h`, `9h` |
 | < 1h | minutes | `45m`, `12m` |
 
-**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. No extra setup needed.
+**How it works:** reads `seven_day.utilization` and `resets_at` and computes `delta = utilization% − elapsed% × 0.95`. The reading comes from the `rate_limits` Claude Code passes to the status line; when that is absent it calls `GET https://api.anthropic.com/api/oauth/usage` (same source as `/usage`) at most every 5 minutes and caches the whole response, five-hour window included — so the cache is refreshed only on that fallback path and can be far older than what the status line shows; check its `_at` before trusting it. Token and cache both live in the config dir Claude Code runs under — `$CLAUDE_CONFIG_DIR` when set to a non-empty path (a profile), `~/.claude` otherwise: its `.credentials.json` (on macOS, that dir's own Keychain item) and its `usage-watch-cache.json` — so a profile never shows the primary account's quota. The cache also records a truncated hash of the logged-in account (`oauthAccount` from that dir's `.claude.json`, `~/.claude.json` for the primary), and a re-login to another account inside one profile deletes it. No extra setup needed.
 
 ### Task Time
 
@@ -345,9 +356,14 @@ outlive. Details: [the research note](research/2026-11-19-cc-eta-and-bottlenecks
 
 **The model** is fitted from this machine's own main-thread transcripts of the
 last 30 days (`~/.claude/projects` and every `~/.claude-profiles/*/projects`) into
-`task-eta-model.json` in the config dir. Only `--json` reads it: the status line
-prints no band, so a status-line call never opens the model and never refits it,
-and the line is the same with the model present, missing or corrupt. When it is
+`task-eta-model.json` in the config dir. A profile under `~/.claude-profiles/`
+whose `settings.json` points to the same file as `~/.claude/settings.json` uses
+the model, lock and fit log in `~/.claude`. Those profiles scan the same roots.
+A separate settings file or a custom config directory keeps its own model.
+A custom directory can add another transcript root.
+
+Only `--json` reads the model. The status line prints no band, so it never
+opens the model or starts a fit. When the model is
 missing or a day old, a `--json` call starts one detached low-priority refit
 behind an `O_EXCL` lock (`task-eta-model.lock`, broken after an hour, by one
 caller however many see it stale) and keeps going; each refit appends
@@ -358,7 +374,12 @@ refits now. Nothing leaves the machine.
 those go quiet while the main thread waits on background work. `install.sh`
 therefore sets `statusLine.refreshInterval` to 10 seconds, and keeps a value you
 set yourself. Each refresh is one `python3` call that reads the end of the
-transcript, not all of it.
+transcript, not all of it, and from the second refresh on only what was appended
+since the last: a small per-transcript cache in the per-user runtime dir
+(`task-eta-tail/` under `$XDG_RUNTIME_DIR/clade`, else under `${TMPDIR:-/tmp}/clade-<uid>`)
+records where the last read stopped and which lines of the window mattered. Its
+answer is the uncached read's; the self-test compares the two after every line
+of a growing transcript.
 
 **It fails soft.** No python3, no transcript, a malformed line or a call over
 one second prints nothing for this segment and leaves the rest of
@@ -413,10 +434,10 @@ clade/
 ├── uninstall.sh             # Removes what install.sh deployed
 ├── configs/                 # ← THE PRODUCT CENTER
 │   ├── skills/              # 150 skill definitions
-│   ├── hooks/               # 36 event hooks
+│   ├── hooks/               # 38 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 45 shell + 79 Python utilities
+│   └── scripts/             # 46 shell + 100 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER

@@ -40,20 +40,28 @@
 RM_REDIR_BARE='^[0-9]*(>|>>|<|>[|])$'
 RM_REDIR_GLUED='^[0-9]*[<>]'
 RM_PLAIN_PATH='^[~]?[A-Za-z0-9._/*+@%=,:-]*$'
+# The longest operand rm_operand_is_deep reads: PATH_MAX on Linux (1024 on
+# macOS), so no path rm can open is longer. Past it the operand is unproven.
+# bash's ${t##*/} and ${t#*/} are quadratic in a word: one operand of 143,000
+# characters took 17 s, past the hook's 15 s timeout (2026-12-08).
+RM_OPERAND_MAX=4096
 
-# rm_operands <statement> — the operands of an rm statement, one per line:
+# rm_operands <statement> — sets RM_OPS to the operands of an rm statement:
 # every token after the FIRST word rm that is not an option or a redirection,
 # and every token after `--`. Reading from the first word judges a superset of
 # the real rm's operands, so a stray later "rm" can only add a token to
-# refuse. Without rm-guard.sh's rm_after_first there are none: no exemption.
+# refuse. Without rm-guard.sh's rm_after_first and rm_split there are none:
+# no exemption. An array, not output: no subshell per statement.
 rm_operands() {
   local tok end_opts=false skip_next=false
+  RM_OPS=()
   # rm_after_first is rm-guard.sh's: the same text its flags are read from. A
   # first token `rm` would not do: in `\rm -rf ~ rm /var/tmp/x` it is the
   # second rm, and only `/var/tmp/x` would be judged.
-  declare -F rm_after_first >/dev/null || return 0
-  while IFS= read -r tok; do
-    [[ -z "$tok" ]] && continue
+  declare -F rm_after_first >/dev/null && declare -F rm_split >/dev/null || return 0
+  rm_after_first "$1"
+  rm_split "$RM_AFTER"
+  for tok in ${RM_TOKS[@]+"${RM_TOKS[@]}"}; do
     if $skip_next; then skip_next=false; continue; fi
     # A redirection is not an operand: a bare operator takes the next token
     # as its target; `2>/dev/null` carries its own. A word with a redirect
@@ -65,8 +73,8 @@ rm_operands() {
       if [[ "$tok" == "--" ]]; then end_opts=true; continue; fi
       case "$tok" in -?*) continue ;; esac
     fi
-    printf '%s\n' "$tok"
-  done <<< "$(rm_after_first "$1" | tr ' \t' '\n\n')"
+    RM_OPS[${#RM_OPS[@]}]=$tok
+  done
   return 0
 }
 
@@ -86,7 +94,8 @@ rm_operand_is_deep() {
   local t="$1" rest top
   # shellcheck disable=SC2016  # literal text to match, not an expansion
   local home_var='$HOME' home_braced='${HOME}'
-  local dot_seg='/./' slash='/' star_tail='/*'
+  local dot_seg='/./' slash='/' star_tail='/*' two_slashes='//'
+  (( ${#t} <= RM_OPERAND_MAX )) || return 1
   t=${t//\"/}
   t=${t//\'/}
   case "$t" in
@@ -98,7 +107,7 @@ rm_operand_is_deep() {
   # `?` or `[…]` glob (`??` matches `..`), a backslash, and a redirect or
   # subshell glued to the word (`~>/dev/null` deletes `~`).
   [[ "$t" =~ $RM_PLAIN_PATH ]] || return 1
-  t=$(printf '%s' "$t" | tr -s '/')
+  while [[ "$t" == *"$two_slashes"* ]]; do t=${t//"$two_slashes"/$slash}; done
   while [[ "$t" == *"$dot_seg"* ]]; do t=${t//"$dot_seg"/$slash}; done
   # A trailing /, /. or /* deletes the directory's contents: judge the directory.
   while :; do
@@ -146,10 +155,10 @@ rm_operand_is_deep() {
 rm_all_operands_deep() {
   local op seen=false
   RM_SHALLOW=""
-  while IFS= read -r op; do
-    [[ -z "$op" ]] && continue
+  rm_operands "$1"
+  for op in ${RM_OPS[@]+"${RM_OPS[@]}"}; do
     seen=true
     if ! rm_operand_is_deep "$op"; then RM_SHALLOW="$op"; return 1; fi
-  done <<< "$(rm_operands "$1")"
+  done
   $seen
 }

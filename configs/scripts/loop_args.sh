@@ -63,6 +63,7 @@ print(f'Interrupt state written to {path}')
       --budget)       shift 2 ;;  # accepted but not used in Blueprint mode
       --exit-gate)    shift 2 ;;  # accepted but not used in Blueprint mode
       --dry-run)      DRY_RUN=true; shift ;;
+      --freeform)     FREEFORM=true; shift ;;
       -*) log_warn "Unknown flag: $1"; shift ;;
       *)
         # Trailing positional: the goal file when it followed the flags.
@@ -75,6 +76,29 @@ print(f'Interrupt state written to {path}')
   if [ -n "$MAX_CONSECUTIVE_FAILURESOverride" ]; then
     MAX_CONSECUTIVE_FAILURES="$MAX_CONSECUTIVE_FAILURESOverride"
   fi
+}
+
+
+# ─── GOAL CHECKLIST GUARD ───────────────────────────────────────
+# Convergence is read off the goal's '- [ ]' / '- [x]' lines. A goal with none
+# (plain prose) can never converge, so the loop would spend every iteration up
+# to --max-iter. Refuse before the first supervisor call. --freeform waives it
+# for callers whose goal is checkbox-free by construction (start.sh feeds
+# ===TASK=== blocks). A goal whose items are all ticked is not refused: the
+# convergence check settles it after one iteration, as before.
+refuse_checkbox_free_goal() {
+  [ "$FREEFORM" = "true" ] && return 0
+  [ -f "$GOAL_FILE" ] || return 0   # node_pre_flight reports a missing file
+  local total
+  total=$(grep -c '^\- \[' "$GOAL_FILE" 2>/dev/null || true)
+  [ "${total:-0}" -gt 0 ] && return 0
+  cat >&2 <<EOF
+ERROR: goal file has no '- [ ]' items: $GOAL_FILE
+  The loop converges by ticking '- [ ]' lines, so a prose goal would run to
+  --max-iter without ever finishing. Write each requirement as a
+  '- [ ] <requirement>' line, or pass --freeform to run it anyway.
+EOF
+  return 1
 }
 
 
@@ -122,6 +146,9 @@ Options:
                         timeout binary is needed. --resume needs the same
                         --holdout DIR as the interrupted run.
   --dry-run             preview iteration plan, no claude calls
+  --freeform            run a goal file that has no '- [ ]' items. Without it
+                        such a goal is refused at start: convergence is read
+                        off its checkboxes, so it would run to --max-iter.
   --resume              resume an identity-matched interrupted run
 EOF
   # The block above is a quoted heredoc, so it cannot show what the defaults

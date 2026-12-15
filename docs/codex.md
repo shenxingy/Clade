@@ -91,7 +91,10 @@ config guard, secret and correction detection, correction-pairing state, stop
 cleanliness, session cleanup, and memory sync without running either plugin hook
 a second time. Existing groups stay at their original indices, a no-op reinstall
 does not rewrite the file, and new or configuration-changed entries still
-require the owner's review in `/hooks`.
+require the owner's review in `/hooks`. Each group Clade wires is recorded in
+`.clade-hooks-state.json` beside that `hooks.json`; a recorded group you delete
+stays deleted on the next install, which names it. Delete the record to have
+every group added again.
 
 A Codex profile (`CODEX_HOME=~/.codex-profiles/<name>`) reads its own
 `hooks.json`, `agents/` and `AGENTS.md`, not those in `~/.codex`. For each
@@ -111,7 +114,9 @@ trust state is not touched.
 with the quoted `"$HOME/.codex/clade-hooks/decision-to-codex.sh"`, in
 `~/.codex/hooks.json` and in each `~/.codex-profiles/*/hooks.json` that is a
 file of its own, then any group or event list the removal emptied, then
-`~/.codex/clade-hooks/` once no hooks.json names the adapter. User groups keep
+`~/.codex/clade-hooks/` once no hooks.json names the adapter. It drops the
+record of each group it took out, so a later install adds them again, and keeps
+the record of a group you had already deleted. User groups keep
 their order and fields, a file holding nothing of Clade's is not rewritten, and
 a file it cannot parse (or a machine with no working Python) is left as it was,
 together with the adapter it still runs. `config.toml` is not edited. Codex
@@ -131,6 +136,13 @@ canonical sources and applies Codex compatibility rules:
 python3 configs/scripts/regen-codex-plugin.py
 python3 configs/scripts/regen-codex-plugin.py --check
 ```
+
+When generated content changes, the first command updates the build metadata in
+`plugins/clade/.codex-plugin/plugin.json`. Commit that manifest with the skills.
+The stamp combines UTC time and a digest of the generated paths and bytes.
+Re-running the generator on unchanged output preserves the version. Generating
+into a separate preview directory leaves the manifest alone. The read-only
+`--check` verifies both the files and their digest, even in a shallow clone.
 
 Edit canonical skills under `configs/skills/`, not the generated copies under
 `plugins/clade/skills/`. Curated membership lives in
@@ -211,19 +223,21 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `sync-health` | Excluded | Claude sync-store reporting needs a separate Codex context/noise policy; it is not a portable data-only detector. |
 | `commit-archeology` | Excluded | Repository-specific advisory context is outside this unit and needs its own context-budget review. |
 | `post-compact-reinject` | Excluded | Depends on the Claude compact-state pipeline and the excluded PreCompact checkpoint below. |
+| `handoff-nudge` | Excluded | Depends on the same Claude PreCompact count and SessionStart restore. |
 | `session-end-cleanup` | **Ported:** SessionEnd, no matcher, sync, 3 s | SessionEnd supplies `session_id` (`schema.rs:515-524`); Codex forces sync and caps the timeout at 3 s (`discovery.rs:678-684,946-968`). |
 | `pre-tool-guardian` | **Plugin-owned** | The plugin already runs `pre_tool_guardian.py` on `^Bash$`; wiring the shell hook again would run the guardian twice. |
 | `revert-detector` | **Ported:** PreToolUse `^Bash$`, async, 5 s | Shell `tool_input.command` is a string (`core/src/tools/handlers/unified_exec/exec_command.rs:336-346`). PreToolUse async is supported, preserving Claude's pre-command, data-only recording (`dispatcher.rs:143-153`). |
 | `workflow-preflight` | Excluded | Claude Workflow has no Codex matcher alias in the reviewed tool table (`core/src/tools/hook_names.rs:27-51`). |
 | `linter-config-guard` | **Ported:** PreToolUse `^(Edit|Write)$`, sync, 5 s | Edit/Write aliases match apply_patch (`events/common.rs:158-166`); synchronous deny blocks the call (`events/pre_tool_use.rs:119-150`). |
 | `ask-while-live` | Excluded | Claude's AskUserQuestion and transcript background-task model are not Codex's `request_user_input` contract; no alias is declared (`core/src/tools/hook_names.rs:27-51`). |
+| `wait-guard` | Excluded | Uses Claude Bash foreground markers, session IDs and completion notices. Codex shell waits use a different protocol. |
+| `monitor-preflight` | Excluded | It reads Claude's Monitor tool and Bash `run_in_background` input. Monitor has no Codex matcher alias in the reviewed tool table (`core/src/tools/hook_names.rs:27-51`), and a Codex counterpart for a background shell watcher has not been reviewed. |
 | `post-edit-check` | Excluded in this unit | Its delivery needs Claude `asyncRewake`; Codex drops async Feedback (`command_runner.rs:147-165`). The path-scoped rule channel it also waited on was re-measured and kept (TODO.md, 2026-11-16 and 2026-11-26), so the `asyncRewake` gap is the remaining reason. |
 | `post-tool-use-lint` | Excluded | Its per-profile `verify_cmd` and 30 s synchronous edit-path policy need a separate Codex configuration and latency design. |
 | `rule-injector` (Edit/Write and Bash) | Excluded in this unit | The path-scoped rule channel was re-measured and kept (TODO.md, 2026-11-16, and on Claude Code 2.1.331 on 2026-11-26, when Claude Code's own loader covered 6 of the hook's 1,283 deliveries). A Codex port is a separate unit and is not designed yet. |
 | `edit-shadow-detector` | **Ported:** PostToolUse `^(Edit|Write)$`, async, 5 s | PostToolUse carries the same apply_patch command and aliases (`apply_patch.rs:403-418`); the adapter writes one absolute-path shadow record per affected path. |
 | `worker-checkpoint` (Edit/Write and Bash) | Excluded | Worker-only snapshots remain launcher-armed through `CLADE_WORKER_SHADOW_DIR`; this unit installs no global Codex worker checkpoint policy. |
 | `memory-sync-edit` and `memory-sync-bash` | **Ported:** PostToolUse `^(Edit|Write)$` and `^Bash$`, async, 10 s | Both Codex tool shapes are available (`apply_patch.rs:403-418`; `exec_command.rs:336-346`); async preserves the existing fire-and-forget trigger. |
-| `doc-align-check` | Excluded | Its advisory doc-drift delivery is not part of the reviewed data-only subset and needs a separate notification-policy decision. |
 | `skill-suggest` | Excluded | Claude's skill catalog and suggestion rules differ from the curated `$clade:*` plugin catalog; a native mapping is required first. |
 | `failure-detector` | Excluded | Claude-specific failure/output parsing has not been validated against Codex's `tool_response` shapes (`schema.rs:324-343`). |
 | `mailbox-drain` | Excluded | Orchestrator-worker-only mailbox delivery remains with its launcher, not a global Codex user hook. |
@@ -231,7 +245,6 @@ and its timeout is capped at three seconds (`discovery.rs:678-684,946-968`).
 | `iloop-continue` | Excluded | Claude iloop lifecycle and prompt re-feeding are not a native Codex loop contract. |
 | `stop-completeness-check` | Excluded | Codex 0.169.0 explicitly skips prompt handlers (`discovery.rs:782-799`). |
 | `stop-uncommitted-guard` (`stop-check.sh`) | **Ported:** Stop, no matcher, sync, 10 s | Stop input includes `stop_hook_active` (`schema.rs:587-602`); a block creates continuation feedback and resumes the turn with the flag set (`events/stop.rs:245-275`; `core/src/session/turn.rs:824-842`). |
-| `precompact-state-save` | Excluded | Prompt handlers are unsupported (`discovery.rs:782-799`). |
 | `precompact-script` | Excluded | Its Claude compact-state counterpart and post-compaction re-injection pipeline are not ported. |
 | `telegram-notify` | Excluded | Notification is not among Codex's command-hook output event contracts (`schema.rs:102-125`). |
 | `verify-task-completed` | Excluded | TaskCompleted is not a Codex 0.169.0 hook event (`schema.rs:102-125`). |

@@ -106,10 +106,10 @@ Default to motion; stop only at the top of the ladder.
   what you need, what you tried — and the rest of the task continues. One
   open question never idles independent work.
 - Only then wait for the human: destructive or irreversible steps, mutually
-  exclusive directions, or missing credentials/authority. Surface once,
-  with the evidence already gathered — not after exhausting retries. Use
-  `AskUserQuestion` for a genuine decision when available; auto permission
-  mode denies it, so decide from context and continue there.
+  exclusive directions, or missing credentials/authority (a recurring reauth
+  blocker is a mechanism gap: move the job to a service identity). Surface once,
+  with the evidence gathered, not after exhausting retries. Use `AskUserQuestion`
+  for a genuine decision if available; auto permission mode denies it: decide from context.
 - Never loop-retry one failing approach, and never end a turn on "should I
   proceed?". The canonical wording is installed at `~/.agents/AGENTS.md`.
 - A time budget is the user's to give. Without one, never trade thoroughness

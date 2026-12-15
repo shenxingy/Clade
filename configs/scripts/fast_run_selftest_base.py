@@ -281,6 +281,8 @@ def a_base_gate_holds_a_gate_slot_and_is_shed_like_one(root: Path) -> None:
         base_running = any(t.get("job") and t["job"]["kind"] in ("base_prepare", "base_gate") for t in tasks.values())
         seen.append((base_running, [k for k, t in tasks.items() if t["phase"] == "gating"]))
         if base_running:
+            check(flags["load_waited"], "a base gate started before the high load cleared")
+            check(not seen[-1][1], "a task gate started while the base held the only slot")
             w.release("b")
         if base_running and "a free gate slot" in (tasks["b"].get("waiting_for") or "") and not flags["low"]:
             flags["waited"] = flags["low"] = True
@@ -624,3 +626,55 @@ def a_fetch_that_keeps_failing_is_given_up(root: Path) -> None:
     calls.clear()
     e.base_moved(now)
     check(len(calls) == 1 and not e.state.get("base_refetch"), "a failed fetch with no held task is tried again")
+
+
+@scenario
+def mainline_record_diagnoses_the_same_tree(root: Path) -> None:
+    import platform
+
+    w = World(root, "mainline-cache")
+    state = w.common / "clade-mainline"
+    (state / "logs").mkdir(parents=True)
+    sha = w.git("rev-parse", "HEAD")
+    tree = w.git("rev-parse", "HEAD^{tree}")
+    log = state / "logs" / f"{sha[:8]}-head.log"
+    latest = state / "latest.json"
+    meta = dict(kind="mainline", branch="main", head=sha, tree=tree, log=str(log), status="red", exit=1)
+    gate = dict(head=sha, dirty=False, platform=platform.system(), verdict="fail", exit=1,
+                failed=[dict(workflow="ci.yml", job="Tests", step="pytest")])
+    latest.write_text(json.dumps(meta))
+    log.write_text(json.dumps(gate) + "\n--- stderr ---\nsaved a record")
+    # Different commit, same Git tree. The candidate must still get a full gate.
+    w.git("commit", "--allow-empty", "-qm", "chore: another commit")
+    w.git("push", "-q", "origin", "main")
+    base = w.git("rev-parse", "HEAD")
+    w.script({"ci": {"a": ["fail"], "base": ["pass"]}})
+    run_dir = w.start(w.plan([{"key": "a"}]))
+    e = w.run(run_dir)
+    check(phases(e) == {"a": "blocked"} and not base_calls(w), "failed to reuse the red base")
+    check([row["key"] for row in w.jsonl("ci-calls")] == ["a"], "the candidate still needs its own gate")
+    check(e.state["bases"][base]["failed"] == ["ci.yml › Tests › pytest"], "lost the base's failed steps")
+    for change in ({"tree": "0" * 40}, {"branch": "other"}, {"status": "flaky"}, {"log": "other"},
+                   {"rerun": dict(status="red", exit=1, log=str(log.with_name("missing")))}):
+        latest.write_text(json.dumps({**meta, **change}))
+        check(basecheck.mainline_result(w.repo, "main", base) is None, f"reused invalid metadata {change}")
+    latest.write_text(json.dumps(meta))
+    invalid: dict[str, Any]
+    for invalid in ({"head": base}, {"dirty": True}, {"failed": []}, {"failed": [{}]},
+                    {"verdict": "partial"}, {"platform": "other"}, {"unproven": ["Lint"]}):
+        log.write_text(json.dumps({**gate, **invalid}))
+        check(basecheck.mainline_result(w.repo, "main", base) is None, f"reused invalid report {invalid}")
+    rerun = log.with_name(f"{sha[:8]}-rerun.log")
+    latest.write_text(json.dumps({**meta, "rerun": dict(status="red", exit=1, log=str(rerun))}))
+    log.write_text(json.dumps(gate))
+    rerun.write_text(json.dumps(gate))
+    check(basecheck.mainline_result(w.repo, "main", base) is not None, "missed a confirmed red")
+    rerun.write_text(json.dumps({**gate, "failed": [dict(workflow="ci.yml", job="Lint", step="ruff")]}))
+    check(basecheck.mainline_result(w.repo, "main", base) is None, "ignored conflicting steps on rerun")
+    latest.write_text(json.dumps(meta))
+    log.write_text("{")
+    check(basecheck.mainline_result(w.repo, "main", base) is None, "read a partial write")
+    latest.write_text(json.dumps({**meta, "exit": 0, "status": "green"}))
+    log.write_text(json.dumps({**gate, "exit": 0, "verdict": "pass", "failed": [], "passed": ["Tests"]}))
+    green = basecheck.mainline_result(w.repo, "main", base)
+    check(green is not None and green["verdict"] == "pass", "a matching green record was missed")

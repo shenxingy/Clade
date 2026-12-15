@@ -27,4 +27,12 @@ def test_case(name, case, tmp_path):
 
 
 def test_the_table_is_not_empty():
-    assert len(cases.LAND_CASES) >= 8
+    assert len(cases.LAND_CASES) >= 16
+
+
+def test_the_squashed_stack_cases_are_in_the_table():
+    """A child still holding a squash-merged parent's commits is warned about, a plain branch is not
+    (TODO.md, "A stack landed by squash can duplicate a block"). Both run above, through the table."""
+    names = {name for name, _ in cases.LAND_CASES}
+    assert "warns of paths no commit of the branch's own touches" in names
+    assert "warns of nothing on a normal branch" in names

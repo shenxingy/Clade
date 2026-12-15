@@ -84,6 +84,30 @@ behavior. It is not a hosted service or a packaged desktop installer. See the
 [GUI design and verification note](design/gui-first-web.md) for boundaries and
 browser-test commands.
 
+## Verify an attempt against a separate receipt
+
+A consistent database can still contain a different history. At the time a
+trusted controller commits a revision, retain the returned attempt ID and
+digest in a private receipt store outside the worker's write access. Only
+the controller or an operator may add receipts. Keep earlier receipts and
+select the intended revision independently. A digest read back from the
+database under review cannot establish its authenticity.
+
+On a trusted machine, use a clean copy of the verifier and a standalone
+SQLite backup of the task database. Run this command from the repository
+root with the attempt ID and digest from that receipt.
+
+```sh
+python3 orchestrator/verify_evidence.py /path/to/backup.db \
+  --attempt "$ATTEMPT_ID" --expected-digest "$TRUSTED_DIGEST"
+```
+
+Exit 0 means that every revision validated and the final digest matched
+exactly. A missing attempt, a later revision, a broken chain or a different
+history fails the check. Use an offline backup without a WAL or rollback
+journal. This optional check never creates receipts or changes live task
+status. It cannot establish whether a worker's claims were true.
+
 ## Trust Pipeline
 
 ```

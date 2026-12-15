@@ -73,7 +73,11 @@ which is often not the slowest agent: that one is frequently the serial stage.
 The other modes
 ---------------
 ``--polls`` counts repeated status reads per background job in a lead session:
-the polling rule, with a number attached.
+the polling rule, with a number attached. Add ``--summary`` for the separate
+December baseline: all matching calls, per-target repeats within 15 minutes
+and poll-turn tokens. The default seven-day run table ends with the ten runs
+losing most seconds and the unit alone longest. Use ``--script-file PATH``
+for each trusted file-backed launch. Missing scripts are unknown.
 
 ``--ledger [PATH]`` appends one row per end of a finished run to an append-only
 JSONL ledger, because the transcripts behind every figure here are deleted after 30
@@ -117,6 +121,7 @@ from codex_children import (
 )
 from scorecard_ledger import (
     default_ledger_path,
+    lead_transcript,
     emit_outcomes,
     parse_when,
     print_ledger_summary,
@@ -126,6 +131,8 @@ from scorecard_ledger import (
     self_test_summary,
 )
 from transcripts import default_roots, find_transcripts
+from session_metrics import scan, self_test_metrics, print_polls
+from workflow_shapes import launches, print_shapes, self_test_shapes
 
 # ─── Rates ──────────────────────────────────────────────────────────────────
 # USD per million tokens: (input, cache read, 5-minute cache write, 1-hour cache
@@ -1232,6 +1239,10 @@ def main(argv: list[str] | None = None) -> int:
     # One mode per call: combined, the first one would return and the others
     # would be skipped without a word, and a skipped ledger write looks like a
     # quiet week.
+    parser.add_argument("--script-file", action="append", type=Path, default=[],
+                        help="Allow one known local .js launch file for scriptPath (repeatable).")
+    parser.add_argument("--summary", action="store_true", help="With --polls: aggregate across main sessions.")
+    parser.add_argument("--now", type=parse_when, help="End of the --polls --summary window (ISO, UTC).")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--polls",
@@ -1297,6 +1308,10 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    if args.summary and not args.polls:
+        parser.error("--summary requires --polls")
+    if args.now and not args.summary:
+        parser.error("--now requires --polls --summary")
     if args.recorded_before is not None and args.ledger_summary is None:
         parser.error("--recorded-before only applies to --ledger-summary")
 
@@ -1307,6 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
             self_test_summary(main),
             self_test_outcome(main),
             self_test_polls(),
+            self_test_metrics(),
+            self_test_shapes(),
             self_test_codex_children(),
         ]
         return 1 if any(results) else 0
@@ -1351,11 +1368,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.polls:
-        transcripts = find_transcripts(roots, window)
+        transcripts = find_transcripts(roots, None if args.summary else window)
         if args.project:
             transcripts = [t for t in transcripts if args.project in str(t)]
         if args.session:
             transcripts = [t for t in transcripts if args.session in t.stem]
+        if args.summary:
+            end = args.now or datetime.datetime.now(datetime.timezone.utc)
+            start = end - datetime.timedelta(days=window) if window else None
+            return print_polls(scan(transcripts, start, end), args.json)
         poll_rows = [r for r in (scan_session_polls(t) for t in transcripts) if r]
         poll_rows = [r for r in poll_rows if r["bash_calls"]]
         if args.json:
@@ -1384,10 +1405,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.session:
         directories = [d for d in directories if args.session in str(d)]
 
+    allowed = {f.expanduser().absolute() for f in args.script_file}
+    by_lead: dict[Path, dict[str, str]] = {}
     scanned = []
     for directory in directories:
         stats = scan_workflow(directory)
         if stats:
+            lead = lead_transcript(directory)
+            if lead not in by_lead:
+                by_lead[lead] = launches(lead, allowed)
+            stats["shape"] = by_lead[lead].get(directory.name, "unknown")
             stats["project"] = directory.parts[-5]
             stats["session"] = directory.parts[-4]
             scanned.append((directory, stats))
@@ -1411,6 +1438,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _print_runs(rows)
     _print_summary(rows)
+    print_shapes(rows)
     return 0
 
 

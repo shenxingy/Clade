@@ -19,7 +19,9 @@ this body is the Codex-facing summary.
    reader's question through `references/spines.md` to choose the type and
    container; resolves the organisation's design system.
 2. Collects every number with its source, population, window and date, and
-   grades each claim verified / inferred / speculation.
+   grades each claim verified / inferred / speculation. A detection, recall or
+   accuracy number follows `references/eval-report.md`: its false-positive
+   side at the deployed decision logic, distinct n, held-out exposure.
 3. Uses the selected spine as question coverage, combining short answers and
    choosing only relevant parts from `references/anatomy.md`. Argued pages
    open with the lead block (`id="bottom-line"`) directly under the headline:

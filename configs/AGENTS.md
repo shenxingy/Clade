@@ -94,7 +94,9 @@ never stop at a lower rung than the situation forces.
    is destructive or irreversible, mutually exclusive with a plausible
    alternative, or requires credentials, secrets, or authority you do not
    have. Surface it once, with the evidence already gathered — not after
-   exhausting retries — and keep everything else unblocked.
+   exhausting retries — and keep everything else unblocked. A credential
+   blocker that recurs (the same re-login, again) is a mechanism gap: move
+   the unattended job to a service identity instead of parking it again.
 
 Never: retry the same failing approach in a loop; ask "should I proceed?"
 or "want me to add it?"; end a turn whose only obstacle is your own

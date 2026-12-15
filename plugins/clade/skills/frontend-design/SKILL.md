@@ -301,9 +301,13 @@ rendered rule. For decks, run `design-lint deck` and, once rendered,
 `design-lint render`.
 
 Then run the review in `references/design-review.md`: capture the page at
-390 / 768 / 1280 / 1440 (or the declared breakpoints), list findings by P0–P3
-with no adjectives, fix them in code, re-capture, and repeat until no P0 or P1
-remains. Run `design-lint source` before the loop and again after; its WARN
+390 / 768 / 1280 / 1440 (or the declared breakpoints) with
+`python3 <plugin-root>/skills/frontend-design/scripts/render-matrix.py <url>` — light and dark, Chromium
+and WebKit, reduced motion, every `<details>` open — and open its
+`contact-sheet.png` before judging; a UI is not verified until that sheet has
+been looked at, and exit 2 (NOT RUN / PARTIAL) is an unrun tier, not a pass.
+List findings by P0–P3 with no adjectives, fix them in code, re-capture, and
+repeat until no P0 or P1 remains. Run `design-lint source` before the loop and again after; its WARN
 lines are questions the review answers with a fix or a written reason, never
 noise. The first generated version is a structural draft — report the counts
 at the start and at the end of the loop, not "looks good now".
@@ -462,7 +466,8 @@ Start the implementation handoff with:
   idle / pointer budgets; frame counts per device; reduced-motion state; the
   §7 acceptance items not yet met]
 - **Verification**: [source, rendered/interactive, and outcome evidence; explicit unrun gates]
-- **Review loop**: [widths captured; P0/P1 count at start → at end; P2/P3
+- **Review loop**: [render-matrix contact sheet path and verdict (engines not
+  run, dev-server flag, signed-in or not); P0/P1 count at start → at end; P2/P3
   left and their owner; `design-lint source` FAIL/WARN counts before and after]
 - **Measured worst contrast**: [ratio and tool/lane, or truthful reason it was not measurable]
 ```
@@ -471,7 +476,9 @@ Before reporting completion:
 
 - confirm every pipeline phase is represented or marked `N/A` with a reason;
 - run project tests, design-system checks, and selected platform verification;
-- inspect the real rendered/native result rather than trusting source alone;
+- inspect the real rendered/native result rather than trusting source alone:
+  for web output, the final `render-matrix.py` run's `contact-sheet.png`,
+  opened and looked at — a saved screenshot nobody opened verifies nothing;
 - confirm every screen named in **Screens in scope** was implemented against the
   design note, and name any screen deliberately left on the old system;
 - confirm no implemented screen introduces a colour, font, radius, or motion

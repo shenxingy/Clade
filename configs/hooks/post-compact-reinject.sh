@@ -134,7 +134,15 @@ you next edit a matching file.
 ${COMPACT_CONTENT}"
 fi
 
-jq -n --arg ctx "$CTX" \
-  '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":$ctx}}'
+NUDGE=$(bash "${BASH_SOURCE[0]%/*}/handoff-nudge.sh" restore <<<"$INPUT" 2>/dev/null)
+if [ -n "$NUDGE" ]; then CTX="$CTX
 
-exit 0
+$NUDGE"; fi
+
+# Pipe quotations as data. Avoid exposing them on a process command line.
+RECENT=$(python3 -I "${BASH_SOURCE[0]%/*}/../scripts/compact_reminder.py" restore <<<"$INPUT" 2>/dev/null || :)
+if [ -n "$RECENT" ]; then CTX="$CTX
+
+$RECENT"; fi
+printf '%s' "$CTX" | jq -Rs \
+  '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":.}}'

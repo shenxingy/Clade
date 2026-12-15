@@ -325,6 +325,8 @@ def decide(settings: dict[str, Any], state: dict[str, Any], entry: Mapping[str, 
         s[KEY], st["wrote"], st["cc_version"] = value, value, fmt(version)
         out.append(f"set {KEY} = {value} (Claude Code {fmt(version)}, {how}); compaction near "
                    f"{value - OUTPUT_RESERVE - SUMMARY_BUFFER:,} tokens on a 1M model")
+        out.append("new sessions only: a running session keeps its window until /autocompact "
+                   f"{value // 1000}k or a restart (claude --continue)")
     else:
         out.append(f"{KEY} = {cur} ({'Clade-owned, unchanged' if owned else 'the user value, left alone'})")
     return s, st, out

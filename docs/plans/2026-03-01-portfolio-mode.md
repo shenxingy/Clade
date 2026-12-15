@@ -1,5 +1,15 @@
 # Phase 10: Portfolio Mode — Loop Goal
 
+> **Role: a finished phase plan — history, not a backlog.** Phase 10 is
+> recorded done in the [archived TODO](../archive/TODO-completed-phases.md#phase-10--portfolio-mode-done).
+> Its section 11.6 verification found two differences from this plan: the
+> overview shipped as `GET /api/sessions/overview`, not
+> `/api/portfolio/overview`, and the worker pool got a global cap but no
+> rebalancing between sessions. The unchecked boxes under Verification
+> Checklist are this plan's original checklist, not open work. The orchestrator
+> it extends has been dormant since 2026-09-02 ([layers.json](../layers.json)).
+> Open work lives in [TODO.md](../../TODO.md).
+
 ## Goal
 Implement Phase 10 Portfolio Mode across 5 features:
 1. Cross-project session overview API + UI tab

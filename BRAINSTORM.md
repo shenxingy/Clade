@@ -1,6 +1,6 @@
 # BRAINSTORM — Unprocessed Ideas
 
-*This is the inbox. Ideas go in; once processed into GOALS.md / TODO.md or acted on, they're cleared.*
+*This is the inbox. Ideas go in; once processed into TODO.md or acted on, they're cleared.*
 
 ## How this file works
 

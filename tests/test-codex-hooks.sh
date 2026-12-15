@@ -170,6 +170,13 @@ assert_file "$ADAPTER" "the adapter is installed under clade-hooks, not Codex-ow
 assert_no_file "$RUN_HOME/.codex/config.toml" "install.sh never fabricates Codex trust state in config.toml"
 assert_probe check_wiring "$RUN_HOME" "$RUN_HOME/.codex/hooks.json" "all ten exact event/matcher/command/timeout/async wirings are present"
 assert_no_file "$RUN_HOME/.codex-profiles" "a HOME without Codex profiles gets no profile directory created"
+# recorded_groups STATE: the groups the sidecar says Clade installed, one per line.
+recorded_groups() {
+  python3 -c 'import json, sys; [print("/".join(g)) for g in json.load(open(sys.argv[1]))["groups"]]' "$1" 2>/dev/null
+}
+assert_eq "$(recorded_groups "$RUN_HOME/.codex/.clade-hooks-state.json" | sort | tr '\n' ' ')" \
+  "$(spec_text | cut -f1-3 | tr '\t' / | sort | tr '\n' ' ')" \
+  "fresh install: all ten groups present and each recorded beside hooks.json"
 assert_contains "$(cat "$TMP_ROOT/runtime-install.log")" "10 Clade hook wirings" "the install summary reports the Codex hook count"
 cp "$RUN_HOME/.codex/hooks.json" "$TMP_ROOT/runtime-first.json"
 install_home "$RUN_HOME" "$TMP_ROOT/runtime-reinstall.log"
@@ -894,6 +901,8 @@ PY
     idempotent|no-op)
       if [[ "$probe" == idempotent ]]; then
         output=$(spec_text | python3 "$merger" --target "$target" --adapter "$d/.codex/clade-hooks/decision-to-codex.sh" --claude-hooks "$d/.claude/hooks" 2>&1)
+        # A hooks.json from before the deletion record: presence alone must stop a duplicate.
+        rm -f "$d/.codex/.clade-hooks-state.json"
       else
         output=$(spec_text | python3 "$merger" --target "$target" --adapter "$d/.codex/clade-hooks/decision-to-codex.sh" --claude-hooks "$d/.claude/hooks" 2>&1)
         python3 - "$target" <<'PY'
@@ -947,6 +956,32 @@ PY
       run_rc=$?
       [[ "$rc" == 0 && "$run_rc" == 0 && -f "$RECORD" ]] || errors="quoted installed command did not execute"
       ;;
+    keep-deleted|remove-forgets)
+      # A fresh merge wires all ten; the user deletes Clade's Stop group; the next
+      # merge must not add it back. --remove then forgets only the nine it took
+      # out, so a merge after it adds those nine and still leaves Stop out.
+      merge_once() { spec_text | python3 "$merger" --target "$target" --adapter "$d/.codex/clade-hooks/decision-to-codex.sh" --claude-hooks "$d/.claude/hooks" 2>&1; }
+      output=$(merge_once)
+      [[ $(check_wiring "$d" "$target") == "" ]] || errors="a fresh merge did not wire all ten: $output"
+      python3 - "$target" <<'PY2'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+document = json.loads(path.read_text(encoding="utf-8"))
+del document["hooks"]["Stop"]
+path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+PY2
+      if [[ "$probe" == remove-forgets ]]; then
+        python3 "$merger" --remove --target "$target" --adapter "$d/.codex/clade-hooks/decision-to-codex.sh" >/dev/null 2>&1
+        [[ $(grep -c 'decision-to-codex.sh' "$target") == 0 ]] || errors="$errors; --remove left Clade wiring"
+      fi
+      output=$(merge_once)
+      rc=$?
+      [[ "$(check_wiring "$d" "$target")" == "Stop//stop-check.sh: count=0; Clade wiring count=9, want 10" ]] \
+        || errors="$errors; after the user deleted Stop: $(check_wiring "$d" "$target") $output"
+      [[ "$rc" == 0 && "$output" == *"Left out, as you removed them: Stop/stop-check.sh"* ]] \
+        || errors="$errors; the merge did not name the group it left out: $output"
+      ;;
     *) errors="unknown merger probe" ;;
   esac
   rm -rf "$d"
@@ -955,7 +990,7 @@ PY
 }
 
 section "direct merger safety and real command execution"
-for probe in create preserve-append idempotent no-op wrong-type symlink-mode space-command; do
+for probe in create preserve-append idempotent no-op wrong-type symlink-mode space-command keep-deleted remove-forgets; do
   assert_probe probe_merger "$MERGER" "$probe" "merger probe: $probe"
 done
 
@@ -1027,6 +1062,9 @@ MERGER_MUTATIONS=(
   $'hooks-type\tif not isinstance(hooks, dict):\t\tif False:\twrong-type'
   $'unknown-fields\tadditions = []\tdocument = {"hooks": document["hooks"]}; additions = []\tpreserve-append'
   $'path-quoting\tcustom function replacement\tcustom function replacement\tspace-command'
+  $'deleted-kept-out\tif (spec["event"], spec["matcher"], spec["hook"]) in recorded:\tif False:\tkeep-deleted'
+  $'record-written\tsave_state(state, [(s["event"], s["matcher"], s["hook"]) for s in specs])\tNone\tkeep-deleted'
+  $'remove-forgets\tif key not in forget\tif True\tremove-forgets'
 )
 for mutation in "${MERGER_MUTATIONS[@]}"; do
   IFS=$'\t' read -r name old new probe <<< "$mutation"
@@ -1262,6 +1300,26 @@ assert_eq "$UN_RC|$?" "0|0" "a second uninstall leaves hooks.json byte-identical
 for probe in roundtrip untouched invalid no-python external-link symlink-main; do
   assert_probe probe_codex_uninstall "$UNINSTALL_SH" "$probe" "uninstall probe: $probe"
 done
+
+# Through install.sh: the uninstall above forgot every group it took out, so a
+# reinstall wires all ten again. A group the user then deletes stays deleted.
+install_home "$UN_T" "$TMP_ROOT/un-reinstall-1.log"
+assert_eq "$?|$(check_wiring "$UN_T" "$UN_T/.codex/hooks.json")" "0|" \
+  "install after uninstall: all ten groups present again"
+python3 - "$UN_T/.codex/hooks.json" <<'PY'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+document = json.loads(path.read_text(encoding="utf-8"))
+document["hooks"]["Stop"] = [g for g in document["hooks"]["Stop"]
+                             if not any("decision-to-codex.sh" in h.get("command", "") for h in g["hooks"])]
+path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+PY
+install_home "$UN_T" "$TMP_ROOT/un-reinstall-2.log"
+assert_eq "$?|$(check_wiring "$UN_T" "$UN_T/.codex/hooks.json")" "0|Stop//stop-check.sh: count=0; Clade wiring count=9, want 10" \
+  "install, delete one Clade group, reinstall: the deleted group stays absent"
+assert_contains "$(cat "$TMP_ROOT/un-reinstall-2.log")" "Left out, as you removed them: Stop/stop-check.sh" \
+  "the reinstall names the group it left out and how to restore it"
 
 # Guard ablations: a source tree whose uninstall.sh or merger is a mutant, and
 # whose other files link to the real ones. Rows are one line each — `read` stops

@@ -1136,7 +1136,8 @@ PY
     # uses the SAME command on Edit|Write and on Bash. Append only, and skip an
     # exact entry whether Clade or the user wrote it; the one rewrite is the
     # matcher anchoring below. In particular, the old guardian command remains
-    # byte-for-byte identical across re-installs.
+    # byte-for-byte identical across re-installs. An entry ends at the next
+    # table header, indented or not, as in _kimi_hook_anchor, so the two agree.
     _kimi_hook_present() {
       awk -v want_event="$1" -v want_matcher="$2" -v want_command="$3" '
         function value(line) {
@@ -1151,7 +1152,7 @@ PY
         /^\[\[hooks\]\][[:space:]]*$/ {
           check(); event = ""; matcher = "\"\""; command = ""; inside = 1; next
         }
-        /^\[/ { if (inside) { check(); inside = 0 } }
+        /^[[:space:]]*\[/ { if (inside) { check(); inside = 0 } }
         inside && /^event[[:space:]]*=/ { event = value($0); next }
         inside && /^matcher[[:space:]]*=/ { matcher = value($0); next }
         inside && /^command[[:space:]]*=/ { command = value($0); next }
@@ -1259,8 +1260,15 @@ PY
       mv "$candidate" "$KIMI_CONFIG"
     }
 
+    # .clade-hooks-state beside config.toml records each group by its line in
+    # the list below, as codex-hooks-merge.py records Codex's (the pattern of
+    # .clade-context-state.json). A recorded group now absent was deleted by the
+    # user and stays out; uninstall.sh drops the record of each group it removes.
+    _kimi_state="$KIMI_DIR/.clade-hooks-state"
+    _kimi_record='# Clade hook groups installed in config.toml (event^matcher^hook). One missing from config.toml was removed by you and install.sh leaves it out; delete this file to restore them all.'
     while IFS='^' read -r _event _matcher _hook _timeout _mode; do
       [[ -n "$_event" ]] || continue
+      _kimi_record="$_kimi_record"$'\n'"$_event^$_matcher^$_hook"
       _KIMI_HOOK_CMD="$KIMI_DIR/hooks/decision-to-kimi.sh"
       [[ "$_mode" != once ]] || _KIMI_HOOK_CMD="$_KIMI_HOOK_CMD --once-per-session"
       _KIMI_HOOK_CMD="$_KIMI_HOOK_CMD $CLAUDE_DIR/hooks/$_hook"
@@ -1271,6 +1279,10 @@ PY
         echo "  Anchored: $_event/$_matcher -> $_kimi_matcher ($_hook)"
       fi
       if ! _kimi_hook_present "$_event" "$_kimi_matcher" "$_KIMI_HOOK_CMD"; then
+        if [[ -f "$_kimi_state" ]] && grep -qxF "$_event^$_matcher^$_hook" "$_kimi_state"; then
+          echo "  Left out, as you removed it: $_event/${_kimi_matcher:-*} -> $_hook (delete $_kimi_state to add it back)"
+          continue
+        fi
         {
           printf '\n[[hooks]]\n'
           printf 'event = "%s"\n' "$_event"
@@ -1294,8 +1306,12 @@ Stop^^stop-check.sh^10^
 PostToolUse^Edit|Write^memory-sync.sh^10^
 PostToolUse^Bash^memory-sync.sh^10^
 EOF
+    if [[ "$(cat "$_kimi_state" 2>/dev/null)" != "$_kimi_record" ]]; then
+      printf '%s\n' "$_kimi_record" > "$_kimi_state" \
+        || echo "  WARNING: Clade's hook record $_kimi_state not written; a group you delete may come back"
+    fi
     unset -f _kimi_hook_present _kimi_hook_anchor
-    unset _KIMI_HOOK_CMD _kimi_matcher _event _matcher _hook _timeout _mode
+    unset _KIMI_HOOK_CMD _kimi_matcher _event _matcher _hook _timeout _mode _kimi_state _kimi_record
 
     echo "  Configured: default_permission_mode (yolo if unset); extra_skill_dirs is handled after the Kimi skill view is built"
   fi

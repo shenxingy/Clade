@@ -81,6 +81,9 @@ HISTORY="$HOME/.claude/corrections/history.jsonl"
 # worker running this suite would inherit that marker and turn every
 # correction case red for a reason unrelated to the code under test.
 unset CLADE_WORKER_TASK_ID
+# The corrupt-stats backup goes to ${XDG_STATE_HOME:-$HOME/.local/state}; an
+# inherited value would point it at the real user's state dir.
+unset XDG_STATE_HOME
 
 PROJ="$TMP_ROOT/proj"
 mkdir -p "$PROJ/.git"           # makes it a "real" project (project-local rules path)
@@ -275,10 +278,16 @@ assert_eq "$CD_MISSING" "" "no domain detect_domain can return is missing from t
 section "correction-detector — a corrupt stats.json is repaired, not ignored"
 CD_STATS="$HOME/.claude/corrections/stats.json"
 CD_RUNTIME="$TMP_ROOT/corrupt-runtime"
-mkdir -p "$(dirname "$CD_STATS")"
-printf '%s\n' '<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes' > "$CD_STATS"
-printf '{"prompt":"no, that is wrong, you broke the component again"}' \
-  | CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$CD_RUNTIME" bash "$CD_HOOK" >/dev/null 2>&1
+CD_STATE="$TMP_ROOT/corrupt-state"
+CD_CONFLICT_LINES=('<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes')
+cd_corrupt_run() {   # cd_corrupt_run <XDG_STATE_HOME or ""> <CLADE_RUNTIME_DIR>
+  printf '%s\n' "${CD_CONFLICT_LINES[@]}" > "$CD_STATS"
+  printf '{"prompt":"no, that is wrong, you broke the component again"}' \
+    | env ${1:+XDG_STATE_HOME="$1"} CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$2" \
+      bash "$CD_HOOK" >/dev/null 2>&1
+}
+cd_count() { find "$1" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' '; }
+cd_corrupt_run "$CD_STATE" "$CD_RUNTIME"
 assert_eq "$(jq -e . "$CD_STATS" >/dev/null 2>&1 && echo valid || echo invalid)" "valid" \
   "a stats.json full of conflict markers is rebuilt into valid JSON"
 CD_BUMPED=$(jq -r '.frontend // 0' "$CD_STATS" 2>/dev/null)
@@ -287,25 +296,56 @@ if [[ "${CD_BUMPED:-0}" -ge 1 ]]; then
 else
   fail "the correction that found it is still counted" "frontend=$CD_BUMPED"
 fi
-CD_SYNC_SAVED=$(find "$HOME/.claude/corrections" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_SYNC_SAVED" "0" "no corrupt backup is left in the synced corrections directory"
-CD_RUNTIME_SAVED=$(find "$CD_RUNTIME/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_RUNTIME_SAVED" "1" "the unreadable file is kept under the per-user runtime directory"
-CD_BACKUP=$(find "$CD_RUNTIME/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" "no corrupt backup is left in the synced corrections directory"
+# T3644: the runtime root is $XDG_RUNTIME_DIR or /tmp, both cleared at boot, and
+# the backup may be the only copy of the learning file. It must survive a reboot.
+assert_eq "$(cd_count "$CD_STATE/clade/corrupt-backups")" "1" \
+  "the unreadable file is kept under the persistent state dir (\$XDG_STATE_HOME/clade)"
+assert_eq "$(cd_count "$CD_RUNTIME")" "0" "the backup does not land under the runtime dir, which a reboot clears"
+CD_BACKUP=$(find "$CD_STATE/clade/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
 assert_contains "$(cat "$CD_BACKUP" 2>/dev/null)" '<<<<<<< Updated upstream' \
-  "the runtime backup preserves the unreadable original"
+  "the persistent backup preserves the unreadable original"
+assert_eq "$(stat -c %a "$CD_STATE/clade" 2>/dev/null || stat -f %Lp "$CD_STATE/clade" 2>/dev/null)" "700" \
+  "the persistent state root is private (0700)"
 
-# A runtime root that fails closed must disable only the backup, never move it
-# back into the sync store. Rebuilding and counting the stats still happens.
+# Unset XDG_STATE_HOME means $HOME/.local/state, per the XDG spec; so does a
+# relative one, which the spec says to ignore.
+cd_corrupt_run "" "$CD_RUNTIME"
+assert_eq "$(cd_count "$HOME/.local/state/clade/corrupt-backups")" "1" \
+  "with XDG_STATE_HOME unset the backup goes to \$HOME/.local/state/clade"
+(cd "$TMP_ROOT" && cd_corrupt_run "rel-state" "$CD_RUNTIME")
+assert_eq "$(cd_count "$TMP_ROOT/rel-state")" "0" "a relative XDG_STATE_HOME is ignored"
+assert_eq "$(cd_count "$HOME/.local/state/clade/corrupt-backups")" "2" \
+  "a relative XDG_STATE_HOME falls back to \$HOME/.local/state/clade"
+
+# A squatted state root (a symlink to a directory someone else can read) is
+# refused like a squatted runtime root; the runtime root takes the backup.
+CD_SQUAT_TARGET="$TMP_ROOT/squat-target"; mkdir -p "$CD_SQUAT_TARGET" "$TMP_ROOT/squat-state"
+ln -s "$CD_SQUAT_TARGET" "$TMP_ROOT/squat-state/clade"
+CD_RT2="$TMP_ROOT/corrupt-runtime-2"
+cd_corrupt_run "$TMP_ROOT/squat-state" "$CD_RT2"
+assert_eq "$(cd_count "$CD_SQUAT_TARGET")" "0" "a symlinked state root is refused"
+assert_eq "$(cd_count "$CD_RT2/corrupt-backups")" "1" \
+  "with no usable state dir the backup falls back to the runtime dir"
+
+# An XDG_STATE_HOME inside the synced corrections directory must not route the
+# backup into the sync store; the runtime root takes it instead.
+CD_RT3="$TMP_ROOT/corrupt-runtime-3"
+cd_corrupt_run "$HOME/.claude/corrections" "$CD_RT3"
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" \
+  "a state dir that resolves inside corrections/ is refused"
+assert_eq "$(cd_count "$CD_RT3/corrupt-backups")" "1" \
+  "a state dir refused for being inside corrections/ falls back to the runtime dir"
+
+# Neither dir usable must disable only the backup, never move it back into the
+# sync store. Rebuilding and counting the stats still happens.
 CD_BLOCKED="$TMP_ROOT/runtime-unavailable"
 printf 'not a directory\n' > "$CD_BLOCKED"
-printf '%s\n' '<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes' > "$CD_STATS"
-printf '{"prompt":"no, that is wrong, you broke the component again"}' \
-  | CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$CD_BLOCKED" bash "$CD_HOOK" >/dev/null 2>&1
+cd_corrupt_run "$CD_BLOCKED" "$CD_BLOCKED"
 assert_eq "$(jq -e . "$CD_STATS" >/dev/null 2>&1 && echo valid || echo invalid)" "valid" \
-  "stats still self-heal when the runtime directory is unavailable"
-CD_BLOCKED_SAVED=$(find "$HOME/.claude/corrections" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "$CD_BLOCKED_SAVED" "0" "an unavailable runtime directory skips the backup without using the synced directory"
+  "stats still self-heal when no backup directory is available"
+assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" \
+  "an unavailable state and runtime directory skips the backup without using the synced directory"
 
 # ─── 3b. the field-data record that motivated the fix ────────────────
 # Verbatim shape from history.jsonl: a revert in ANOTHER repo, filed under this
@@ -658,6 +698,10 @@ assert_eq "$(scope_via "$REVERT_HOOK" 'git diff -- src/app.py > /tmp/backup.patc
 assert_contains "$(jq -c '.reverted_files' <<< "$(tail -n 1 "$HISTORY")")" "src/app.py" \
   "control: and it keeps its rejection evidence"
 
+# ─── 3l. one repository is one key, however many checkouts ───────────
+# shellcheck source=lib/correction-pairing-repo-key.sh
+. "$REPO_ROOT/tests/lib/correction-pairing-repo-key.sh"
+
 # ─── 4. explicit correction surfaces the concrete pair (gate: open) ──
 section "correction-detector — concrete signal on explicit correction"
 OUT=$(correct_in "no, that's wrong — revert it, use the config value instead" "$SID" \
@@ -1001,6 +1045,134 @@ _lf_cd=$(link_filter "$CORRECTION_HOOK"); _lf_rd=$(link_filter "$REVERT_HOOK")
 assert_contains "$_lf_cd" "transcript_path" "the session-link filter is found in correction-detector.sh"
 assert_eq "$_lf_rd" "$_lf_cd" "revert-detector.sh carries correction-detector.sh's session-link filter verbatim"
 
+# ─── 7c. a closed decision is appended to the decisions-of-record ledger ──
+# "不要再提…", "别再问", "我说过了", "I already told you", "it is paused": the owner
+# closing a question. It lived in one repository's memory and came back in
+# another (14 re-raises over 8 repositories, measured 2026-12-07), so the hook
+# appends one line to ~/.claude/decisions-of-record.md, which session-context.sh
+# loads in every later session whose directory the line's scope names. Vendor
+# names and paths are synthetic.
+section "correction-detector — a closed decision goes to the decisions ledger"
+LEDGER="$HOME/.claude/decisions-of-record.md"
+PROJD="$HOME/work/app-d"; mkdir -p "$PROJD/.git"; echo "# d" > "$PROJD/CLAUDE.md"
+# decide <prompt> [hook] [dir] — the injected notice for a prompt typed in <dir>.
+decide() {
+  correct_in "$1" "sess-decide" | CLAUDE_PROJECT_DIR="${3:-$PROJD}" bash "${2:-$CORRECTION_HOOK}" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null
+}
+dec_lines() { if [[ -f "$LEDGER" ]]; then grep -c '^[0-9]\{4\}-' "$LEDGER" | tr -d ' '; else echo 0; fi; }
+rm -f "$LEDGER"
+CTXD=$(decide '我之前跟你说过了，不要再提 VendorQ 了')
+assert_eq "$(dec_lines)" "1" "a closed decision appends one ledger line"
+assert_contains "$(tail -1 "$LEDGER")" " | ~/work/app-d | (auto, unreviewed) 我之前跟你说过了，不要再提 VendorQ 了 |" \
+  "the line is dated, scoped to this project with ~ for HOME, and marked unreviewed"
+assert_contains "$CTXD" "one line was appended to $LEDGER" "the notice names the ledger"
+assert_contains "$CTXD" "If the owner is not closing a question, delete the line" "the notice asks for a review of the guess"
+assert_eq "$(stat -c %a "$LEDGER" 2>/dev/null || stat -f %Lp "$LEDGER")" "600" "a new ledger is private (0600)"
+assert_contains "$(head -2 "$LEDGER")" "YYYY-MM-DD | scope | decision | never-mention terms" "a new ledger opens with its format"
+CTXD=$(decide '我之前跟你说过了，不要再提 VendorQ 了')
+assert_eq "$(dec_lines)" "1" "the same decision again is not appended twice"
+assert_contains "$CTXD" "is already in $LEDGER for this project" "a repeat says the line is already there"
+# 别再问 and 我说过 hold no PATTERNS trigger: the decision opens the gate itself.
+_h0=$(_lines "$HISTORY")
+assert_contains "$(decide '这个别再问了')" "keyword: '别再问'" "别再问 (stop asking) fires on its own"
+assert_eq "$(_lines "$HISTORY")" "$(( _h0 + 1 ))" "and is recorded in the history like any correction"
+assert_contains "$(decide 'stop asking about the old site, I already told you')" "keyword: 'stop asking'" "an English closing phrase fires"
+assert_contains "$(decide 'that project is paused')" "keyword: 'project is paused'" "a paused workstream fires"
+assert_eq "$(dec_lines)" "4" "each of those appended its own line"
+_n0=$(dec_lines)
+assert_eq "$(decide '我说过的那个文件在哪')" "" "我说过的 (the one I mentioned) refers back and does not fire"
+assert_eq "$(decide '我又提交了一次')" "" "又提交 (committed again) is not 又提 (raised again)"
+assert_eq "$(decide '训练暂停了，看看日志')" "" "a paused job is a status, not a decision"
+assert_not_contains "$(decide '不要用 mock，用真实数据')" "decisions-of-record" "an ordinary correction gets no ledger notice"
+assert_eq "$(dec_lines)" "$_n0" "neither of those touches the ledger"
+# What is persisted: redacted, paste stripped, one line, `|` replaced, bounded.
+_key="sk-ant-$(head -c 48 < /dev/zero | tr '\0' 'k')"
+decide "不要再提醒我换 key 了 $_key" >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "$_key" "a credential in the prompt never reaches the ledger"
+assert_contains "$(tail -1 "$LEDGER")" "不要再提醒我换 key 了" "the rest of that prompt does"
+decide "$(printf '别再问 a|b <pasted_content id="p1">PASTE-SENTINEL</pasted_content>\nsecond line')" >/dev/null
+_last=$(tail -1 "$LEDGER")
+assert_not_contains "$_last" "PASTE-SENTINEL" "pasted content stays out of the ledger"
+assert_contains "$_last" "别再问 a/b second line |" "a multi-line prompt is one line, its | replaced"
+assert_eq "$(tr -cd '|' <<< "$_last" | wc -c | tr -d ' ')" "3" "the line keeps exactly the three field separators"
+decide "别再问 $(head -c 1000 < /dev/zero | tr '\0' 'w')" >/dev/null
+_text=$(tail -1 "$LEDGER" | awk -F' [|] ' '{print $3}')
+if [[ ${#_text} -gt 150 && ${#_text} -le 225 ]]; then pass "a long prompt is clipped (${#_text} characters with the marker)"
+else fail "a long prompt is clipped" "got ${#_text} characters"; fi
+# Bounded file; private conversations and workers never write.
+_n1=$(dec_lines)
+PROJDC="$HOME/work/app-conv"; mkdir -p "$PROJDC/.git" "$PROJDC/.claude"; touch "$PROJDC/.claude/conversation-mode"
+decide '别再问这个了，CONV-SENTINEL' "" "$PROJDC" >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "CONV-SENTINEL" "a conversation-mode project writes nothing to the ledger"
+correct_in '别再问这个了，WORKER-SENTINEL' "sess-w" | CLADE_WORKER_TASK_ID=batch-1 CLAUDE_PROJECT_DIR="$PROJD" \
+  bash "$CORRECTION_HOOK" >/dev/null 2>&1
+assert_not_contains "$(cat "$LEDGER")" "WORKER-SENTINEL" "a dispatched worker writes nothing to the ledger"
+cp "$LEDGER" "$TMP_ROOT/ledger.keep"
+head -c 70000 < /dev/zero | tr '\0' '#' >> "$LEDGER"
+decide '别再问这个了，FULL-SENTINEL' >/dev/null
+assert_not_contains "$(cat "$LEDGER")" "FULL-SENTINEL" "a ledger past 64 KiB takes no more lines"
+rm -f "$LEDGER"
+# The seam: the line one hook appends, the other shows, in this project only.
+rm -rf "${PROJD:?}/.git"; git init -q "$PROJD" >/dev/null 2>&1   # a real repository now: session-context.sh needs one
+PROJO="$HOME/work/app-o"; git init -q "$PROJO" >/dev/null 2>&1
+decide '我之前跟你说过了，不要再提 VendorS 了' >/dev/null
+sc_out() { echo '{}' | CLAUDE_PROJECT_DIR="$1" bash "$REPO_ROOT/configs/hooks/session-context.sh" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.additionalContext // ""'; }
+assert_contains "$(sc_out "$PROJD")" "(auto, unreviewed) 我之前跟你说过了，不要再提 VendorS 了" \
+  "the next session in this project is shown the decision"
+assert_not_contains "$(sc_out "$PROJO")" "VendorS" "a session in another project is not"
+
+# ─── 7c. a file written from the shell enters the shadow ─────────────
+# The shadow heard only Edit|Write, so `sed -i`, `cat > f` and heredoc scripts
+# never reached it and every reader was blind to those files. The hook now
+# snapshots `git status` + blob ids on PreToolUse Bash and records what changed
+# on PostToolUse Bash. Each case runs Pre → the write → Post through the hook.
+section "edit-shadow-detector — writes made through Bash"
+SETTINGS="$REPO_ROOT/configs/settings-hooks.json"
+_wired() { jq -r --arg ev "$1" '.hooks[$ev][] | select(.matcher == "Bash") | .hooks[]
+  | select(.command | endswith("/edit-shadow-detector.sh")) | (.async // false)' "$SETTINGS"; }
+assert_eq "$(_wired PreToolUse)" "false" "wired on PreToolUse Bash, sync: the snapshot must exist before the command runs"
+assert_eq "$(_wired PostToolUse)" "true" "wired on PostToolUse Bash, async: data only"
+assert_eq "$(_wired PostToolUseFailure)" "true" "wired on PostToolUseFailure Bash, async: a command that exits non-zero fires only that event"
+BR="$TMP_ROOT/bashrepo"; BSID="bash-shadow-session"; BSF="$CP_SHADOW_DIR/session-$BSID.jsonl"
+mkdir -p "$BR" && git -C "$BR" init -q
+printf 'one\n' > "$BR/a.txt"; printf 'two\n' > "$BR/b.txt"; printf 'three\n' > "$BR/c.txt"
+git -C "$BR" add . && git -C "$BR" -c user.name=t -c user.email=t@t commit -qm init
+bash_call() {  # <hook> <tool_use_id> <shell command run between Pre and Post> [env...]
+  local h="$1" id="$2" cmd="$3"; shift 3
+  local in='{"hook_event_name":$e,"tool_name":"Bash","tool_use_id":$i,"cwd":$c,"session_id":$s,"tool_input":{"command":$x}}'
+  jq -nc --arg e PreToolUse --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
+  (cd "$BR" && eval "$cmd") >/dev/null 2>&1
+  jq -nc --arg e "${POST_EVENT:-PostToolUse}" --arg i "$id" --arg c "$BR" --arg s "$BSID" --arg x "$cmd" "$in" | env "$@" bash "$h"
+}
+bash_recorded() { [[ -f "$BSF" ]] && jq -r 'select(.via == "bash") | .file' "$BSF" | sed "s|^$BR/||" | sort | tr '\n' ' '; }
+printf 'dirty before\n' >> "$BR/c.txt"
+bash_call "$SHADOW_HOOK" t1 "sed -i.bak 's/one/ONE/' a.txt && rm a.txt.bak && printf x >> c.txt && printf n > new.txt"
+assert_eq "$(bash_recorded)" "a.txt c.txt new.txt " "sed -i, an append to an already-dirty file and a new file are recorded"
+assert_eq "$(ls "$CP_SHADOW_DIR" | grep -c '^pre-')" "0" "the PostToolUse run removes its snapshot"
+rm -f "$BSF"
+bash_call "$SHADOW_HOOK" t2 "git add -A && ls >/dev/null"
+assert_eq "$(bash_recorded)" "" "staging and reading change no file, so nothing is recorded"
+git -C "$BR" -c user.name=t -c user.email=t@t commit -qm two
+bash_call "$SHADOW_HOOK" t3 "git reset -q --soft HEAD~1"
+assert_eq "$(bash_recorded)" "" "a change only to the index (reset --soft) is not a write"
+bash_call "$SHADOW_HOOK" t4 "for i in 1 2 3; do echo \$i > bulk\$i.txt; done" CP_BASH_SHADOW_MAX=2
+assert_eq "$(bash_recorded)" "" "a command that changes more paths than the cap records none"
+bash_call "$SHADOW_HOOK" t5 "printf y > d.txt" CP_BASH_DIRTY_MAX=2
+assert_eq "$(bash_recorded)" "" "past the dirty-path limit no snapshot is taken, so nothing is diffed"
+rm -f "$BSF"; POST_EVENT=PostToolUseFailure bash_call "$SHADOW_HOOK" t5f "printf 'f\n' > a.txt && false"
+assert_eq "$(bash_recorded)" "a.txt " "a write followed by a failing step is recorded from PostToolUseFailure"
+rm -f "$BSF"
+jq -nc --arg c "$BR" --arg s "$BSID" '{hook_event_name:"PostToolUse",tool_name:"Bash",tool_use_id:"t6",cwd:$c,session_id:$s,tool_input:{command:"x"}}' | bash "$SHADOW_HOOK"
+assert_eq "$(bash_recorded)" "" "a PostToolUse with no snapshot records nothing"
+# What the readers receive: revert-detector pairs the revert with the Bash write.
+bash_call "$SHADOW_HOOK" t7 "printf 'rewritten\n' > b.txt"
+revert_in "git checkout -- b.txt" "$BSID" | CLAUDE_PROJECT_DIR="$BR" bash "$REVERT_HOOK"
+assert_eq "$(tail -n 1 "$HISTORY" | jq -c '.reverted_files')" "[\"$BR/b.txt\"]" "revert-detector pairs a revert with a file Bash wrote"
+OUT=$(correct_in "no, that's wrong — put b back" "$BSID" | CLAUDE_PROJECT_DIR="$BR" bash "$CORRECTION_HOOK")
+assert_contains "$(jq -r '.hookSpecificOutput.additionalContext // ""' <<< "$OUT")" "b.txt" "correction-detector lists the Bash-written file in its concrete signal"
+
 # ─── 8. mutations: each guard of §3i–§3k and §5e, removed, turns its case red ──
 # A case that cannot fail is not evidence. Each mutant below is a copy of the
 # hook with ONE guard deleted, placed beside the real lib/ and scripts/ so it
@@ -1170,6 +1342,151 @@ _m="a reworded comment (no-op control)"
 if M=$(mutant "$CORRECTION_HOOK" m-noop.sh 'A tag question asks; it does not reject' 'A tag question asks, it does not reject'); then
   assert_eq "$(fires_with "$M" '所以我们已经有单独的仓库了，对不对？')" "" "control mutant ($_m): the tag question stays silent"
 else anchor_lost "$_m"; fi
+
+# §7c: each decisions-ledger guard, removed, turns its case red.
+rm -f "$LEDGER"
+_m="the decision opening the gate"
+if M=$(mutant "$CORRECTION_HOOK" m-dgate.sh '  MATCHED=true
+  MATCHED_TERM="$DECISION_TERM"' ':'); then
+  assert_eq "$(fires_with "$M" '这个别再问了')" "" "mutant without $_m: 别再问 is silent again"
+else anchor_lost "$_m"; fi
+_m="the ledger append"
+if M=$(mutant "$CORRECTION_HOOK" m-dappend.sh '_dline=$(_cd_append_decision "$DECISIONS_FILE"' '_dline=$(: "$DECISIONS_FILE"'); then
+  decide '不要再提 VendorM 了' "$M" >/dev/null
+  assert_eq "$(dec_lines)" "0" "mutant without $_m: nothing reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the duplicate check"
+if M=$(mutant "$CORRECTION_HOOK" m-ddup.sh 'grep -qF -- " | ${scope} | ${text} |" "$f" 2>/dev/null && return 2' ':'); then
+  decide '不要再提 VendorM 了' "$M" >/dev/null; decide '不要再提 VendorM 了' "$M" >/dev/null
+  assert_eq "$(dec_lines)" "2" "mutant without $_m: the same decision is appended twice"
+else anchor_lost "$_m"; fi
+rm -f "$LEDGER"
+_m="the size cap"
+if M=$(mutant "$CORRECTION_HOOK" m-dcap.sh '[[ "${size:-0}" -lt 65536 ]] || return 1' ':'); then
+  head -c 70000 < /dev/zero | tr '\0' '#' > "$LEDGER"
+  decide '别再问这个了，CAP-SENTINEL' "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "CAP-SENTINEL" "mutant without $_m: a full ledger keeps growing"
+else anchor_lost "$_m"; fi
+rm -f "$LEDGER"
+_m="the field-separator replacement"
+if M=$(mutant "$CORRECTION_HOOK" m-dpipe.sh '  _dtext="${_dtext//|//}"' ':'); then
+  decide '别再问 a|b' "$M" >/dev/null
+  assert_eq "$(tail -1 "$LEDGER" | tr -cd '|' | wc -c | tr -d ' ')" "4" "mutant without $_m: a | in the prompt adds a field"
+else anchor_lost "$_m"; fi
+_m="the paste strip"
+if M=$(mutant "$CORRECTION_HOOK" m-dpaste.sh '_dtext="$(_strip_pasted "$PROMPT_SAFE")"' '_dtext="$PROMPT_SAFE"'); then
+  decide '别再问 <pasted_content id="p2">PASTE2-SENTINEL</pasted_content>' "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "PASTE2-SENTINEL" "mutant without $_m: pasted text reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the redaction"
+if M=$(mutant "$CORRECTION_HOOK" m-dredact.sh '_dtext="$(_strip_pasted "$PROMPT_SAFE")"' '_dtext="$(_strip_pasted "$PROMPT")"'); then
+  decide "不要再提醒我换 key 了 $_key" "$M" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "$_key" "mutant without $_m: the credential reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the 200-character clip"
+if M=$(mutant "$CORRECTION_HOOK" m-dclip.sh '[[ ${#_dtext} -gt 200 ]] && _dtext="${_dtext:0:200}…"' ':'); then
+  decide "别再问 $(head -c 1000 < /dev/zero | tr '\0' 'v')" "$M" >/dev/null
+  _t=$(tail -1 "$LEDGER" | awk -F' [|] ' '{print $3}')
+  if [[ ${#_t} -gt 225 ]]; then pass "mutant without $_m: the whole prompt reaches the ledger (${#_t})"
+  else fail "mutant without $_m: the whole prompt reaches the ledger" "got ${#_t}"; fi
+else anchor_lost "$_m"; fi
+_m="the append sitting below the conversation-mode exit"
+if M=$(mutant "$CORRECTION_HOOK" m-dconv.sh 'if [[ -f "$PROJECT/.claude/conversation-mode" ]] \' 'if false \'); then
+  decide '别再问这个了，CONV2-SENTINEL' "$M" "$PROJDC" >/dev/null
+  assert_contains "$(cat "$LEDGER")" "CONV2-SENTINEL" "mutant without $_m: a conversation reaches the ledger"
+else anchor_lost "$_m"; fi
+_m="the 提交 deletion"
+if M=$(mutant "$CORRECTION_HOOK" m-dcommit.sh '"${SCAN//提交/}"' '"$SCAN"'); then
+  assert_contains "$(fires_with "$M" '我又提交了一次')" "keyword: '又提'" "mutant without $_m: 又提交 fires as a closed decision"
+else anchor_lost "$_m"; fi
+_m="the particle after 我说过"
+if M=$(mutant "$CORRECTION_HOOK" m-dshuo.sh '说过(了|啊|吧|，|,|。|[.]|!|！| |$)' '说过'); then
+  assert_contains "$(fires_with "$M" '我说过的那个文件在哪')" "keyword: '我说过'" "mutant without $_m: a back-reference fires"
+else anchor_lost "$_m"; fi
+
+# §3l: the repo key, the read-time map, the repo-relative compare, the
+# file-by-file match, and correction-detector's key.
+rk_mut() {   # rk_mut <guard> <mutant name> <anchor> <replacement> <expected token>
+  if M=$(mutant "$REVERT_HOOK" "$2" "$3" "$4"); then
+    assert_contains "$(rk_scenario "$M" "$2")" "$5" "mutant without $1: $5"
+  else anchor_lost "$1"; fi
+}
+rk_mut "the repo key" m-rkey.sh 'if declare -f cp_repo_info >/dev/null 2>&1; then' 'if false; then' "a-wt=false"
+rk_mut "the read-time map" m-rmap.sh '| sort -u | cp_repo_map 10)' '| sort -u >/dev/null)' "c-legacy=false"
+rk_mut "the repo-relative compare" m-rrel.sh '| (.reverted_files // [])[] | cp_rel($k.worktree) ]' \
+  '| (.reverted_files // [])[] ]' "a-wt=false"
+rk_mut "the file-by-file match" m-rany.sh 'any($mine[]; . as $f | any($past[]; . == $f))' \
+  'any($past[]; ($mine | index(.)) != null)' "b-wt=true"
+_m="correction-detector's repo key"
+if M=$(mutant "$CORRECTION_HOOK" m-crepo.sh '  REPO=$(cp_repo_key "$PROJECT")' '  :'); then
+  correct_in "no, that's wrong, use the RK2 value instead" "$RK_SW" | CLAUDE_PROJECT_DIR="$RK_WT/src" bash "$M" >/dev/null
+  assert_eq "$(tail -n 1 "$RK_CROSS" | jq -r '.repo')" "$RK_WT/src" "mutant without $_m: the marker is filed under the subdirectory"
+else anchor_lost "$_m"; fi
+_m="the Bash branch of the shadow hook"
+if M=$(mutant "$SHADOW_HOOK" m-sbash.sh '[[ "$TOOL" == "Bash" ]] || exit 0' 'exit 0'); then
+  rm -f "$BSF"; bash_call "$M" m1 "printf 'm1\n' > a.txt"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a Bash write is invisible again"
+  rm -f "$BSF"; bash_call "$SHADOW_HOOK" m1c "printf 'm1c\n' > a.txt"
+  assert_eq "$(bash_recorded)" "a.txt " "control: the real hook records the same write"
+else anchor_lost "$_m"; fi
+_m="the PostToolUseFailure arm of the shadow hook"
+if M=$(mutant "$SHADOW_HOOK" m-sfail.sh 'PostToolUse|PostToolUseFailure)' 'PostToolUse)'); then
+  rm -f "$BSF"; POST_EVENT=PostToolUseFailure bash_call "$M" m1f "printf 'm1f\n' > a.txt && false"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a write before a failing step is invisible"
+else anchor_lost "$_m"; fi
+_m="the per-command path cap"
+if M=$(mutant "$SHADOW_HOOK" m-scap.sh '-le ${CP_BASH_SHADOW_MAX:-20} ]]' '-le 100000 ]]'); then
+  rm -f "$BSF"; bash_call "$M" m2 "for i in 4 5 6; do echo \$i > bulk\$i.txt; done" CP_BASH_SHADOW_MAX=2
+  assert_eq "$(bash_recorded)" "bulk4.txt bulk5.txt bulk6.txt " "mutant without $_m: a bulk command floods the shadow"
+else anchor_lost "$_m"; fi
+# The fingerprint and index-only guards live in lib/correction-pair.sh, so their
+# mutants need a hook beside a mutated copy of lib/.
+LMUT="$TMP_ROOT/libmut"; mkdir -p "$LMUT/configs/hooks"
+cp -R "$REPO_ROOT/configs/hooks/lib" "$LMUT/configs/hooks/lib"; cp "$SHADOW_HOOK" "$LMUT/configs/hooks/"
+lib_mutant() {  # <name> <anchor> <replacement> — mutates LMUT's lib in place from the real one
+  local real="$REPO_ROOT/configs/hooks/lib/correction-pair.sh"
+  M=$(mutant "$real" "$1" "$2" "$3" "$LMUT") || return 1
+  mv "$M" "$LMUT/configs/hooks/lib/correction-pair.sh"
+}
+_m="the fingerprint comparison"
+if lib_mutant m-lfp.sh 'if ($2 != pre[$3]) print $3' ''; then
+  rm -f "$BSF"; git -C "$BR" reset -q --hard; printf 'dirty\n' >> "$BR/c.txt"
+  bash_call "$LMUT/configs/hooks/edit-shadow-detector.sh" m3 "printf more >> c.txt"
+  assert_eq "$(bash_recorded)" "" "mutant without $_m: a rewrite of an already-dirty file is missed"
+else anchor_lost "$_m"; fi
+_m="the worktree-side test for a newly dirty path"
+if lib_mutant m-lidx.sh 'if (substr($1, 2, 1) != " ") print $3' 'print $3'; then
+  rm -f "$BSF"; git -C "$BR" reset -q --hard; printf 'staged\n' >> "$BR/a.txt"
+  git -C "$BR" -c user.name=t -c user.email=t@t commit -qam three
+  bash_call "$LMUT/configs/hooks/edit-shadow-detector.sh" m4 "git reset -q --soft HEAD~1"
+  assert_eq "$(bash_recorded)" "a.txt " "mutant without $_m: reset --soft reads as a write"
+else anchor_lost "$_m"; fi
+cp "$REPO_ROOT/configs/hooks/lib/correction-pair.sh" "$LMUT/configs/hooks/lib/correction-pair.sh"
+
+section "revert-detector — shadow writes since the last main prompt"
+TSID=turn-sample
+turn_prompt() { correct_in "review ordinary sample" "$TSID" | bash "$CORRECTION_HOOK" >/dev/null; }
+turn_edit() { shadow_in "$PROJ2/src/$1" "$TSID" | bash "$SHADOW_HOOK"; }
+turn_revert() {
+  wrote_record "$REVERT_HOOK" "$(revert_in "$1" "$TSID")" |
+    jq -c '[.revert_scope, (if has("turn_shadow_hits") then .turn_shadow_hits else "missing" end)]'
+}
+turn_edit old.py
+assert_eq "$(turn_revert 'git restore old.py')" '["paths",null]' "no observed prompt boundary means unknown"
+turn_prompt
+turn_edit app.py
+turn_edit app.py
+assert_eq "$(turn_revert 'git restore src/app.py src/old.py && pytest')" '["paths",1]' "one distinct exact path written since the prompt"
+assert_eq "$(turn_revert 'git restore src/old.py')" '["paths",0]' "a prior-turn write is not new"
+assert_eq "$(turn_revert 'git restore app.py')" '["paths",0]' "a suffix match alone is not evidence"
+assert_eq "$(turn_revert 'git reset --hard HEAD')" '["commit",null]' "no path evidence for a commit"
+CLADE_WORKER_TASK_ID=child turn_prompt
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",1]' "a worker prompt cannot reset the boundary"
+turn_prompt
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",0]' "bare restore stays recorded after another prompt"
+assert_not_contains "$(cat "$CP_SHADOW_DIR/session-$TSID.jsonl")" "ordinary sample" "no prompt text in the shadow"
+printf '%s\n' 'not-json' >> "$CP_SHADOW_DIR/session-$TSID.jsonl"
+assert_eq "$(turn_revert 'git restore src/app.py')" '["paths",null]' "corrupt shadow gives no turn claim"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 echo ""

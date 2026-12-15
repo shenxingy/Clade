@@ -34,6 +34,12 @@ if [[ -n "${CLADE_WORKER_TASK_ID:-}" ]]; then
   exit 0
 fi
 
+# Mark ordinary prompts as well as corrections, before keyword filtering.
+source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
+if declare -f cp_mark_prompt >/dev/null; then
+  cp_mark_prompt "$INPUT" 2>/dev/null || true
+fi
+
 # ─── Match what the user typed, not what they pasted ─────────────────
 # Matching runs on SCAN, not PROMPT. Claude Code wraps pasted text in
 # <pasted_content …>…</pasted_content>, and a pasted web page or review brings
@@ -138,6 +144,30 @@ for i in "${!PATTERNS[@]}"; do
   fi
 done
 
+# ─── Closed decisions ────────────────────────────────────────────────
+# "不要再提…", "别再问", "我说过了", "又在问", "don't mention X", "I already told
+# you", "it's paused": the owner is closing a question, not only correcting an
+# answer. The rule pipeline below turns that into a procedure, the wrong artifact
+# for a scoped fact ("never name vendor X in this app"), and the fact stayed in
+# one repository's memory: measured 2026-12-07 over the author's memory stores,
+# 14 re-raised decisions across 8 repositories. So such a prompt also appends
+# one line to the decisions-of-record ledger that session-context.sh loads in
+# every later session (further down). A closed decision is a correction even
+# when none of PATTERNS fires (别再问 and 我说过 hold no trigger word), so it
+# opens the gate too.
+# What closes nothing: 我说过 with no particle or punctuation after it ("我说过的
+# 那个文件", the file I mentioned, refers back); 提交 (commit) inside 不要再提 or 又提,
+# deleted from the text matched; and a bare 暂停/"paused", which is as often a
+# status ("训练暂停了", the training paused) as a decision, so a project or
+# workstream has to be what is paused.
+DECISION_PATTERN='不要再提|别再提|不要再问|别再问|不用再问|不要再提醒|别再提醒|(不要|别|再)一直提醒|我(之前|早就|已经)?(跟你)?说过(了|啊|吧|，|,|。|[.]|!|！| |$)|早就说过|说过多少次|又(在)?(问|提)|已经暂停|(这个|这块|那个|项目|工作)(先|已经)?暂停|(^|[^a-zA-Z])((do not|don'\''t|never|stop) (mention|mentioning|asking|ask (me )?(again|about)|bring(ing)? (it|this|that) up|raising)|I (already|have already|'\''ve already) told you|I told you (already|before)|(project|workstream|work) (is|was) paused|(it|this|that)('\''s| is) paused)($|[^a-zA-Z])'
+DECISION_TERM=$(printf '%s' "${SCAN//提交/}" | grep -oiE "$DECISION_PATTERN" 2>/dev/null | head -n 1 \
+  | sed -E 's/^[[:punct:][:space:]]+//; s/[[:punct:][:space:]]+$//')
+if [[ -n "$DECISION_TERM" ]] && ! $MATCHED; then
+  MATCHED=true
+  MATCHED_TERM="$DECISION_TERM"
+fi
+
 if ! $MATCHED; then
   exit 0
 fi
@@ -200,12 +230,12 @@ _cd_redact_prompt() {
       return 0
     fi
   fi
-  # Degraded path: DETECT and withhold, never substitute. A sed replacement
-  # with these patterns would mask only the matched prefix and leave the rest
-  # of the token on disk — `sk_` + 48 hex loses 32 chars and keeps 16 — and a
-  # partial credential is still a credential. It also cannot reach a PEM body,
-  # which sed sees one line at a time. Dropping the text of one correction is
-  # cheaper than persisting any part of a key.
+  # Degraded path: DETECT and withhold, never substitute. The PEM pattern
+  # matches only the `-----BEGIN … PRIVATE KEY-----` line, and sed sees one line
+  # at a time, so a sed replacement would leave the key body on disk — and a
+  # partial credential is still a credential. (Until the quantifiers became
+  # open-ended {N,}, a substitution also kept a long token's tail.) Dropping the
+  # text of one correction is cheaper than persisting any part of a key.
   printf '%s' "$text" | grep -qE -e "$CD_SECRET_ERE" 2>/dev/null
   rc=$?
   if [[ $rc -eq 0 ]]; then
@@ -264,10 +294,16 @@ HISTORY_FILE="$CORRECTIONS_DIR/history.jsonl"
 TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 PROJECT="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
-# Sourced here rather than at first use further down: this append needs the
-# atomic-write helper, and an unlocked >> of an oversized record is what
-# truncated the history for every reader.
-source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
+# `repo` — the main worktree of the repository PROJECT is in — written beside
+# `project`, so a reader can count one repository once however many checkouts
+# and subdirectories it was corrected from (lib/repo-key.sh). Additive: a
+# reader of `project` sees what it always did. One git call, and only here,
+# past the gate: a prompt that is not a correction never reaches this line.
+REPO="$PROJECT"
+if source "$LIBDIR/repo-key.sh" 2>/dev/null && declare -f cp_repo_key >/dev/null 2>&1; then
+  REPO=$(cp_repo_key "$PROJECT")
+  REPO="${REPO:-$PROJECT}"
+fi
 
 # ─── Domain, computed BEFORE the record is written ────────────────────
 # This used to run after the append, so `domain` was never a field of a history
@@ -327,7 +363,7 @@ DOMAIN="${DOMAIN:-unknown}"
 # jq filter, not a shell string — the $-names are jq variables bound by the
 # --arg flags below. One filter for both write paths, so they cannot drift.
 # shellcheck disable=SC2016
-CD_RECORD='{timestamp: $ts, prompt: $prompt, project: $project, domain: $domain, type: $type,
+CD_RECORD='{timestamp: $ts, prompt: $prompt, project: $project, repo: $repo, domain: $domain, type: $type,
             session_id: ($sid | if . == "" then null else . end),
             transcript_path: ($tp | if . == "" then null else . end)}'
 
@@ -336,6 +372,7 @@ if declare -f cp_append_history >/dev/null 2>&1; then
     --arg ts "$TIMESTAMP" \
     --arg prompt "$(cp_bound_prompt "$PROMPT_SAFE")" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg domain "$DOMAIN" \
     --arg type "explicit" \
     --arg sid "$_CD_SID" \
@@ -346,6 +383,7 @@ else
     --arg ts "$TIMESTAMP" \
     --arg prompt "$PROMPT_SAFE" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg domain "$DOMAIN" \
     --arg type "explicit" \
     --arg sid "$_CD_SID" \
@@ -373,16 +411,30 @@ fi
 # been a no-op for an unknown length of time and nobody could tell, because a
 # counter that stops counting looks exactly like a quiet week. Keep the backup
 # out of corrections/, which may be a sync store: its conflict markers otherwise
-# refuse every later push. No private runtime root means no backup, never a
-# fallback into the synced directory. Resolve it only on this rare corrupt path.
+# refuse every later push. It may be the only copy, so it goes to the per-user
+# state dir, which survives a reboot; the runtime root (tmpfs or /tmp, cleared at
+# boot) is the fallback. A dir that resolves inside corrections/ (an
+# XDG_STATE_HOME pointed there) is skipped like an unusable one; neither usable
+# means no backup, never a fallback into the synced directory. Resolve it only
+# on this rare corrupt path.
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null \
    && ! jq -e . "$STATS_FILE" >/dev/null 2>&1; then
-  if source "$LIBDIR/runtime-dir.sh" 2>/dev/null \
-     && _CD_CORRUPT_DIR=$(clade_state_dir corrupt-backups 2>/dev/null); then
-    cp -f "$STATS_FILE" \
-      "$_CD_CORRUPT_DIR/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+  if source "$LIBDIR/runtime-dir.sh" 2>/dev/null; then
+    _CD_SYNC_P=$(cd "${STATS_FILE%/*}" 2>/dev/null && pwd -P)
+    for _CD_HELPER in clade_persistent_state_dir clade_state_dir; do
+      _CD_CORRUPT_DIR=$("$_CD_HELPER" corrupt-backups 2>/dev/null) || continue
+      _CD_BACKUP_P=$(cd "$_CD_CORRUPT_DIR" 2>/dev/null && pwd -P)
+      case "$_CD_BACKUP_P/" in
+        "/"|"$_CD_SYNC_P"/*) continue ;;
+      esac
+      # The pid keeps two repairs in one second from overwriting each other's
+      # backup; the timestamp alone did (cp -f), and a backup may be the only copy.
+      cp -f "$STATS_FILE" \
+        "$_CD_BACKUP_P/${STATS_FILE##*/}.corrupt.$(date -u +%Y%m%dT%H%M%SZ).$$" 2>/dev/null || true
+      break
+    done
   fi
-  unset _CD_CORRUPT_DIR
+  unset _CD_HELPER _CD_CORRUPT_DIR _CD_SYNC_P _CD_BACKUP_P
   printf '%s\n' "$_STATS_SEED" > "$STATS_FILE"
 fi
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
@@ -393,11 +445,15 @@ if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
     || rm -f "$TMP_STATS"
 fi
 
-# Determine target rules.md: project-local if in a real project, else global
+# The personal file is shared by worktrees. Never fall back to a synced
+# global file when a project exists but its private directory is unsafe.
 RULES_PATH="$HOME/.claude/corrections/rules.md"
 RULES_LIMIT=50
-if [[ "$PROJECT" != "$HOME" ]] && [[ -f "$PROJECT/CLAUDE.md" || -d "$PROJECT/.git" ]]; then
-  RULES_PATH="$PROJECT/.claude/corrections/rules.md"
+PERSONAL_RULES=""
+if [[ "$PROJECT" != "$HOME" && ( -e "$REPO/.git" || -f "$REPO/CLAUDE.md" || -d "$REPO/.claude/corrections" ) ]]; then
+  source "$LIBDIR/private-rules.sh" 2>/dev/null
+  PERSONAL_RULES=$(clade_project_rules "$PROJECT" create 2>/dev/null)
+  RULES_PATH="${PERSONAL_RULES:-no file (skip saving this rule)}"
   RULES_LIMIT=100
 fi
 
@@ -407,25 +463,24 @@ source "$LIBDIR/rule-utils.sh" 2>/dev/null || true
 
 # Check if a rule already exists for this domain → rule miss (only the best match)
 # Only record one miss per correction to avoid inflating miss rates for busy domains
-_BEST_MATCH_HASH=""
-_BEST_MATCH_SCORE=0
-for rf in "$HOME/.claude/corrections/rules.md" "$PROJECT/.claude/corrections/rules.md"; do
-  [[ -f "$rf" ]] || continue
+_candidates=()
+for rf in "$HOME/.claude/corrections/rules.md" "$PERSONAL_RULES" "$PROJECT/.claude/corrections/rules.md"; do
+  [[ -f "$rf" && "$DOMAIN" != unknown ]] || continue
   parse_rules "$rf" 2>/dev/null || continue
-  for (( _i=0; _i<${#RULE_DOMAINS[@]}; _i++ )); do
-    if [[ "${RULE_DOMAINS[$_i]}" == "$DOMAIN" ]]; then
-      # Score: count overlapping words between rule text and correction prompt
-      _rule_words=$(echo "${RULE_TEXTS[$_i]}" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sort -u)
-      _prompt_words=$(echo "$PROMPT" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | sort -u)
-      _overlap=$(comm -12 <(echo "$_rule_words") <(echo "$_prompt_words") 2>/dev/null | wc -l | tr -d ' ')
-      if [[ "${_overlap:-0}" -gt "$_BEST_MATCH_SCORE" ]]; then
-        _BEST_MATCH_SCORE="$_overlap"
-        _BEST_MATCH_HASH=$(rule_hash "${RULE_TEXTS[$_i]}" 2>/dev/null)
-      fi
+  for (( _i=0; _i<${#RULE_CATEGORIES[@]}; _i++ )); do
+    if [[ "${RULE_CATEGORIES[$_i]}" == "$DOMAIN" ]]; then
+      _candidates+=("${RULE_TEXTS[$_i]}")
     fi
   done
 done
-[[ -n "$_BEST_MATCH_HASH" ]] && record_rule_miss "$_BEST_MATCH_HASH" 2>/dev/null
+if (( ${#_candidates[@]} )); then
+  # Score all candidates together. Never put the owner's prompt on argv.
+  _best=$(printf '%s\0' "$PROMPT" "${_candidates[@]}" | rule_best_overlap 2>/dev/null)
+  if [[ "$_best" =~ ^[0-9]+$ ]]; then
+    _hash=$(rule_hash "${_candidates[$_best]}" 2>/dev/null)
+    [[ -n "$_hash" ]] && record_rule_miss "$_hash" 2>/dev/null
+  fi
+fi
 
 # ─── Conversation-mode projects ──────────────────────────────────────
 # A repository that is a conversation rather than a codebase declares it with
@@ -446,6 +501,69 @@ if [[ -f "$PROJECT/.claude/conversation-mode" ]] \
   jq -n --arg ctx "$CONTEXT" \
     '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":$ctx}}'
   exit 0
+fi
+
+# ─── Decisions of record: append the closed decision ─────────────────
+# One line, `date | scope | decision | never-mention terms`, to the private
+# ledger session-context.sh reads (format documented there). Below the
+# conversation-mode exit, so a private conversation never reaches it, and it
+# persists PROMPT_SAFE only: redacted, pasted content stripped, one line, 200
+# characters at most, `|` (the field separator) replaced. The scope is this
+# project, never `global`: a keyword match is a guess, and the notice asks the
+# model to widen, fix or delete the line. A file past 64 KiB takes no more, and
+# a line already recorded for this scope is not added twice.
+DECISIONS_FILE="${CLADE_DECISIONS_FILE:-$HOME/.claude/decisions-of-record.md}"
+DECISION_NOTE=""
+# _cd_append_decision <ledger> <scope> <text> — echo the line it appended;
+# exit 2 when that line is already there, 1 when nothing could be written.
+_cd_append_decision() {
+  local f="$1" scope="$2" text="$3" line size
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
+  [[ -f "$f" ]] && size=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+  [[ "${size:-0}" -lt 65536 ]] || return 1
+  grep -qF -- " | ${scope} | ${text} |" "$f" 2>/dev/null && return 2
+  if [[ ! -e "$f" ]]; then
+    ( umask 077
+      printf '%s\n' \
+        '# Decisions of record: questions the owner has closed. One per line:' \
+        '#   YYYY-MM-DD | scope | decision | never-mention terms' \
+        '# scope is `global` or comma-separated path globs (~ is $HOME). session-context.sh' \
+        '# injects the lines whose scope matches the session directory; correction-detector.sh' \
+        '# appends "(auto, unreviewed)" lines for review. Private: keep it out of every repository.' \
+        > "$f" ) 2>/dev/null || return 1
+  fi
+  line="$(date +%Y-%m-%d) | ${scope} | ${text} |"
+  if command -v flock >/dev/null 2>&1; then
+    { flock -x 9 2>/dev/null; printf '%s\n' "$line" >&9; } 9>>"$f" 2>/dev/null || return 1
+  else
+    printf '%s\n' "$line" >> "$f" 2>/dev/null || return 1
+  fi
+  printf '%s' "$line"
+}
+if [[ -n "$DECISION_TERM" && "$PROMPT_SAFE" != "[prompt withheld"* ]]; then
+  _dtext="$(_strip_pasted "$PROMPT_SAFE")"
+  _dtext="${_dtext//$'\n'/ }"; _dtext="${_dtext//$'\r'/ }"; _dtext="${_dtext//$'\t'/ }"
+  _dtext="${_dtext//|//}"
+  _dtext=$(printf '%s' "$_dtext" | tr -s ' ')
+  _dtext="${_dtext#"${_dtext%%[! ]*}"}"; _dtext="${_dtext%"${_dtext##*[! ]}"}"
+  [[ ${#_dtext} -gt 200 ]] && _dtext="${_dtext:0:200}…"
+  _dscope="${PROJECT%/}"
+  [[ "$_dscope" == "$HOME" ]] && _dscope="~"
+  # A literal ~ on purpose: session-context.sh expands it, so the line reads the
+  # same on every machine whatever its home path.
+  # shellcheck disable=SC2088
+  [[ "$_dscope" == "$HOME/"* ]] && _dscope="~/${_dscope#"$HOME/"}"
+  # `|` splits fields and `,` splits globs; `?` still matches the comma.
+  _dscope="${_dscope//|//}"; _dscope="${_dscope//,/?}"
+  if [[ -n "$_dtext" ]]; then
+    _dline=$(_cd_append_decision "$DECISIONS_FILE" "$_dscope" "(auto, unreviewed) ${_dtext}")
+    case $? in
+      0) DECISION_NOTE="This reads as a decision the owner is closing (keyword: '${DECISION_TERM}'), so one line was appended to ${DECISIONS_FILE}, scoped to this project:
+  ${_dline}
+session-context.sh shows it to every later session whose directory that scope matches. If the owner is not closing a question, delete the line. If they are, rewrite it in place: the decision in one sentence, the widest scope it holds for (\`global\` or path globs), the terms never to mention, and without \"(auto, unreviewed)\"." ;;
+      2) DECISION_NOTE="This reads as a decision the owner is closing (keyword: '${DECISION_TERM}'), and the same line is already in ${DECISIONS_FILE} for this project: the owner had to say it again. Read that file before answering." ;;
+    esac
+  fi
 fi
 
 # ─── Cross-project rule tracking ──────────────────────────────────────
@@ -476,15 +594,14 @@ CONTEXT="A possible correction was detected in the prompt above (keyword: '${MAT
      that feels familiar, or the user says any of \"I keep telling you\",
      \"every time\", \"还是\", \"又\", treat it as this class even though nothing
      is broken. It is the only class whose evidence is a count.
-3. Append a rule to $RULES_PATH in this format:
-   - [YYYY-MM-DD] <domain> (<root-cause>): <do this> instead of <not this>
-   Example: - [2026-02-25] imports (settings-disconnect): Use @/ path aliases and verify tsconfig paths are set — not bare relative paths that break on move
+3. Append a rule to $RULES_PATH in this format only if a destination is available:
+   - [YYYY-MM-DD] ${DOMAIN}__<topic> (<root-cause>): <what to check or do>
+   Keep the detected prefix ${DOMAIN}__ and use a short topic with letters, digits or hyphens.
+   Example: - [2026-02-25] ${DOMAIN}__imports (settings-disconnect): Use @/ path aliases and verify tsconfig paths are set — not bare relative paths that break on move
 3b. EXCEPT for standing-preference, where a rule line is the wrong artifact.
-   A repeated brief needs a home, not a reminder. Put a PROCEDURE in a skill
-   under configs/skills/, and a RULE in CLAUDE.md, then write the rule line
-   pointing at that home. Check the home is not already there and empty: a
-   brief aimed at a skill that lacks its constraints is why it gets re-typed,
-   and that is exactly what frontend-design was for five months.
+   Keep a personal pointer in the same private rules file. Propose a skill or
+   CLAUDE.md change for explicit /audit review in a separate branch and PR.
+   Do not edit tracked instructions automatically.
 4. In one sentence: how could you have caught this BEFORE the user pointed it out? (e.g., 'I should have checked cross-platform compat when using shell builtins')
 5. Keep rules.md under $RULES_LIMIT RULE lines — retire the least useful rules
    when over. The header block at the top of the file (the format spec and the
@@ -497,7 +614,6 @@ CONTEXT="A possible correction was detected in the prompt above (keyword: '${MAT
 # data-only in their async hooks; here we ground the rule in the real files behind
 # "that's wrong" (from revert-detector's reverted_files + the edit-shadow log),
 # not only the user's words. Empty → nothing appended (no noise).
-source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
 if command -v jq &>/dev/null; then
   _recent_files=""
   declare -f cp_recent_files >/dev/null 2>&1 && _recent_files=$(cp_recent_files "$(cp_session_key "$INPUT")" 8)
@@ -514,6 +630,10 @@ ${_bullets}Inspect what was rejected with: git diff -- <file> (or git log -p -1 
   fi
 fi
 
+[[ -n "$DECISION_NOTE" ]] && CONTEXT="${CONTEXT}
+
+${DECISION_NOTE}"
+
 # Write cross-project marker for auto-audit aggregation
 if [[ -n "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
   RULE_TEXT_PREVIEW=$(echo "$PROMPT_SAFE" | head -c 120)
@@ -523,8 +643,9 @@ if [[ -n "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
     --arg domain "$DOMAIN" \
     --arg text "$RULE_TEXT_PREVIEW" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
     --arg hash "$CROSS_HASH" \
-    '{timestamp:$ts, domain:$domain, rule_text:$text, project:$project, rule_hash:$hash}' >> "$CROSS_FILE" 2>/dev/null
+    '{timestamp:$ts, domain:$domain, rule_text:$text, project:$project, repo:$repo, rule_hash:$hash}' >> "$CROSS_FILE" 2>/dev/null
 fi
 
 jq -n --arg ctx "$CONTEXT" \

@@ -253,8 +253,33 @@ python3 configs/scripts/regen-codex-plugin.py --check
 - `edit-shadow-detector.sh` (PostToolUse, async) logs files Claude writes → session-keyed shadow at `<runtime>/claude-edit-shadows/session-<session_id>.jsonl`, where `<runtime>` is `$XDG_RUNTIME_DIR/clade` or `${TMPDIR:-/tmp}/clade-$EUID` (`configs/hooks/lib/runtime-dir.sh`) — a fixed `/tmp` path is squattable, and on this 40-account host it silently disabled pairing for every account but the one that created the directory
 
 **Per-attempt checkpoints** (separate from the correction pipeline above): `worker-checkpoint.sh` (PostToolUse **Edit|Write and Bash**, async) commits the whole worktree into a shadow repo OUTSIDE it, once per agent write. Until 2026-09-16 it was wired to Edit|Write only AND gated on a non-empty `tool_input.file_path`, so it was blind to a `python - <<EOF` heredoc — the one failure mode Ronacher's unattended run actually named. The path was only ever a commit-message label; the snapshot is `add -A`. In the same pass it stopped being inert on the terminal path: its only setter had been `orchestrator/worker.py`, in the layer `docs/layers.json` marks dormant, so the half of the system actually in use kept no checkpoints at all. `run-tasks-parallel.sh` now exports `CLADE_WORKER_SHADOW_DIR` per task. A worker commits exactly once — at the end of verification — and `stop()` force-removes the worktree, so "correct at call 14, wrong at 15" had no record. A separate `--git-dir` means a separate index, so checkpoints cannot contend with the worker's own commits (measured, see `tests/test-worker-checkpoint.sh`). A separate git-dir also has its own (empty) `info/exclude` and its own idea of what is tracked, so since 2026-11-26 the hook hands it the worktree's `info/exclude` (the common dir's, on a linked worktree) and `core.excludesFile`, drops a recorded path once a rule matches it, and keeps a tracked forced one: a snapshot holds what `git add -A` in the worktree would stage. The final SHA and count land in the evidence bundle before cleanup deletes the repo. Setting: `worker_checkpoint_shadow`.
-- `revert-detector.sh` (PreToolUse Bash, async) on `git revert/reset/restore` cross-refs that shadow **against the command's own pathspec** → writes `reverted_files` (the intersection), `session_files` (the loose session list, under its true name), `revert_scope`, `revert_paths`, `repeat`, `session_id` and `transcript_path` into `~/.claude/corrections/history.jsonl`. `repeat` is meaningful only when `revert_scope` is `paths`: `git revert` takes no pathspec, `git reset --hard` cannot take one, and the hook is async, so for those the file set is not knowable at hook time — `reverted_files` is `[]` and `repeat` is `null`. Records written before 2026-09 carry the old semantics. `revert_scope:"probe"` marks a command that puts back what it reverted (`git apply`/`git stash pop` after the revert), edits the very path it reverts (`sed -i`, `python3 - "$f" <<'EOF'` — the dominant shape: 62 of the 115 implicit-revert records on the author's machine 2026-10-05 → 10-12, by a Python replay of the rule, none labelled), writes into it through a redirect or `tee` (`git show REV:f > f`), saves a diff it then applies elsewhere before cleaning this checkout (a move to another worktree), or carries the `MUTATION` label agents print — the mutation test the global CLAUDE.md requires, not a rejection — so it carries no `reverted_files`, no `session_files` and a null `repeat` (seven such records on 2026-09-23 had been feeding correction-detector false "files behind this correction"). `project` is the `cd` that runs BEFORE the revert, with `~` and variables the command itself assigns resolved; an unresolvable `$VAR` falls back to the session directory rather than being filed as a literal `$WT`. Heredoc bodies are stripped before any of this parsing, because agents write files through `python3 - <<'EOF'` and prose about git in the body used to trigger the hook and pick its project. Only the persisted `prompt` keeps the raw command. An index-only `git restore --staged` (no `--worktree`) changes no file, so it records nothing. Only the main thread writes: a call whose hook input carries `agent_id` (a subagent) or that runs under `CLADE_WORKER_TASK_ID` (a dispatched worker) records nothing. Of the 220 implicit-revert records on the author's machine 2026-09-22 → 10-22, 172 were issued by Workflow subagents inside their own runs, and every reader — `session-scorecard.sh`, the concrete-signal block of `correction-detector.sh`, `repeat`, radar Lane C — counted them as the owner rejecting a change; skipping rather than tagging keeps all of them correct without a new filter.
+- `revert-detector.sh` (PreToolUse Bash, async) on `git revert/reset/restore` cross-refs that shadow **against the command's own pathspec** → writes `reverted_files` (the intersection), `session_files` (the loose session list, under its true name), `revert_scope`, `revert_paths`, `repo` (main worktree), `worktree` (current checkout), `repeat`, `session_id` and `transcript_path` into `~/.claude/corrections/history.jsonl`. The hook compares files by their paths relative to each checkout. A match on any one file in an earlier revert in the same repository counts as a repeat, even across linked worktrees. A previous revert of a different file alone does not. `repeat` is meaningful only when `revert_scope` is `paths`: `git revert` takes no pathspec, `git reset --hard` cannot take one, and the hook is async, so for those the file set is not knowable at hook time — `reverted_files` is `[]` and `repeat` is `null`. Records written before 2026-09 carry the old semantics. `revert_scope:"probe"` marks a command that puts back what it reverted (`git apply`/`git stash pop` after the revert), edits the very path it reverts (`sed -i`, `python3 - "$f" <<'EOF'` — the dominant shape: 62 of the 115 implicit-revert records on the author's machine 2026-10-05 → 10-12, by a Python replay of the rule, none labelled), writes into it through a redirect or `tee` (`git show REV:f > f`), saves a diff it then applies elsewhere before cleaning this checkout (a move to another worktree), or carries the `MUTATION` label agents print — the mutation test the global CLAUDE.md requires, not a rejection — so it carries no `reverted_files`, no `session_files` and a null `repeat` (seven such records on 2026-09-23 had been feeding correction-detector false "files behind this correction"). `project` is the `cd` that runs BEFORE the revert, with `~` and variables the command itself assigns resolved; an unresolvable `$VAR` falls back to the session directory rather than being filed as a literal `$WT`. Heredoc bodies are stripped before any of this parsing, because agents write files through `python3 - <<'EOF'` and prose about git in the body used to trigger the hook and pick its project. Only the persisted `prompt` keeps the raw command. An index-only `git restore --staged` (no `--worktree`) changes no file, so it records nothing. Only the main thread writes: a call whose hook input carries `agent_id` (a subagent) or that runs under `CLADE_WORKER_TASK_ID` (a dispatched worker) records nothing. Of the 220 implicit-revert records on the author's machine 2026-09-22 → 10-22, 172 were issued by Workflow subagents inside their own runs, and every reader — `session-scorecard.sh`, the concrete-signal block of `correction-detector.sh`, `repeat`, radar Lane C — counted them as the owner rejecting a change; skipping rather than tagging keeps all of them correct without a new filter.
 - `correction-detector.sh` (UserPromptSubmit, **sync**) on an explicit "that's wrong" surfaces those rejected files into the rule-extraction context. Silent when `CLADE_WORKER_TASK_ID` is set: a dispatched worker's brief is its only "user prompt", reads like a correction ("fix any…", "instead of", "不要"), and was being persisted as one per retry — 13 of the 72 explicit records `~/.claude/corrections/history.jsonl` holds for 2026-09-07 → 2026-09-21 on the author's machine. A `对不对` tag question ("…, right?") no longer fires; a real 不对 beside another 对 (绝对不对, 不对不对, a tag running into 不对) is split off first, so it still does. On 364 hand-labelled owner messages typed after Workflow runs (37 rejections) the strip takes precision from 41% to 57% at unchanged recall (35%), and on the 490 other main-thread messages the owner typed on the same machine 2026-08-26 → 10-23 all 5 fires it removed were tag questions. Eight rejection phrasings were added too (不太对, 理解错, 没懂, 不满意, 打不开, 做多了, 四不像, 说的/得太多), but only in-sample: they lift the labelled replay to 66% precision and 51% recall because they were read off that set's misses, they caught no rejection among the 490 (one non-rejection fire), and four of them — 理解错, 做多了, 四不像, 说得太多 — are never a message's only trigger, so they are unmeasured
+- **A closed question goes to the decisions-of-record ledger.**
+  `~/.claude/decisions-of-record.md` (private, outside every repository;
+  `CLADE_DECISIONS_FILE`) holds one line per question the owner has closed:
+  `YYYY-MM-DD | scope | decision | never-mention terms`, scope `global` or
+  comma-separated path globs (`~` is `$HOME`) that match the session directory
+  or a directory above it. A decision used to live in one repository's auto
+  memory, so a session in another asked it again: 14 re-raises across 8
+  repositories' memory stores on the author's machines, in a mining pass of
+  2026-12-07. `session-context.sh` injects the matching lines right after
+  current work: lines scoped to the directory claim room first, then global
+  ones, newest first, whole lines, at most 600 bytes
+  (`CLADE_DECISIONS_BUDGET_BYTES`), with a count of what it left out. The rules
+  block went from 4,000 to 3,400 bytes to pay for it, and the model-guide and
+  close-the-loop lines were shortened, which brought this repository's own
+  payload back under the 9,500-character ceiling. `correction-detector.sh`
+  treats a closing phrase (不要再提, 别再问, 我说过了, 又在问, "don't mention",
+  "I already told you", "is paused") as a correction even with no other
+  trigger, and appends one `(auto, unreviewed)` line scoped to the project:
+  the redacted prompt with pasted content stripped, one line of at most 200
+  characters, never twice, not past 64 KiB, and never from a conversation-mode
+  project, a private session or a worker. Its notice asks the model to delete
+  the line or rewrite it with the real scope and terms. Pinned, with a mutation
+  per guard, by `tests/test-session-context.sh` and
+  `tests/test-correction-pairing.sh`. The Codex plugin's `session_context.py`
+  does not read the ledger yet.
 - **Every record links to its session:** both detectors write `session_id` and
   `transcript_path`, so a corrected session can be found and replayed as an eval
   while its transcript lasts (Claude Code deletes transcripts after 30 days).
@@ -275,9 +300,9 @@ python3 configs/scripts/regen-codex-plugin.py --check
   nothing — and *before* `cp_bound_prompt`, since clipping first can cut a token
   below its detection threshold and persist a partial credential. With python3
   unavailable the hook detects with a fallback pattern and **withholds the whole
-  prompt** rather than substituting: those patterns are fixed-count, so a
-  substitution masks a token's prefix and leaves its tail on disk (measured: 16
-  of 48 characters survived).
+  prompt** rather than substituting: the PEM pattern matches only the `BEGIN`
+  line and sed reads one line at a time, so a substitution would leave the key
+  body on disk.
 - **The gate is the wiring, not code:** the two silent-signal hooks are `async` (output never fed back) → a bare revert stays data-only; only an explicit correction (sync hook) escalates to context. `repeat=true` is stored for auto-audit but never auto-writes a rule (avoids noise).
 - Shared helpers: `hooks/lib/correction-pair.sh` (session key + shadow read) and `hooks/lib/runtime-dir.sh` (per-user scratch root; fails closed on a squatted path — not a symlink, owned by our euid, mode 0700). `history.jsonl`/shadow are compact JSONL (one object per line). Tests: `tests/test-correction-pairing.sh`.
 
@@ -289,150 +314,57 @@ DAG and key-file table are in
 [docs/orchestrator-architecture.md](docs/orchestrator-architecture.md), and
 `check-arch-map.py` fails when an `orchestrator/` module is missing there.
 
-## The dotfiles sync store — a THIRD remote, and it was eating data
+## The dotfiles sync store — a third remote
 
 `~/.claude/{skills,hooks,scripts,corrections}` can be symlinks into a sync store
 (`~/.claude/.sync-config` → `SYNC_DIR`) that is **its own git repository with its
 own GitHub remote**. So "everything is pushed" has three answers, not one: this
-repo's `origin`, the machines in `~/.claude/fleet.conf`, and that store. Nothing
-said so, which is how the next defect went unseen for months.
+repo's `origin`, the machines in `~/.claude/fleet.conf`, and that store.
 
-`sync-push.sh` ran `git pull --rebase --autostash` and, on conflict,
-`git merge -X ours`. Two failures compounded:
+- The append-only files merge with `.gitattributes merge=union`, because the
+  `-X ours` that `sync-push.sh` falls back to on a conflict discards the other
+  machine's appends; and `sync-push.sh` refuses to commit any file carrying
+  conflict markers (`tests/test-hooks.sh`).
+- A per-host circuit breaker in `~/.claude/.sync-push-backoff`, checked by
+  `memory-sync.sh`, stops a wedged store from spawning endless pushes; a manual
+  `sync-push.sh` always runs (`tests/test-memory-sync-breaker.sh`).
+- Project auto-memory reaches the store only through `sync-link-projects.sh`,
+  run by `sync-pull.sh` at every session start. Run
+  `bash configs/scripts/sync-link-projects.sh --dry-run` to see what it would do
+  on a machine (`tests/test-sync-link-projects.sh`,
+  `tests/test-sync-link-projects-remote.sh`).
 
-- The **autostash pop** (not the rebase) writes `<<<<<<< Updated upstream` /
-  `>>>>>>> Stashed changes` into the working tree, and `git rebase --abort` does
-  not clean that. The next run's `git add -A` committed the markers; the run
-  after conflicted on a file that already held them, so they NESTED. Found
-  2026-09-17: 11 marker lines two deep in `corrections/rules.md`, a file injected
-  into every session's context. `correction-detector.sh` already carried a
-  self-heal for exactly this in `stats.json` — the symptom was patched twice and
-  the producer never was.
-- **`-X ours` on an append-only log discards the other machine's appends.**
-  Measured: 191 rule disappearances from `corrections/rules.md`, every one inside
-  a `sync:` or `Merge` commit and **not one** inside an audit/promote commit,
-  which is what a deliberate retirement looks like. 178 rules survived only in
-  git history; they are now parked in `corrections/rules-archive.md`.
-
-Fixed by `.gitattributes merge=union` on the append-only files (verified to keep
-both sides where `-X ours` dropped one), plus a guard that refuses to commit any
-file carrying conflict markers. Both pinned by `tests/test-hooks.sh`. A merge
-`-X ours` cannot settle (a modify/delete) is aborted before the run records
-`unresolved-conflict`, so the next run is not refused on unmerged paths; an abort
-that itself fails records `merge-abort-failed` (`tests/test-memory-sync-breaker.sh`).
-
-**A per-host circuit breaker stops a wedged store from spawning endless pushes.**
-`sync-push.sh` records conflict, staging, commit and push failures as one
-`<epoch> <count> <reason>` line in `~/.claude/.sync-push-backoff` (outside every
-synced directory). `memory-sync.sh` checks it before all topic gates: the window
-starts at 30 minutes, doubles per failure to 24 hours, then admits one claimed
-probe; the claim timestamp is the last probe time. Success clears it, and a manual
-`sync-push.sh` always runs. An empty-index run stays offline unless HEAD is ahead
-of its upstream or backoff exists. Tests override the window and clock with
-`CLADE_SYNC_PUSH_BACKOFF_BASE_SECONDS`, `CLADE_SYNC_PUSH_BACKOFF_MAX_SECONDS` and
-`CLADE_SYNC_PUSH_BACKOFF_NOW`. `tests/test-memory-sync-breaker.sh` uses temporary
-stores and remotes, and mutates every breaker guard.
-
-**Project auto-memory reaches the store only through `sync-link-projects.sh`**
-(run by `sync-pull.sh` at every session start). Until 2026-11-06 it never did:
-the linker matched projects by basename with `find -name` (so `clade` resolved
-to some repository's `.git/clade`), wrote links without the leading `-` Claude
-Code's slugs carry, died under `set -e` after its first entry, and never moved a
-local memory directory into the store. On the author's main host that left 24
-non-empty memory directories, including the one this repository's sessions
-load, with no git history. It now scans `~/.claude/projects`,
-`$CLAUDE_CONFIG_DIR/projects` and every `~/.claude-profiles/*/projects`, and
-adopts a real memory directory into `projects-memory/<key>/` (verified by cksum,
-original kept as `memory.pre-sync-<stamp>`). A normalised `origin` at a physical
-repository root (not a subdirectory or linked worktree) makes the key `repo-…`:
-`.project-remote` holds the identity and `.project-paths` appends one relative
-path per hostname and checkout, so every checkout on every machine keeps a link
-to the shared memory; stale lines stay because a missing NFS path is not proof
-of deletion. Without an origin the old path key and `.project-path` remain.
-A local path-keyed entry with an origin is union-copied to the remote entry;
-a differing same-name file blocks it, and success leaves the old entry with
-`.migrated-to`, preserves its old link beside the new one, and never deletes
-store content. The linker prunes wrong links and links each active entry at every
-matching slug Claude Code reads. Origin discovery builds one deduplicated index
-of candidate roots per run, skipping non-HOME slugs before decoding and checking
-the budget between slugs. A partial index still supplies matches; an entry with
-no match in an incomplete index is deferred, not called absent. A private project
-is skipped in every pass, and a link it already has is replaced by a local copy
-without linker metadata. It commits whenever `projects-memory/` has anything
-uncommitted, so a commit lost to a killed run or a held lock is made next time.
-A store copy that differs is a conflict: written to
-`~/.claude/.sync-memory-conflicts`, which `sync-health.sh` prints at session
-start, and once a day to `~/.claude/.sync-conflicts.log`. The hook it runs in
-times out at 30 s, so adoption and migration defer after
-`CLADE_SYNC_LINK_BUDGET` seconds (default 10), discovery stops between slugs,
-and the next session resumes.
-Run `bash configs/scripts/sync-link-projects.sh --dry-run` to see what it would
-do on a machine. Pinned by `tests/test-sync-link-projects.sh` and
-`tests/test-sync-link-projects-remote.sh`.
+How each piece works, its knobs, and the incidents that produced it are in
+[docs/configuration.md § Dotfiles sync store](docs/configuration.md#dotfiles-sync-store).
 
 **When asked whether things are synced, check all three.** A clean `git status`
 here says nothing about the other two.
 
-## Path-scoped rules — the channel that was wired and empty
+## Path-scoped rules
 
-`configs/rules/*.md` carry rules that only matter for certain files. Each declares
-a `paths:` glob in YAML front matter; `rule-injector.sh` (PostToolUse on Edit|Write
-**and Bash**) injects the body **at the moment a matching file is touched**, not at
-session start. `install.sh` deploys them to `~/.claude/rules/`; a project may also
-carry `.claude/rules/`, which is read first, and any directory under the project
-may carry a nested `<dir>/.claude/rules/` whose globs are relative to `<dir>`.
+Keep `configs/rules/*.md` short. Give each file a YAML `paths:` glob or list.
+`install.sh` deploys them to `~/.claude/rules/`. A rule without `paths:`
+is silently ignored. `rule-injector.sh` runs after Edit, Write and Bash.
+It checks project rules first, including nested `<dir>/.claude/rules/`
+relative to `<dir>`, then global rules. It supplies context on access and
+does not enforce a rule.
 
-**Until 2026-10-18 it mostly could not fire.** Agents touch files through the
-shell: over the author's 40 latest sessions (approximate regex counts), 6,890
-Bash reads (`cat`/`head`/`tail`/`sed -n`) against 484 Read calls, and 2,738 Bash
-writes against 373 Edit/Write — and the hook was Edit|Write only. On Bash it
-now takes path-like tokens of the command that exist as regular files after it
-ran (never expanded, glob tokens skipped, at most 40 files), resolving relative
-ones after a leading `cd DIR` against DIR. It also walks nested `.claude/rules`
-dirs up to the project root, which Claude Code honours natively but the hook
-never scanned — skipping third-party trees (`node_modules`, `vendor`, …, judged
-on the physical path too, so a symlink into one or out of the project is not
-scanned) and any file `claudeMdExcludes` names — and keys its once-per-session
-sentinel on `agent_id` too, because subagents share the parent's `session_id`,
-so no subagent could get a rule the main thread had.
+- For Bash, inspect up to 400 path-like tokens and directory changes.
+  Match at most 40 existing regular files. Resolve paths after a leading
+  `cd DIR`. Never expand tokens or match glob tokens.
+- Respect `claudeMdExcludes`. Keep nested rules inside the project and
+  outside third-party trees such as `node_modules` and `vendor`, checking
+  physical paths as well as written paths.
+- Deduplicate identical bodies per session and agent. Track `agent_id`
+  because subagents share the parent’s `session_id`. The native loader can
+  still duplicate a rule on single-file `cat` or `head`.
+- Keep entries under `CTX_BUDGET`. Name deferred rules and leave them
+  eligible for the next matching access. Claude Code truncates the visible
+  preview above its `additionalContext` limit.
 
-**One command can match many rules, and Claude Code caps a hook's
-`additionalContext` at 10,000 characters**: past that Claude sees a 2,000-character
-preview and is not asked to read the rest. So the hook stops adding rule bodies
-short of the cap (`CTX_BUDGET`), names the rules it held back, and does not
-record them as delivered — they inject on the next matching access. Identical rule text from
-two copies (a worktree's checkout of a root rule) is injected once.
-
-**It overlaps the native loader.** Current Claude Code docs say a path-scoped
-rule also loads when Claude views a matching file with a single-file `cat` or
-`head`, so on those commands a rule can arrive twice. Re-measured on Claude Code
-2.1.331 (2026-11-26, the "Retire `rule-injector.sh`" item in `TODO.md`): the native
-loader covered 6 of the hook's 1,283 deliveries, so the hook stays, and the
-duplicates are too few to pay for a transcript read on every call.
-
-`tests/test-rule-injector.sh` pins all of it, and its last suite removes each
-guard from a copy of the hook in turn and requires the suite to go red, beside
-a no-op control that must stay green, so CI re-checks that every guard is
-observed rather than trusting a one-off mutation run.
-
-This exists because the alternative measurably does not work. A prose rule in a
-context file is followed ~64% of the time and decays ~5.6% in odds per function
-generated, with no detectable effect from file size or position (arXiv:2605.10039)
-— so moving a rule earlier in CLAUDE.md buys nothing, and CLAUDE.md is already 750
-lines. The change here is **proximity, not enforcement**: the rule arrives with the
-edit it governs. That is a bet, not a measured result, and it should be labelled
-that way until the adoption is re-measured.
-
-**It shipped broken and silent.** `install.sh` created `~/.claude/rules` from the
-day the hook landed and nothing ever wrote into it. The hook is silent on no-match
-by design, so an empty channel and a working one produced identical output — the
-same shape as every other instrument this repo has found unable to fire. Pinned now
-by four cases in `tests/test-hooks.sh`, including one that fails if `configs/rules/`
-is empty and one that fails if a rule file omits `paths:` (without which the hook
-ignores it, silently).
-
-A rule file with no `paths:` key is ignored. Keep each short: it is injected into
-context, so a long rule is the context bloat it was meant to avoid.
+Run `bash tests/test-rule-injector.sh` for matching and mutation checks
+and `bash tests/test-hooks.sh` for the shipped rule set.
+See [path rule history and measurements](docs/configuration.md#path-rule-history-and-measurements).
 
 ## Settings
 
@@ -462,15 +394,28 @@ After the commit it pushes, but only to the remote branch with the same name as
 the local one (`<remote> HEAD:refs/heads/<branch>`, `-u` when there is no
 upstream). A branch tracking another name — `git worktree add -b X <path>
 origin/main` makes origin/main the upstream — is committed and not pushed, exit 0;
-a detached HEAD likewise. An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
+a detached HEAD likewise. So is the remote's default branch (its
+`refs/remotes/<remote>/HEAD`, or a branch named main or master when that ref is
+absent): committed, not pushed, and one line prints the push command, unless
+`--push-default` is passed or `git config clade.pushDefault true` is set
+(decided 2026-12-08). An autonomous worker (`CLADE_WORKER_TASK_ID` set) never
 pushes: its runner owns delivery — `run-tasks-parallel.sh` merges each
 `batch/task-*` branch locally, `run-tasks.sh` leaves its commits on the current
 branch for the caller to push, and `worker.py` gates its own `auto_push` — so the
 `-u` path would otherwise publish every unreviewed task branch. Both runners give
 each task its own id (`batch-<ts>-<n>`) unless the caller passed one
 (`loop-runner.sh`: `loop-iter<N>`). `--no-push` skips
-the push; a push git rejects exits 3, never forced. `tests/test-checks.sh` pins
-each case against a bare remote.
+the push; a push git rejects exits 3, never forced. A closed stdout or stderr
+(`committer … | head -1`) changes nothing it does: SIGPIPE is ignored and every
+write tolerates a dead reader, so a closed pipe can no longer kill it between
+`git add` and `git commit`. `tests/test-checks.sh` pins each case against a bare
+remote, and removes each guard in turn to show the suite goes red.
+
+If the branch has an open PR, `committer` holds its push until the local
+gate passes on the clean commit. The commit stays local. Run
+`python3 configs/scripts/ci-local.py --json`, then push that same head.
+`python3 configs/scripts/gate_record.py check --head <sha>` reads the saved
+result for a full SHA or an unambiguous commit prefix.
 
 Conventional commit types: `feat` / `fix` / `refactor` / `test` / `chore` / `docs` / `perf`
 

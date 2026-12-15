@@ -3,7 +3,8 @@
 fast-run.py and its seven fast_run_*.py modules share one self-test
 (configs/scripts/fast_run_selftest.py, which also runs the base check's scenarios
 from fast_run_selftest_base.py), and each of the eight runs it when given the
-flag, so a mutation in any one of them is judged by the whole suite. The
+flag. The CLI runs the full unmutated control. The seven forwarding modules
+run plan_rules as a positive control in addition to their own mutations. The
 self-test runs a real dispatcher over scratch repositories with a bare remote,
 with fast_run_fakes.py standing in for the agent CLIs, gh, land-pr.py and
 ci-local.py; nothing touches the network, the owner's git config or systemd.
@@ -135,8 +136,27 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         # A merge the forge refuses (land-pr exit 18) is landed again with the same gate record,
         # waiting longer each time, and blocks with the forge's answer only after the window.
         ("a refused merge is retried, not blocked at once",
-         '        if state == "exited" and rc == 18:',
-         "        if False:"),
+         '        if state == "exited" and (rc == 18 or (rc in (19, 20) and TRANSIENT.search(tail))):',
+         '        if state == "exited" and rc in (19, 20) and TRANSIENT.search(tail):'),
+        # A forge answering 5xx for minutes made land-pr exit 20 three times and the task blocked,
+        # ending the run with its dependents waiting; such a land waits like a refusal now.
+        ("a git or gh failure that names a 5xx waits like a refused merge",
+         '        if state == "exited" and (rc == 18 or (rc in (19, 20) and TRANSIENT.search(tail))):',
+         '        if state == "exited" and rc == 18:'),
+        ("a pull request numbered 502 is not a 502",
+         'TRANSIENT = re.compile(r"\\bHTTP 5\\d\\d\\b|status code:? 5\\d\\d\\b|bad gateway',
+         'TRANSIENT = re.compile(r"\\b5\\d\\d\\b|bad gateway'),
+        # The forge can merge behind a 502 later than every land read it: before the run ends, a
+        # blocked land's pull request is read once more, and a merge of the gated head accepted.
+        ("a merge after a land blocked still starts its dependents",
+         "                if self.finished() and not self.merged_after_block():",
+         "                if self.finished():"),
+        ("only a land's block is read again for a merge",
+         '            if t["phase"] != "blocked" or t.get("resume_phase") != "landing" or not t.get("pr"):',
+         '            if t["phase"] != "blocked" or not t.get("pr"):'),
+        ("a merge after a block is accepted only at the gated head",
+         ' and pr.get("headRefOid") in (None, t["head"]):\n',
+         ':\n'),
         ("the refusal window ends",
          '        retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits',
          "        retry = True"),
@@ -451,6 +471,9 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          '                raise LedgerError("accept from a separate reviewing session or human session")',
          '            if False:\n'
          '                raise LedgerError("accept from a separate reviewing session or human session")'),
+        ("abandoning a run twice keeps the first record",
+         "    existing = run_abandoned(run_dir)\n    if existing is not None:\n        return existing, False",
+         "    existing = run_abandoned(run_dir)\n    if False:\n        return existing, False"),
     ],
     CLI: [
         ("a run that shares a file with an unfinished run is refused",
@@ -488,6 +511,34 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("unblock accepts a held task that a merge moved to a re-check",
          '''    if task["phase"] not in ("blocked", "failed") and not rechecking:''',
          '''    if task["phase"] not in ("blocked", "failed"):'''),
+        # T4986: a stopped run held its files against every new run, and nothing released them.
+        ("abandon refuses a run whose daemon is live",
+         "            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        except OSError:\n            pid = daemon_pid(run_dir)",
+         "            pass\n        except OSError:\n            pid = daemon_pid(run_dir)"),
+        ("abandon refuses a run whose jobs still run without a daemon",
+         "            running = live_jobs(run_dir)\n            if running:",
+         "            running = live_jobs(run_dir)\n            if False:"),
+        # 2026-12-08: a close without an unlock left the lock with a child forked meanwhile.
+        ("abandon unlocks the run's lock, not only closes it",
+         "            # so the next caller read a live daemon (fast-run self-test, a loaded host, 2026-12-08).\n"
+         "            fcntl.flock(lock, fcntl.LOCK_UN)",
+         "            # so the next caller read a live daemon (fast-run self-test, a loaded host, 2026-12-08).\n"
+         "            pass"),
+        ("an abandoned run's files no longer block another run",
+         "        if ledgers.run_abandoned(manifest_file.parent) is not None:\n            continue   # given up",
+         "        if False:\n            continue   # given up"),
+        ("an abandoned run's /tasks claims no longer block another run",
+         "ledger_overlap(ledger.snapshot(), plan, abandoned_task_ids(common))",
+         "ledger_overlap(ledger.snapshot(), plan, set())"),
+        ("an abandoned run cannot be resumed",
+         '''    refuse_abandoned(run_dir, "resume")\n''',
+         ""),
+        ("an abandoned run cannot be unblocked",
+         '''    refuse_abandoned(run_dir, "unblock")\n''',
+         ""),
+        ("a dispatcher never runs an abandoned run",
+         "    if ledgers.run_abandoned(run_dir) is not None:\n        # A supervisor restart",
+         "    if False:\n        # A supervisor restart"),
     ],
 }
 
@@ -532,6 +583,11 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'a crashed attempt that committed nothing goes back instead of blocking': ('unchanged_head_is_not_tested_twice',),
         'an unblock lets the same commit run again': ('unchanged_head_is_not_tested_twice',),
         'a refused merge is retried, not blocked at once': ('merge_seen_late_still_starts_its_dependents',),
+        'a git or gh failure that names a 5xx waits like a refused merge': ('transient_forge_error_waits_like_a_refusal',),
+        'a pull request numbered 502 is not a 502': ('transient_forge_error_waits_like_a_refusal',),
+        'a merge after a land blocked still starts its dependents': ('merge_after_a_blocked_land_still_starts_its_dependents',),
+        "only a land's block is read again for a merge": ('merge_after_a_blocked_land_still_starts_its_dependents',),
+        'a merge after a block is accepted only at the gated head': ('merge_after_a_blocked_land_still_starts_its_dependents',),
         'the refusal window ends': ('refused_merge_blocks_at_once_without_a_window',),
         'a refused merge waits in landing, not in front of a new gate': ('refused_merge_is_landed_again_without_a_new_gate',),
         "the refusal block quotes the forge's last answer": ('refused_merge_blocks_at_once_without_a_window',),
@@ -626,7 +682,7 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'a worktree is found by its real path, however the caller spells it': ('git_paths_and_env_links',),
         'a worktree a crash left behind is reused, not added again': ('git_paths_and_env_links',),
         'a worktree whose directory is gone is still removed': ('git_paths_and_env_links',),
-        'a pull request body is replaced through the REST API, since gh 2.45 fails every `gh pr edit`': ('a_base_gate_killed_from_outside_is_unknown',),
+        'a pull request body is replaced through the REST API, since gh 2.45 fails every `gh pr edit`': ('merge_conflict_goes_back',),
         'a base worktree a crash left at another commit is replaced, not gated in its place': ('git_paths_and_env_links',),
     },
     PLAN: {
@@ -638,6 +694,7 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
     LEDGER: {
         'a held or unready task cannot be claimed': ('ledger_guards',),
         "acceptance comes from a session other than the worker's": ('ledger_guards',),
+        'abandoning a run twice keeps the first record': ('abandon_releases_a_stopped_runs_files',),
     },
     CLI: {
         'a run that shares a file with an unfinished run is refused': ('overlapping_runs_and_bad_starts_are_refused',),
@@ -651,5 +708,13 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'one dispatcher per run': ('overlapping_runs_and_bad_starts_are_refused',),
         'the daemon measures the fixed host CLADE_FAST_RUN_FIXED_HOST names': ('blocked_task_strands_only_its_dependents',),
         'unblock accepts a held task that a merge moved to a re-check': ('an_unblock_reaches_a_task_waiting_on_a_recheck',),
+        'abandon refuses a run whose daemon is live': ('abandon_releases_a_stopped_runs_files',),
+        'abandon refuses a run whose jobs still run without a daemon': ('abandon_releases_a_stopped_runs_files',),
+        "abandon unlocks the run's lock, not only closes it": ('abandon_unlocks_for_a_forked_child',),
+        "an abandoned run's files no longer block another run": ('abandon_releases_a_stopped_runs_files',),
+        "an abandoned run's /tasks claims no longer block another run": ('abandon_releases_a_stopped_runs_files',),
+        'an abandoned run cannot be resumed': ('abandon_releases_a_stopped_runs_files',),
+        'an abandoned run cannot be unblocked': ('abandon_releases_a_stopped_runs_files',),
+        'a dispatcher never runs an abandoned run': ('abandon_releases_a_stopped_runs_files',),
     },
 }

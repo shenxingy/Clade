@@ -686,7 +686,7 @@ MIGRATION_PATTERNS=(
 )
 
 for pattern in "${MIGRATION_PATTERNS[@]}"; do
-  if printf '%s\n' "$SCANNABLE" | grep -qF "$pattern"; then
+  if grep -qF "$pattern" <<< "$SCANNABLE"; then
     gd_deny "Database migration detected: '$pattern' cannot run inside Claude Code (interactive prompts / timeouts). Run manually in your terminal: $GD_CMD"
   fi
 done
@@ -705,14 +705,36 @@ GD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 source "$GD_LIB/rm-guard.sh" 2>/dev/null
 if declare -F gd_rm_check >/dev/null; then
   gd_rm_check
-elif printf '%s\n' "$COMMAND" | grep -qE '\brm\b'; then
+elif grep -qE '\brm\b' <<< "$COMMAND"; then
   gd_deny "pre-tool-guardian cannot check this delete: $GD_LIB/rm-guard.sh is missing or incomplete, so a command with an rm word is refused. Reinstall Clade (./install.sh) to restore it. Command: $GD_CMD"
+fi
+# ─── A gate's exit status lost before a commit, push or merge ─────────
+# lib/guard-gate-exit.sh; it fails open, and says why.
+# shellcheck source=SCRIPTDIR/lib/guard-gate-exit.sh
+source "$GD_LIB/guard-gate-exit.sh" 2>/dev/null
+declare -F gd_gate_exit_check >/dev/null && gd_gate_exit_check
+
+# A direct PR starts hosted CI just as an update to an open PR does.
+# The helper consults the same record as /create-pr and never invokes gh.
+if [[ "$COMMAND" == *gh*pr*create* ]]; then
+  if ! _pr_reason=$(python3 -BIS "$GD_LIB/../../scripts/guard-pr-create.py" "${HOOK_CWD:-$PWD}" \
+      <<< "$COMMAND" 2>/dev/null); then
+    gd_deny "${_pr_reason:-Clade cannot check the PR gate. Verify the installed scripts and Python.}"
+  fi
 fi
 
 # ─── Force push (lib/force-push-walk.sh) ──────────────────────────────
 # The walk runs when "push" survives quote removal and line continuations (git
 # pu""sh is a push) or a $'…' string could spell it. Only then is its lib read.
-_gd_plain=${COMMAND//\\$'\n'/}; _gd_plain=${_gd_plain//\"/}; _gd_plain=${_gd_plain//\'/}; _gd_plain=${_gd_plain//\\/}
+# Past 4 KiB one tr removes them: bash's ${x//\"/} is quadratic in its matches
+# (39 s on a 524 KB command of quoted words, 2026-12-08). It drops every
+# newline too, so a line break inside "push" reads as push: a walk more, never
+# one fewer.
+if (( ${#COMMAND} > 4096 )); then
+  _gd_plain=$(printf '%s' "$COMMAND" | tr -d '\n"\\'"'")
+else
+  _gd_plain=${COMMAND//\\$'\n'/}; _gd_plain=${_gd_plain//\"/}; _gd_plain=${_gd_plain//\'/}; _gd_plain=${_gd_plain//\\/}
+fi
 if [[ "$_gd_plain" == *push* || "$COMMAND" == *"\$'"* ]]; then
   # shellcheck source=SCRIPTDIR/lib/force-push-walk.sh
   source "$GD_LIB/force-push-walk.sh" 2>/dev/null
@@ -723,7 +745,7 @@ fi
 
 # ─── SQL DROP DATABASE / DROP TABLE ──────────────────────────────────
 # These are irreversible. Redirect to manual execution.
-if printf '%s\n' "$COMMAND" | grep -qiE '\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\b'; then
+if grep -qiE '\bDROP[[:space:]]+(DATABASE|TABLE|SCHEMA)\b' <<< "$COMMAND"; then
   gd_deny "SQL DROP statement blocked. Irreversible operation must be run manually in your terminal after review. Command: $GD_CMD"
 fi
 
@@ -738,7 +760,7 @@ fi
 # `pkill -f name`, a `|| true` tail and a `[n]ame` pattern pass: a guard that
 # fires on those is one you learn to ignore. `pkill` must sit at a command
 # position: matching it anywhere refused this guard's own commit message.
-if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'"'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)'; then
+if grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'"'])[[:space:]]*pkill[[:space:]]+(-[a-zA-Z]*f|--full)' <<< "$COMMAND"; then
   _PK_PAT=$(printf '%s\n' "$COMMAND" \
     | sed -nE "s/.*(^|[;&|('\"]|[[:space:]])pkill[[:space:]]+(-[a-zA-Z]*f|--full)[[:space:]]+['\"]?([^'\"[:space:]]+).*/\3/p" \
     | head -1 || true)
@@ -746,14 +768,17 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     # PAT twice, matched in bash: as a grep argument a PAT over 128 KiB never ran.
     _PK_TWICE=false
     [[ "$COMMAND" == *"$_PK_PAT"*"$_PK_PAT"* ]] && _PK_TWICE=true
+    # However often a [n]ame pattern is written, it cannot match its own text.
+    [[ "$_PK_PAT" == *'['* ]] && _PK_TWICE=false
     _PK_WRAPPED=false
-    printf '%s\n' "$COMMAND" | grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' \
+    grep -qE '(^|[[:space:]])(ssh|bash[[:space:]]+-c|sh[[:space:]]+-c)([[:space:]]|$)' <<< "$COMMAND" \
       && _PK_WRAPPED=true
     # What follows the last pkill, quoted text and a `|| true` tail removed.
-    # Cut as "all before the last pkill" and the rest: ${COMMAND##*pkill} is
-    # quadratic in what follows it, 40 s on 286 KB, past the hook's 5 s timeout.
-    _PK_PRE=${COMMAND%pkill*}
-    _PK_AFTER=$(printf '%s' "${COMMAND:${#_PK_PRE}+5}" | tr '\n' ';' | sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/[|][|][[:space:]]*(true|:)[[:space:];]*\$//")
+    # Cut by sed: `.*pkill` is greedy, so it ends at the last pkill. bash cuts
+    # are quadratic in what follows: ${COMMAND##*pkill} the last pkill (40 s
+    # on 286 KB), ${COMMAND%pkill*} the first (7.6 s on 668 KB with pkill on
+    # the first line, 2026-12-08). LC_ALL=C: a byte no locale reads is text.
+    _PK_AFTER=$(printf '%s' "$COMMAND" | tr '\n' ';' | LC_ALL=C sed -E "s/.*pkill//; s/\"[^\"]*\"//g; s/'[^']*'//g; s/[|][|][[:space:]]*(true|:)[[:space:];]*\$//")
     _PK_RE='(;|&&|[|][|])[[:space:]]*[^[:space:];&|]'
     [[ "$_PK_PAT" != *'['* && "$_PK_AFTER" =~ $_PK_RE ]] && _PK_WRAPPED=true
     if [[ "$_PK_TWICE" == true || "$_PK_WRAPPED" == true ]]; then
@@ -761,6 +786,15 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|(]|[[:space:]]&&[[:space:]]|["'"'
     fi
   fi
 fi
+
+# Shell traps (lib/bash-tool-traps.sh): warn only, so a missing lib is no refusal.
+source "$GD_LIB/bash-tool-traps.sh" 2>/dev/null && declare -F gd_traps_check >/dev/null && gd_traps_check
+# Warn only: a container, compose project or unit bound to /tmp, a scratchpad or an OS cache.
+source "$GD_LIB/ephemeral-path.sh" 2>/dev/null && gd_ephemeral_check
+# ─── Shared primary checkout (lib/guard-shared-checkout.sh) ───────────
+# Last, since its warning exits; without the lib only this rule is lost (see it).
+# shellcheck source=SCRIPTDIR/lib/guard-shared-checkout.sh
+source "$GD_LIB/guard-shared-checkout.sh" 2>/dev/null && declare -F gsc_check >/dev/null && gsc_check
 
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.

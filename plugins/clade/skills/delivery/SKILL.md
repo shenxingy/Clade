@@ -103,6 +103,10 @@ python3 "$DELIVERY_PY" start \
   [--delete-authority task-request|repository-policy]
 ```
 
+Each authority flag takes only `pending` (the default), `task-request` or
+`repository-policy`; anything else (`"user said so"`) is refused before a
+delivery is recorded. Name the source in the task, not in the flag.
+
 The controller refuses unrelated dirty starts, accidental topic-on-topic
 ancestry, duplicate active branch leases, and mismatched idempotent resumes.
 Do not bypass those failures by editing its state file.
@@ -145,7 +149,9 @@ python3 "$DELIVERY_PY" authorize \
 ```
 
 This transition is monotonic: it may fill pending authority but never silently
-replace an already recorded authority source.
+replace an already recorded authority source. A free-text value that a delivery
+recorded before START validated its flags authorizes nothing, so `authorize`
+fills it as it fills `pending`.
 
 Event routing:
 

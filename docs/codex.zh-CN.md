@@ -74,7 +74,9 @@ Windows 环境实测。
 `~/.codex/clade-hooks/`，并向 `~/.codex/hooks.json` 追加十个 user-level wiring：
 linter 配置保护、secret/correction 检测、correction-pairing 状态、stop 清洁检查、
 session cleanup 与 memory sync。它不会重复安装 plugin 已有的两个 hook，也不会
-重排用户条目或修改 trust state；新增条目仍需在 `/hooks` 中检查。
+重排用户条目或修改 trust state；新增条目仍需在 `/hooks` 中检查。Clade 写入的每个
+group 都记录在该 `hooks.json` 旁的 `.clade-hooks-state.json` 中；用户删掉的已记录
+group 在下次安装时不会被加回，安装会点名它。删除这份记录即可让所有 group 重新加入。
 
 Codex profile（`CODEX_HOME=~/.codex-profiles/<name>`）读取的是自己目录下的
 `hooks.json`、`agents/` 和 `AGENTS.md`，而不是 `~/.codex` 里的。`./install.sh` 会对
@@ -91,7 +93,8 @@ Codex profile（`CODEX_HOME=~/.codex-profiles/<name>`）读取的是自己目录
 独立文件的 `~/.codex-profiles/*/hooks.json` 中，删除 command 以带引号的
 `"$HOME/.codex/clade-hooks/decision-to-codex.sh"` 开头的 handler，再删除因此变空的
 group 或 event 列表；当没有任何 hooks.json 再引用 adapter 时，才删除
-`~/.codex/clade-hooks/`。用户条目保持原有顺序与字段；不含 Clade 条目的文件不会被
+`~/.codex/clade-hooks/`。它会删掉自己取出的每个 group 的记录，所以之后重新安装会再
+加入它们；用户此前已删掉的 group 的记录则保留。用户条目保持原有顺序与字段；不含 Clade 条目的文件不会被
 重写；无法解析的文件（或没有可用 Python 的机器）保持原样，它仍在调用的 adapter
 也一并保留。`config.toml` 不会被修改。Codex 按位置
 （`<hooks.json 路径>:<event>:<group>:<handler>`）记录 hook 的 trust，所以在同一

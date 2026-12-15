@@ -10,8 +10,11 @@ from pathlib import Path
 
 
 def _git(cwd: Path, *args: str) -> str:
+    # -c core.fsmonitor=false: `git status` would otherwise run the program the
+    # opened repository's .git/config names there (configs/hooks/lib/clade-git.sh).
     result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5, check=False
+        ["git", "-c", "core.fsmonitor=false", *args],
+        cwd=cwd, capture_output=True, text=True, timeout=5, check=False,
     )
     return result.stdout.strip() if result.returncode == 0 else ""
 

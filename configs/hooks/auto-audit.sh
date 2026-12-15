@@ -27,13 +27,18 @@ run_auto_audit() {
     ARCHIVE_FILE="$HOME/.claude/corrections/rules-archive.md"
     LAST_AUDIT_FILE="$HOME/.claude/corrections/.last-audit"
   else
-    RULES_FILE="$scope/.claude/corrections/rules.md"
-    CLAUDE_TARGET="$scope/CLAUDE.md"
-    ARCHIVE_FILE="$scope/.claude/corrections/rules-archive.md"
-    LAST_AUDIT_FILE="$scope/.claude/corrections/.last-audit"
+    source "$LIBDIR/private-rules.sh" 2>/dev/null || return 0
+    RULES_FILE=$(clade_project_rules "$scope" 2>/dev/null) || return 0
+    CLAUDE_TARGET="$scope/CLAUDE.md"  # read-only duplicate check
+    ARCHIVE_FILE="${RULES_FILE%/*}/rules-archive.md"
+    LAST_AUDIT_FILE="${RULES_FILE%/*}/.last-audit"
   fi
 
   [[ -f "$RULES_FILE" ]] || return 0
+  # /audit's archive of promoted text it rewrote or moved; it sits beside the
+  # rules store in both scopes. A missing file matches nothing.
+  local PROMOTED_ARCHIVE
+  PROMOTED_ARCHIVE="$(dirname "$RULES_FILE")/promoted-archive.md"
 
   # Check preconditions
   count_rules "$RULES_FILE"
@@ -79,10 +84,13 @@ run_auto_audit() {
     age=$(rule_age_days "${RULE_DATES[$i]}")
     local text="${RULE_TEXTS[$i]}"
     local line="${RULE_LINES[$i]}"
-    local domain="${RULE_DOMAINS[$i]}"
+    local domain="${RULE_TOPICS[$i]}"
 
-    # REDUNDANT: already in CLAUDE.md
-    if rule_exists_in_file "$text" "$CLAUDE_TARGET"; then
+    # REDUNDANT: already in CLAUDE.md, or already promoted and then archived
+    # verbatim by /audit (rewritten into a path rule or prose). Checking
+    # CLAUDE.md alone re-appended such a rule word for word once it aged in.
+    if rule_exists_in_file "$text" "$CLAUDE_TARGET" \
+       || rule_exists_in_file "$text" "$PROMOTED_ARCHIVE"; then
       lines_to_remove+=("$line")
       redundant=$((redundant + 1))
       continue
@@ -121,7 +129,7 @@ run_auto_audit() {
       # No target: keep the rule. The old branch wrote nowhere and still
       # removed the line from rules.md, so a project without a CLAUDE.md
       # lost every rule it "promoted".
-      if [[ ! -f "$CLAUDE_TARGET" ]]; then
+      if [[ "$scope" != global || ! -f "$CLAUDE_TARGET" ]]; then
         no_target=$((no_target + 1))
         continue
       fi
@@ -172,12 +180,33 @@ run_auto_audit() {
   local cross_withheld=0
   local cross_withheld_names=()
   local CROSS_FILE="$HOME/.claude/corrections/cross-project-rules.jsonl"
-  if [[ "$timer_elapsed" -eq 1 ]] && [[ -f "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
+  if [[ "$scope" == global && "$timer_elapsed" -eq 1 ]] && [[ -f "$CROSS_FILE" ]] && command -v jq &>/dev/null; then
     # Find rule_hashes appearing in 2+ DISTINCT projects. Counting raw
     # occurrences let same-project repeats qualify (a prompt pasted twice in
     # one repo promoted verbatim into global CLAUDE.md — the 2026-06 noise).
-    local multi_project_hashes
-    multi_project_hashes=$(jq -r '"\(.rule_hash)\t\(.project)"' "$CROSS_FILE" 2>/dev/null \
+    #
+    # A project is a REPOSITORY, not a directory: three worktrees or a
+    # subdirectory of one repository used to count as three projects, so one
+    # repo's repeat passed the cross-project bar. Records carry `repo` since
+    # 2026-12 (lib/repo-key.sh); an older record's `project` is mapped at read
+    # time, never rewritten. Mapping only merges directories, so it is done
+    # just for the hashes that already pass on the unmapped keys, at most 20
+    # directories: each is a git call, some sit on a network mount, and this
+    # runs inside SessionStart's 10 s. A directory past the cap keeps its raw
+    # key, which can only over-count, as every record did before.
+    local multi_project_hashes _xmap='{}' _xcand
+    _xcand=$(jq -rR 'fromjson? | "\(.rule_hash)\t\(.repo // .project)"' "$CROSS_FILE" 2>/dev/null \
+      | sort -u | cut -f1 | uniq -c | awk '$1 >= 2 {print $2}')
+    if [[ -n "$_xcand" ]] && source "$LIBDIR/repo-key.sh" 2>/dev/null \
+       && declare -f cp_repo_map >/dev/null 2>&1; then
+      _xmap=$(jq -rR --arg c "$_xcand" '($c | split("\n")) as $cand
+          | fromjson? | select((.repo // "") == "" and (.rule_hash as $h | $cand | index([$h])))
+          | .project // empty' "$CROSS_FILE" 2>/dev/null | sort -u | cp_repo_map 20)
+    fi
+    multi_project_hashes=$(jq -rR --argjson map "${_xmap:-"{}"}" 'fromjson?
+        | "\(.rule_hash)\t\(if (.repo // "") != "" then .repo
+                            else ($map[.project // ""].repo // .project) end)"' \
+        "$CROSS_FILE" 2>/dev/null \
       | sort -u | cut -f1 | uniq -c | sort -rn \
       | awk '$1 >= 2 {print $2}')
 
@@ -213,8 +242,11 @@ run_auto_audit() {
         continue
       fi
 
-      # Skip if already in global CLAUDE.md
-      if rule_exists_in_file "$rule_text" "$global_claude"; then
+      # Skip if already in global CLAUDE.md, or promoted earlier and archived
+      # verbatim by /audit: the jsonl keeps the excerpt, so the next pass
+      # would append it again once /audit had moved it out.
+      if rule_exists_in_file "$rule_text" "$global_claude" \
+         || rule_exists_in_file "$rule_text" "$HOME/.claude/corrections/promoted-archive.md"; then
         continue
       fi
 
@@ -243,7 +275,7 @@ run_auto_audit() {
         local rh
         rh=$(rule_hash "${RULE_TEXTS[$i]}")
         if [[ "$rh" == "$hash" ]]; then
-          ineffective_warnings="${ineffective_warnings}  - [INEFFECTIVE] ${RULE_DOMAINS[$i]}: ${RULE_TEXTS[$i]:0:60}\n"
+          ineffective_warnings="${ineffective_warnings}  - [INEFFECTIVE] ${RULE_TOPICS[$i]}: ${RULE_TEXTS[$i]:0:60}\n"
         fi
       done
     done
@@ -283,7 +315,13 @@ run_auto_audit() {
     [[ "$archived" -gt 0 ]] && summary="${summary}${archived} archived, "
     [[ "$withheld" -gt 0 ]] && summary="${summary}${withheld} withheld (low-severity), "
     [[ "$over_budget" -gt 0 ]] && summary="${summary}${over_budget} withheld (over the $(claude_md_budget)-byte CLAUDE.md budget), "
-    [[ "$no_target" -gt 0 ]] && summary="${summary}${no_target} kept in rules.md (no ${CLAUDE_TARGET}), "
+    if [[ "$no_target" -gt 0 ]]; then
+      if [[ "$scope" != global && -f "$CLAUDE_TARGET" ]]; then
+        summary="${summary}${no_target} private rules awaiting explicit /audit review, "
+      else
+        summary="${summary}${no_target} kept in rules.md (no ${CLAUDE_TARGET}), "
+      fi
+    fi
     [[ "$cross_promoted" -gt 0 ]] && summary="${summary}${cross_promoted} cross-project promoted, "
     [[ "$cross_withheld" -gt 0 ]] && summary="${summary}${cross_withheld} cross-project withheld (not rule-shaped), "
     summary="${summary%%, }"

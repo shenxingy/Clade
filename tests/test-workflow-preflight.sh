@@ -147,6 +147,13 @@ JS
 cp "$TMP/cut.js" "$TMP/proj/.claude/workflows/saved-cut.js"
 cp "$TMP/cut.js" "$CLAUDE_CONFIG_DIR/workflows/user-cut.mjs"
 
+section "Workflow fan-out advice"
+expect_input "one wave gets sizing guidance" WARN '{"script":"await parallel(xs)"}' "largest first"
+expect_input "repeated barriers get a pipeline example" WARN '{"script":"parallel(xs); parallel(ys)"}' "pipeline(units"
+expect_input "a real barrier reason suppresses it" ALLOW '{"script":"parallel(xs); parallel(ys) // barrier: join all"}'
+expect_input "a pipeline is already streaming" ALLOW '{"script":"parallel(xs); parallel(ys); pipeline(z, f, g)"}'
+expect_input "a placeholder still blocks" DENY '{"args":["__FILL__"],"script":"parallel(xs); parallel(ys)"}' "placeholder"
+
 # ─── Script resolution and the truncation rule ───────────────────────
 section "Truncation rule, through every way a launch names its script"
 expect_input "inline script with a silent cut warns" WARN "$(js_input "$TMP/cut.js")" "line 3"

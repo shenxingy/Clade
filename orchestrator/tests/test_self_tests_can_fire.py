@@ -118,6 +118,12 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("outside any repository, fall back to the script's own checkout",
          "    if proc.returncode or not out:\n        return where.resolve()\n",
          "    if proc.returncode or not out:\n        return Path(__file__).resolve().parents[2]\n"),
+        ("the tree is walked on disk again, into nested linked worktrees",
+         'return [rel for rel in out.split("\\0") if rel]',
+         'return [str(p.relative_to(REPO)) for p in REPO.rglob("*")]'),
+        ("not a git repository gets the shallow-clone advice",
+         'if "not a git repository" in str(exc).lower():',
+         "if False:"),
     ],
     "configs/scripts/blog/cognitive_load.py": [
         ("noise stripping before the section split",
@@ -270,6 +276,8 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          "m_pass = None"),
     ],
     "configs/scripts/workflow-scorecard.py": [
+        ("the run lost its launch shape", 'stats["shape"] = by_lead[lead].get(directory.name, "unknown")',
+         'stats["shape"] = "unknown"'),
         ("the repeat requirement — the FIRST status read becomes a poll",
          "if seen[key] > 1:",
          "if seen[key] > 0:"),
@@ -608,23 +616,6 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          "        return None\n\n    functions = [n for n in ast.walk(tree)",
          "        return {}\n\n    functions = [n for n in ast.walk(tree)"),
     ],
-    "configs/scripts/check-asserted-numbers.py": [
-        ("the self-scope requirement — third-party numbers get reported as ours",
-         'if kind in {"count-of-n", "multiple", "loc"} and not SELF_SCOPE_RE.search(window):',
-         "if False:"),
-        ("the fire-rate pattern",
-         '("rate", re.compile(r"fires on (?:~|roughly |about )?(\\d+(?:\\.\\d+)?)\\s?%")),',
-         ""),
-        ("the Workflow run-population pattern",
-         '("workflow-runs", re.compile(r"\\b(\\d[\\d,]*) parallel (?:Workflow )?runs\\b")),',
-         ""),
-        ("the Workflow agents-and-hours pattern",
-         '("agent-hours", re.compile(r"\\b(\\d{1,3}(?:,\\d{3})+|\\d+) agents, (\\d+(?:\\.\\d+)?) ?h\\b")),',
-         ""),
-        ("the Workflow makespan-share pattern",
-         '("makespan-share", re.compile(r"\\b(\\d+(?:\\.\\d+)?)\\s?% of (?:all )?makespan\\b")),',
-         ""),
-    ],
     "configs/scripts/check-skill-listing.py": [
         ("the bundled-skill reserve — the budget reads 8,000 chars larger than it is",
          "    listing = total + reserved\n",
@@ -641,6 +632,46 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
         ("the 0.1 score floor — a skill unused for a year would decay to nothing",
          "max(0.5 ** (days / 7), 0.1)",
          "0.5 ** (days / 7)"),
+        # --transcript: the real listing read from a session's skill_listing attachment
+        ("the entry-name boundary — `- alpha` would match `- alpha-two`",
+         '        if end == len(content) or content[end] == "\\n" or content.startswith((": ", " ("), end):',
+         "        if True:"),
+        ("the display-alias boundary — `- ship-local (ship):` falls back to a line scan",
+         'content.startswith((": ", " ("), end)',
+         'content.startswith(": ", end)'),
+        ("the sidechain skip — a subagent's listing replaces the session's",
+         ' or rec.get("isSidechain"):',
+         ":"),
+        ("additions append — a mid-session addition replaces the whole listing",
+         '            if att.get("isInitial", True) is not False or current is None:',
+         "            if True:"),
+        ("the override exemption — a name-only-by-override Clade skill counts as dropped",
+         '            if group == "clade" and overrides.get(name) != "name-only":',
+         '            if group == "clade":'),
+        ("main-thread transcripts only — a newer subagent transcript is read",
+         'root.glob("*/*.jsonl")',
+         'root.glob("**/*.jsonl")'),
+        ("a transcript without a listing is passed over",
+         '        if listing and listing["entries"]:\n            return listing, searched',
+         "        if True:\n            return listing, searched"),
+        ("no listing is NOT MEASURED — it would read as a pass",
+         '        print(json.dumps({"ok": None, "verdict": "not-measured", "searched": where}) if as_json else msg)\n        return 2',
+         '        print(json.dumps({"ok": None, "verdict": "not-measured", "searched": where}) if as_json else msg)\n        return 0'),
+        ("an `off` override is not a missing skill",
+         'clade_names - listed if overrides.get(n) != "off")',
+         "clade_names - listed)"),
+        ("truncation detection — a description cut at the cap reads as whole",
+         '        elif text.endswith("…"):',
+         "        elif False:"),
+        ("fit per budget — an over-budget listing reads as fitting",
+         '"fits": total <= b,',
+         '"fits": True,'),
+        ("--reserved reaches --transcript — the flat 8,000 is reported whatever was asked",
+         "args.skills, overrides, args.reserved, fraction, args.json)",
+         "args.skills, overrides, RESERVED_CHARS, fraction, args.json)"),
+        ("--fraction reaches --transcript — the overrides file's fraction is used instead",
+         "    if fraction_override is not None:\n        fraction = fraction_override\n    clade_names",
+         "    clade_names"),
     ],
 }
 
@@ -651,6 +682,13 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
 # preflight claims; its --self-test drives every control through hook_main /
 # check_paths, the entry points the hook and the CLI use.
 MUTATIONS["configs/scripts/check-workflow-script.py"] = [
+    ("sizing for one call", "    if len(parallel) == 1:", "    if False:"),
+    ("multi-barrier threshold", "    if len(parallel) == 1:", "    if len(parallel) <= 2:"),
+    ("streamed stages", 'any(fr.callee == "pipeline" for fr in calls)', "False"),
+    ("barrier with a reason", "    if s.barrier_reason:", "    if False:"),
+    ("a blank barrier reason does not count", r'barrier:\s*\S', r'barrier:\s*'),
+    ("unit sizing", "largest first. Split units", "Split units"),
+    ("job detachment", "Detach long external jobs and return", "Return"),
     ("the logged-cut exemption — an owned truncation would be reported",
      "    if cut_is_logged(s):\n        return []",
      "    if False:\n        return []"),
@@ -1321,11 +1359,34 @@ def test_the_journal_is_ignored_by_git():
     assert out.returncode == 0, ".self-test-mutation/ must be in .gitignore"
 
 
+# These modules all forward --self-test to fast_run_selftest.main.
+# Keep the full, unfiltered control on the CLI. Each other entry point
+# must run a real scenario and report it (a silent exit 0 is a failure).
+# Declare the shims explicitly: a new module runs its full suite by default.
+_FAST_RUN_SHIMS = {
+    f"configs/scripts/fast_run_{name}.py"
+    for name in ("agents", "base", "engine", "git", "ledger", "plan", "procs")
+}
+
+
+def test_shared_suite_has_a_full_control():
+    assert "configs/scripts/fast-run.py" in MUTATIONS
+    assert _FAST_RUN_SHIMS <= MUTATIONS.keys()
+    for script in _FAST_RUN_SHIMS:
+        assert "fast_run_selftest.main(sys.argv[1:])" in (REPO / script).read_text(), script
+
+
 @pytest.mark.parametrize("script", sorted(MUTATIONS))
 def test_the_unmutated_self_test_passes(script):
-    result = subprocess.run([sys.executable, str(REPO / script), "--self-test"],
-                            capture_output=True, text=True, timeout=180)
+    args = [sys.executable, str(REPO / script), "--self-test"]
+    if script in _FAST_RUN_SHIMS:
+        args.extend(["--only", "plan_rules"])
+    result = subprocess.run(args, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
+    if script in _FAST_RUN_SHIMS:
+        assert "PASS plan_rules (" in result.stdout, result.stdout + result.stderr
+    elif script == "configs/scripts/fast-run.py":
+        assert "PASS plan_rules (" in result.stdout and "PASS happy_path_with_a_dependency (" in result.stdout
 
 
 def test_every_script_with_a_self_test_is_covered():

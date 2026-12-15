@@ -19,14 +19,19 @@ Key contracts:
   infra docs, or from the operator's private global-instructions tail.
   If no map resolves, stop and say which file should carry it.
 - Mode A (artifact publish): head normalization first (doctype, charset,
-  viewport), slug directory + manifest with owner/source/tags/version,
+  viewport), `publish-check.py --file <page> --target internal` (gitleaks
+  plus the private denylist; exit 2 means not checked, never clean), slug
+  directory + manifest with owner/source/tags/version,
   version bump or dated slug on republish, then verify over the internal
   HTTPS URL — never the file on disk — before reporting the URL.
 - Mode B (app deploy): clean-tree preflight, build, zero-downtime reload,
-  smoke the health endpoint plus key pages through the proxy URL, check
-  process error logs, and state the rollback path before declaring done.
+  then the required `verify-live.sh` check (the running process's cwd, HEAD,
+  start time against the checkout and the build, env keys, container image
+  and a served marker; exit 1 = not deployed, exit 3 = not verified, never a
+  pass), smoke the health endpoint plus key pages through the proxy URL,
+  check process error logs, and state the rollback path before declaring done.
 - Report: Bottom line + Needs you (or "Nothing needed from you.") + URL + what
-  changed (commits) + smoke evidence + parked items.
+  changed (commits) + the verify-live verdict + smoke evidence + parked items.
 - Lead first: every published report opens, directly under its headline and one as-of
   line, with the lead block `<section id="bottom-line">` — **Bottom line**: the verdict
   the reader acts on, in one or two sentences; **Needs you**: each action or decision the

@@ -197,6 +197,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         }
         if not landed:
             entry["reason"] = _reason(outcome, args.gates)
+            # When a gate fails, reconciliation cannot emit its usual
+            # per-item diagnostics. Keep the reason visible on no-op runs.
+            if args.gates and outcome == "unchanged":
+                for item in items:
+                    print(f"withheld goal item {item!r}: {entry['reason']}", file=sys.stderr)
             said = worker_said(log_path)
             if said:
                 entry["worker_said"] = said
@@ -251,6 +256,14 @@ def cmd_context(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_exhausted(args: argparse.Namespace) -> int:
+    """Exit 0 only if there is open work and none has an attempt left."""
+    _, remaining = goal_state(args.goal)
+    misses = misses_by_item(read_ledger(args.ledger), remaining)
+    exhausted = remaining and all(len(misses.get(item, ())) >= args.max_attempts for item in remaining)
+    return 0 if exhausted else 1
+
+
 def cmd_filter(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
@@ -282,7 +295,7 @@ def cmd_filter(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("record", "context", "filter"):
+    for name in ("record", "context", "filter", "exhausted"):
         command = sub.add_parser(name)
         command.add_argument("--ledger", required=True, type=Path)
         command.add_argument("--goal", required=True, type=Path)
@@ -297,6 +310,8 @@ def main() -> int:
     if args.max_attempts < 1:
         parser.error("--max-attempts must be at least 1")
     try:
+        if args.command == "exhausted":
+            return cmd_exhausted(args)
         return {"record": cmd_record, "context": cmd_context, "filter": cmd_filter}[args.command](args)
     except OSError as exc:
         print(f"loop_attempts: {exc}", file=sys.stderr)

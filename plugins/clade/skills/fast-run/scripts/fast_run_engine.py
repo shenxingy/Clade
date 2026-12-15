@@ -9,12 +9,12 @@ through these phases, each in its own worktree and branch, without a human:
   preparing  the project's env bootstrap command runs in the new worktree
   working    a worker (claude -p, codex exec or kimi -p) runs the task
   verifying  the DISPATCHER runs the task's verify command (worker reports are not evidence)
-  gate_wait  submitted and pushed; its pull request waits for a gate slot
+  gate_wait  submitted locally, waiting for a gate slot
   gating     the repository's full gate (ci-local.py --json, or a configured command)
   base_wait  the gate failed on named steps; the commit the branch was built on is gated
              once per run (fast_run_base.py): red on the same steps holds the task as
              blocked, reported once per red base, and anything else sends it back
-  landing    land-pr.py merges the pull request into the current default branch
+  landing    publish the gated commit, then land-pr.py merges the pull request into the current default branch
   merged     accepted in the ledger; dependents become ready, worktree removed
   blocked    needs a human (the reason and the unblock command are in blockers.md)
   failed     max_attempts attempts did not pass
@@ -45,6 +45,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -60,6 +61,7 @@ import fast_run_git as gitops
 import fast_run_ledger as ledgers
 import fast_run_plan as plans
 import fast_run_procs as procs
+import fast_run_quota as quota
 
 ACTIVE = ("queued", "preparing", "working", "verifying", "gate_wait", "gating", "base_wait", "landing")
 TERMINAL = ("merged", "blocked", "failed")
@@ -77,6 +79,10 @@ LAND_EXIT = {10: "the pull request is not open", 11: "the pull request is a draf
              17: "it conflicts with the current default branch", 18: "the forge refused the merge",
              19: "the forge never reported mergedAt", 20: "git or gh failed",
              21: "no allowed merge method", 22: "the repository's merge check failed"}
+# A git or gh failure (19, 20) that passes on its own: the forge answering 5xx, a timeout, a dropped
+# connection. Such a land waits like a refused merge (land_refused_minutes), not for three quick tries.
+TRANSIENT = re.compile(r"\bHTTP 5\d\d\b|status code:? 5\d\d\b|bad gateway|service unavailable|gateway time-?out"
+                       r"|internal server error|timed out|connection reset|could not resolve host|unexpected eof", re.I)
 
 
 def iso(ts: float | None = None) -> str:
@@ -158,6 +164,7 @@ class Engine(basecheck.BaseCheck):
         self.last_shed = 0.0
         self.host: dict[str, Any] = {}
         commands = self.settings.get("commands") or {}
+        self.usage = quota.Usage()
         self.commands = commands
         self.exes = agents.available(commands, self.settings["slots"])
         here = Path(__file__).absolute().parent
@@ -242,7 +249,7 @@ class Engine(basecheck.BaseCheck):
                 self.tick()
                 if self.on_tick:
                     self.on_tick(self)
-                if self.finished():
+                if self.finished() and not self.merged_after_block():
                     break
                 self.save()
                 if deadline is not None and time.time() > deadline:
@@ -465,6 +472,9 @@ class Engine(basecheck.BaseCheck):
         open_ = [r for r in cool if free.get(r, 0) > 0]
         if not open_:
             return None, f"a free slot on {', '.join(cool)}"
+        # Custom commands need not use the login of the CLI on PATH.
+        if len(open_) > 1 and not any(r in self.commands for r in open_):
+            open_ = self.usage.prefer(open_, self.env, now)
         current = t.get("runtime")
         if current in open_ and not (t["fail_streak"] >= 2 and len(open_) > 1):
             return current, ""
@@ -894,13 +904,12 @@ class Engine(basecheck.BaseCheck):
         t["submitted_head"], t["submitted_by"] = t["head"], session
         self.setphase(t, "gate_wait", gate=None)
         self.event(t["key"], "submitted", detail=f"{t['head'][:12]} by {session}")
-        self.publish(t, now)
 
     def publish(self, t: dict[str, Any], now: float) -> bool:
         """Push the branch and open (or reuse) its pull request. False when it must wait or retry."""
         wt = Path(t["worktree"])
         if t.get("pushed_head") != t["head"]:
-            state, detail = gitops.push(wt, self.remote, t["branch"], self.env)
+            state, detail = gitops.push(wt, self.remote, t["branch"], t["head"], self.env)
             if state == "rejected":
                 self.request_changes(t, "the push was rejected: the branch no longer contains what was pushed")
                 self.retry(t, "Your branch rewrote history that was already pushed, so the push was rejected:\n"
@@ -949,7 +958,7 @@ class Engine(basecheck.BaseCheck):
             gate_line = f"PARTIAL at `{t['head'][:12]}`, accepted by allow_partial"
             unverified = gate.get("unproven") or "lanes the gate could not run here"
         else:
-            gate_line, unverified = "pending", "the repository gate (running after this PR opened)"
+            raise ValueError("cannot publish without an accepted gate")
         owns = ", ".join(f"`{p}`" for p in spec.owns)
         added = t.get("owns_added") or []
         if added:
@@ -999,8 +1008,6 @@ class Engine(basecheck.BaseCheck):
         slots = int(self.settings["gate_slots"]) - self.gate_jobs()   # base gates hold slots too
         for t in self.state["tasks"].values():
             if t["phase"] != "gate_wait" or t["not_before"] > now:
-                continue
-            if not self.publish(t, now):
                 continue
             if slots <= 0:
                 t["waiting_for"] = "a free gate slot"
@@ -1078,8 +1085,7 @@ class Engine(basecheck.BaseCheck):
         verdict = result["verdict"]
         self.event(t["key"], "gated", detail=result["summary"])
         if verdict == "pass" or (verdict == "partial" and self.settings.get("allow_partial")):
-            self.publish(t, now)    # refresh the body with the gate's line
-            self.setphase(t, "landing", job=None, land_tries=0, land_refused_tries=0,
+            self.setphase(t, "landing", job=None, publish_pending=True, land_tries=0, land_refused_tries=0,
                           land_refused_since=None, land_refusals=0)
             return
         if verdict in ("fail", "flaky"):
@@ -1106,6 +1112,13 @@ class Engine(basecheck.BaseCheck):
             if t["phase"] != "landing" or t.get("job") or t["not_before"] > now:
                 continue
             wt = Path(t["worktree"])
+            # Keep transient push and forge retries here so they reuse the gate.
+            # Older runs already opened the PR before they entered landing.
+            if t.get("publish_pending") or not t.get("pr"):
+                if not self.publish(t, now):
+                    continue
+                t["publish_pending"] = False
+                t["waiting_for"] = None
             try:
                 pr = gitops.pr_state(self.gh, wt, t["pr"], self.env)
             except (gitops.GitError, ValueError) as exc:
@@ -1148,8 +1161,8 @@ class Engine(basecheck.BaseCheck):
             self.retry(t, f"The pull request could not merge: {meaning}.\n{fix}\n{tail}", abnormal=False, now=now,
                        failed="merge")
             return
-        if state == "exited" and rc == 18:
-            self.land_refused(t, tail, now)
+        if state == "exited" and (rc == 18 or (rc in (19, 20) and TRANSIENT.search(tail))):
+            self.land_refused(t, tail, now, transient=rc != 18)
             return
         # Refused lands are counted apart, so they never use up these three tries.
         tries = t["land_tries"] - int(t.get("land_refused_tries") or 0)
@@ -1159,10 +1172,11 @@ class Engine(basecheck.BaseCheck):
             return
         self.block(t, f"land-pr did not merge PR #{t['pr']}: {meaning}. {short(tail, 600)}", resume="landing")
 
-    def land_refused(self, t: dict[str, Any], tail: str, now: float) -> None:
-        """land-pr exit 18: the forge refused the merge. Usually that passes (a required check still
-        running, a review not yet given, a merge window), so land again with the same gate record,
-        waiting longer each time, and block only once the refusals outlast land_refused_minutes."""
+    def land_refused(self, t: dict[str, Any], tail: str, now: float, *, transient: bool = False) -> None:
+        """land-pr exit 18: the forge refused the merge, or (transient) 19/20 on a TRANSIENT error.
+        Usually that passes (a required check still running, a review not yet given, a merge window,
+        a 502), so land again with the same gate record, waiting longer each time, and block only
+        once the refusals outlast land_refused_minutes."""
         t["land_refused_tries"] = int(t.get("land_refused_tries") or 0) + 1
         t["land_refused_since"] = t.get("land_refused_since") or now
         t["land_refusals"] = refusals = int(t.get("land_refusals") or 0) + 1
@@ -1171,20 +1185,38 @@ class Engine(basecheck.BaseCheck):
         said = short(tail[-600:], 600) or "(no output)"
         elapsed = now - t["land_refused_since"]
         retry = now + delay <= t["land_refused_since"] + window   # 0 minutes: no delay fits
+        what = "a passing forge error (a 5xx, a timeout) stopped the merge of" if transient else "the forge refused to merge"
         # Every refusal is recorded with the numbers that decided it, the last one too, so a reader
         # (and the self-test) can check the window from this record instead of timing the host.
         self.event(t["key"], "land-refused", refusal=refusals, elapsed=elapsed, delay=delay,
-                   window=window, retry=retry,
+                   window=window, retry=retry, transient=transient,
                    detail=f"refusal {refusals}, " + (f"again in {delay:g} s" if retry else "blocking") + f": {said}")
         if retry:
             t["not_before"] = now + delay
-            t["waiting_for"] = (f"the forge refused to merge PR #{t['pr']} (refusal {refusals}); "
+            t["waiting_for"] = (f"{what} PR #{t['pr']} (refusal {refusals}); "
                                 f"landing again at {iso(now + delay)}")
             return
         minutes = elapsed / 60
-        self.block(t, f"the forge refused to merge PR #{t['pr']} {refusals} time(s) over {minutes:.1f} minutes "
+        self.block(t, f"{what} PR #{t['pr']} {refusals} time(s) over {minutes:.1f} minutes "
                       f"(land_refused_minutes is {self.settings.get('land_refused_minutes', 60):g}); its last "
                       f"answer: {said}", resume="landing")
+
+    def merged_after_block(self) -> bool:
+        """Before the run ends, read once more each pull request whose land blocked: the forge can
+        merge behind a 502 later than every land read it. A merge of the gated head is accepted, and
+        its dependents run, instead of the run ending with them waiting on a merged task."""
+        found = False
+        for t in self.state["tasks"].values():
+            if t["phase"] != "blocked" or t.get("resume_phase") != "landing" or not t.get("pr"):
+                continue
+            try:
+                pr = gitops.pr_state(self.gh, self.repo, t["pr"], self.env)
+            except (gitops.GitError, ValueError):
+                continue   # the forge is still down: the block stands, with its reason
+            if (pr.get("state") == "MERGED" or pr.get("mergedAt")) and pr.get("headRefOid") in (None, t["head"]):
+                self.merged(t, f"PR #{t['pr']} merged after its land blocked")
+                found = True
+        return found
 
     def merged(self, t: dict[str, Any], how: str) -> None:
         review = (f"merged by fast-run {self.run_id}: verify passed, the gate was "

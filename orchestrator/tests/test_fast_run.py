@@ -17,6 +17,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -83,8 +84,20 @@ def test_ci_local_accepts_the_dispatchers_command_line(monkeypatch):
     assert ns.json is True
 
 
+def help_run(argv: list[str]) -> subprocess.CompletedProcess:
+    # stdout goes to a file, not a pipe. Captured through a pipe on a loaded gate
+    # host (2026-12-09), claude's help exited 0 after 8,190 of its 22,432 bytes,
+    # cutting --model and --verbose; a rerun read it whole, and 60 piped runs at
+    # once here never cut it. Node writes a file synchronously, so whatever ended
+    # that output early, a file holds all of it.
+    with tempfile.TemporaryFile("w+") as out:
+        done = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+        out.seek(0)
+        return subprocess.CompletedProcess(argv, done.returncode, out.read(), done.stderr)
+
+
 def help_text(argv: list[str]) -> str:
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    out = help_run(argv)
     return out.stdout + out.stderr
 
 
@@ -118,9 +131,14 @@ def test_each_agent_cli_takes_the_flags_its_adapter_passes(runtime, tmp_path):
         pytest.skip(f"{runtime} is not installed here")
     flags = adapter_flags(runtime, tmp_path)
     assert flags, f"the {runtime} adapter passes no flags: the comparison below would prove nothing"
-    text = help_text(HELP[runtime])
+    out = help_run(HELP[runtime])
+    text = out.stdout + out.stderr
     missing = [f for f in flags if f not in text]
-    assert not missing, f"the installed {runtime} no longer documents {missing}"
+    # Say what was read, not only what was missing: this message is how the
+    # truncation in help_run was found.
+    assert not missing, (f"the installed {runtime} no longer documents {missing}; "
+                         f"{shutil.which(runtime)} exited {out.returncode} with "
+                         f"{len(out.stdout)}+{len(out.stderr)} bytes, starting: {text[:400]!r}")
 
 
 # ─── Settings ─────────────────────────────────────────────────────────

@@ -623,7 +623,7 @@ def strip_heredocs(command: str) -> str:
 # whole-second mtime match, so a mutation and its restore of the same length
 # within one second would otherwise run the stale one.
 _CONSUMERS = ("workflow-scorecard.py", "keep-sessions.py", "friction-rank.py",
-              "harness-usage.py")
+              "harness-usage.py", "context-census.py")
 
 
 def _self_test() -> int:

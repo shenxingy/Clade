@@ -57,10 +57,11 @@ Skips come in two kinds, and only one of them leaves the result intact:
              architecture, compared case-insensitively as GitHub does
              (`[self-hosted, macOS]`; proven on the machine that has it).
   unproven   a lane this runner cannot reproduce: a job using services:,
-             container:, strategy:, a reusable workflow, a defaults: other
-             than `run: shell: bash`, an env block scalar, a steps: block or a
-             job body it cannot parse; a runs-on: or job-level `if:` it cannot
-             evaluate; a step whose `if:` or `${{ }}` expression it cannot
+             container:, strategy:, a reusable workflow, a defaults: setting
+             anything but `run:` `shell: bash` and `working-directory`, an env
+             block scalar, a steps: block or a job body it cannot parse; a
+             runs-on: or job-level `if:` it cannot evaluate; a step whose
+             `if:`, working-directory or `${{ }}` expression it cannot
              evaluate; a step that needs a repository secret — declared,
              inherited from job or workflow env, or used in run: — which never
              runs here, because a tool run without it falls back to this
@@ -71,6 +72,11 @@ Skips come in two kinds, and only one of them leaves the result intact:
              non-secret `${{ }}` value runs with that variable unset, and its
              pass is unproven too. The hosted run executes these lanes; this
              run did not prove them, so a green here says nothing.
+
+A run step starts in its working-directory: its own, else the job's
+`defaults: run: working-directory`, else the workflow's, relative to the
+checkout as on GitHub (`${{ github.workspace }}` is the checkout). One that
+does not exist fails the step, as it does there.
 
 A step that exits non-zero is rerun once — same command, env and directory.
 Red again, it failed as it always did. Green the second time, it is FLAKY:
@@ -96,12 +102,12 @@ refuses the variable. Such a step runs without it: from the start when its
 text shows nvm, and once more when its output shows nvm's refusal of the job's
 prefix. That is not a flake rerun, so --no-rerun leaves it on, but a step that
 timed out is not run again. Its output says so, and the JSON lists each such
-step under `no_npm_prefix`. Two shapes still go wrong. A step that hides nvm's
-stderr and has no -e is not caught: it runs on whatever node is left. A step
-that loads nvm where its text does not show it (`run: ./ci/build.sh`, which
-sources nvm.sh) and is not safe to run twice fails here and passes on a
-runner: what its first attempt did before nvm refused (a `mkdir out`) is still
-there, so the second run fails on it, and so does the flake rerun.
+step under `no_npm_prefix`. For a literal shell entrypoint such as
+`./ci/build.sh` or `bash build.sh`, the runner also checks for a direct
+nvm.sh load in its setup lines before execution. This avoids rerunning a
+mkdir or silently using the wrong Node. Nested scripts, shell pipelines
+and dynamic paths still depend on seeing the refusal in the output. A retry
+resets runner files only, so other side effects of the first attempt remain.
 
 A job's actions/setup-python gets a venv made by the pythonX.Y on PATH its
 `python-version` names; with none here the job runs on this interpreter, and
@@ -115,9 +121,10 @@ their tracking refs, and the tracked and untracked changes; ignored files
 tree a job that edits files in place would show its edits to every job
 beside it. Each copied job gets its own python env and, under --clean-home,
 its own HOME, all removed at the end, and its lines print together when it
-ends. --jobs N caps how many run at once (default: every job, up to half the
-CPUs); --jobs 1 runs them one after another in the checkout itself, as
-before, and so does a checkout a copy cannot hold (not git, not its top
+ends. (--clean-home keeps PATH and the real PYTHONUSERBASE, so a `pip install
+--user` tool on PATH still imports its packages.) --jobs N caps how many run
+at once (default: every job, up to half the CPUs); --jobs 1 runs them one
+after another in the checkout itself, as before, and so does a checkout a copy cannot hold (not git, not its top
 level, submodules, Git LFS). The JSON names the choice (`jobs_at_once`,
 `workspace`, `workspace_why`) and each job's time (`job_seconds`); `seconds`
 is the run's wall clock.
@@ -140,6 +147,10 @@ a PR whose head it names with a pass verdict and no dirt. A --job run is not
 that record: `left_out` names each job a plain run would run, or report
 unproven, that it did not, and land-pr.py refuses such a record unless
 --allow-narrowed finds main fresh green (mainline-ci.py status).
+Every run, --json or not, saves that record as <git common dir>/clade-gate/
+<head>.json (gate_record.py): the path land-pr.py reads by default, and what
+create-pr and committer ask before a pull request's hosted CI sees the head. A
+dirty or --job run never replaces a record already there.
 
 Stdlib only — the syntax-check job installs no dependencies.
 """
@@ -152,6 +163,7 @@ import os
 import platform
 import re
 import shutil
+import site
 import subprocess
 import tempfile
 import sys
@@ -166,6 +178,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_local_runner as runner  # noqa: E402
+try:  # the record store; an install that predates it still gates
+    import gate_record  # noqa: E402
+except ImportError:
+    gate_record = None  # type: ignore[assignment]
 
 # ─── Workflow parsing ────────────────────────────────────────────────────────
 # Line-based, not a YAML parser: configs/scripts/ is stdlib-only and workflow
@@ -203,13 +219,9 @@ _SECRET_REF = re.compile(r"""\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]tok
 # `NAME: value` pairs of an env: block, at workflow, job and step depth.
 _ENV_PAIR_WORKFLOW = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$")
 _ENV_PAIR_JOB = re.compile(r"^      ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$")
-# `NAME: |` or `NAME: >-`: the value is the indented block below, which this
-# parser does not fold. Read as the indicator itself it set OPTS='>-' and the
-# run still reported pass, so such an env makes the job unproven instead.
-_BLOCK_SCALAR = re.compile(r"[|>][1-9]?[+-]?|[|>][+-]?[1-9]?")
 
 # Job-level keys whose semantics this runner does not reproduce. `defaults:`
-# is handled on its own (see _defaults_modelled), and `uses:` — a reusable
+# is handled on its own (see _run_defaults), and `uses:` — a reusable
 # workflow — names the workflow it calls rather than the key.
 _UNMODELLED_JOB_KEYS = frozenset({"strategy", "container", "services"})
 # Step-level keys likewise. A step-level `if:` used to be here and made the
@@ -266,7 +278,7 @@ class Job:
     # parser could not read (flow style, an indent it does not expect), and
     # must not be reported as a setup-only job — that is a reasoned skip.
     declares_steps: bool = False
-    # The children of a job-level `defaults:`, decided after the parse.
+    # The lines of a job-level `defaults:`, read by _run_defaults after the parse.
     defaults: list[str] | None = None
     # Job-level keys read at four spaces. A job with neither `runs-on:` nor
     # `uses:` is one whose body this parser did not read (keys at another
@@ -281,54 +293,10 @@ class Job:
         return self.name or self.id
 
 
-def _scalar(value: str) -> str:
-    """A one-line YAML scalar as the runner sees it: surrounding quotes removed,
-    a trailing comment dropped. `CI: '1'` is the string 1, not '1' with quotes —
-    which is what every env value here was until 2026-11."""
-    v = value.strip()
-    if v[:1] == "'":
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "'":
-                if v[i + 1:i + 2] == "'":       # '' is an escaped quote
-                    out.append("'")
-                    i += 2
-                    continue
-                return "".join(out)
-            out.append(v[i])
-            i += 1
-        return v                                # unterminated: leave it alone
-    if v[:1] == '"':
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "\\" and i + 1 < len(v):
-                out.append(v[i + 1])
-                i += 2
-                continue
-            if v[i] == '"':
-                return "".join(out)
-            out.append(v[i])
-            i += 1
-        return v
-    return re.sub(r"(^|\s)#.*$", "", v).strip()
-
-
-def _is_block_scalar(value: str) -> bool:
-    return bool(_BLOCK_SCALAR.fullmatch(_scalar(value)))
-
-
-def _defaults_modelled(lines: list[str]) -> bool:
-    """True when a `defaults:` block says only `run: shell: bash`, which is what
-    this runner already does (`bash -eo pipefail`, GitHub's own bash flags).
-    Anything else — a working-directory, another shell, flow style — moves or
-    reinterprets every step, and dropping it silently runs them in the wrong
-    place, so that job is unproven."""
-    pairs = []
-    for ln in lines:
-        key, _, value = ln.strip().partition(":")
-        pairs.append((len(ln) - len(ln.lstrip()), key.strip(), _scalar(value)))
-    return (len(pairs) == 2 and pairs[0][1:] == ("run", "")
-            and pairs[1][1:] == ("shell", "bash") and pairs[1][0] > pairs[0][0])
+# YAML scalars and `defaults: run:` blocks: ci_local_runner.py (YAML fragments).
+_scalar = runner.scalar
+_is_block_scalar = runner.is_block_scalar
+_run_defaults = runner.run_defaults
 
 
 def _job_header(raw: str) -> tuple[str, str]:
@@ -606,15 +574,26 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 current.condition = value
 
     close_step()
-    if workflow_defaults is not None and not _defaults_modelled(workflow_defaults):
-        # `defaults: run: working-directory/shell` moves or reinterprets every
-        # step. Dropping it silently runs them in the wrong place.
-        workflow_unmodelled.append("workflow-level defaults")
+    workflow_run: dict[str, str] = {}
+    if workflow_defaults is not None:
+        parsed = _run_defaults(workflow_defaults)
+        if parsed is None:
+            workflow_unmodelled.append("workflow-level defaults")
+        else:
+            workflow_run = parsed
     tier = runner.tag_tier(on_block, workflow_triggers(on_block))
     for job in jobs:
         job.tag_tier = tier
-        if job.defaults is not None and not _defaults_modelled(job.defaults):
-            job.unmodelled.append("defaults")
+        job_run: dict[str, str] = {}
+        if job.defaults is not None:
+            parsed = _run_defaults(job.defaults)
+            if parsed is None:
+                job.unmodelled.append("defaults")
+            else:
+                job_run = parsed
+        # The most specific default wins, setting by setting: a job's own
+        # `shell: bash` keeps its workflow's working-directory.
+        default_dir = job_run.get("working-directory", workflow_run.get("working-directory"))
         if job.declares_steps and not job.steps:
             job.unmodelled.append("a steps: block it could not parse")
         if not job.keys & {"runs-on", "uses"}:
@@ -624,6 +603,9 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             # Workflow env < job env < step env, the precedence GitHub applies.
             st.inherited = frozenset((workflow_env.keys() | job.env.keys()) - st.env.keys())
             st.env = {**workflow_env, **job.env, **st.env}
+            # A step's own working-directory beats every default.
+            if st.working_directory is None:
+                st.working_directory = default_dir
     return jobs, on_block
 
 
@@ -796,6 +778,9 @@ def plan_step(step: Step) -> StepPlan:
         if not verdict:
             # GitHub skips it on a passing run too: nothing is left unproven.
             return StepPlan(False, f"if: {cond} is false on the success path")
+    if step.working_directory and runner.workdir_unknowable(step.working_directory):
+        return StepPlan(False, f"working-directory {step.working_directory[:60]} uses a GitHub "
+                               "expression that cannot be evaluated locally", unproven=True)
     # Written for a VM deleted after the job (sudo, docker image prune -a): on
     # this host it deleted 316 GB of images. Setup-only skips prove nothing less.
     mutation = None if _ALLOW_HOST_MUTATION else runner.host_mutation(step.run)
@@ -979,7 +964,19 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             continue
         assert step.run is not None
 
-        cwd = repo / step.working_directory if step.working_directory else repo
+        cwd = runner.step_cwd(step.working_directory, repo)
+        if not cwd.is_dir():
+            # GitHub fails the step before it starts ("An error occurred trying
+            # to start process … with working directory"). Handed to Popen, it
+            # raised FileNotFoundError and the whole run died with a traceback.
+            why = (f"working-directory {step.working_directory} does not exist ({cwd}); "
+                   "GitHub fails the step the same way")
+            if echo:
+                say(f"    · {step.display} … FAILED (no working-directory {step.working_directory})")
+            result.steps.append(StepResult(step.display, "fail", 0.0, 1, reason=why,
+                                           command=step.run))
+            result.status = "fail"
+            break
         env = dict(os.environ)
         if home:
             # A hosted runner has no ~/.claude, no installed skills, no agents,
@@ -992,6 +989,11 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             env["HOME"] = str(home)
             env["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
             env["XDG_CACHE_HOME"] = str(home / ".cache")
+            # PATH is kept, so a `pip install --user` tool (~/.local/bin/mypy)
+            # still runs, but its packages sit in a user site that follows HOME:
+            # it crashed with ModuleNotFoundError here and nowhere else. Keep the
+            # real user base (this process's HOME); the workflow env below wins.
+            env["PYTHONUSERBASE"] = site.getuserbase()
         # The runner's order: workflow and job env < $GITHUB_ENV < the step's own env.
         env.update(files.env)
         for key, value in step.env.items():
@@ -1184,7 +1186,9 @@ def main() -> int:
     ap.add_argument("--clean-home", action="store_true",
                     help="Run every step with HOME pointed at an empty directory, "
                          "so a step that passes only because this machine has "
-                         "~/.claude installed fails here instead of on the runner.")
+                         "~/.claude installed fails here instead of on the runner. "
+                         "PATH and the real PYTHONUSERBASE are kept, so a pip --user "
+                         "tool on PATH still imports; neither is hidden.")
     ap.add_argument("--json", action="store_true", help="Machine-readable result.")
     # On by default since the report-only week (2026-11-06 to 11-13) ended.
     # --no-strict is that week's exit code, for a caller that keys on exit 0.
@@ -1324,89 +1328,91 @@ def main() -> int:
         verdict = "pass"
     exit_code = 1 if failed else (2 if verdict != "pass" and args.strict else 0)
 
-    if args.json:
-        json.dump(
+    record = {
+        "repo": str(repo),
+        "platform": local_platform(),
+        # pass | partial | flaky | none | fail. PARTIAL: nothing that
+        # ran failed, and each lane in `unproven` was not proven here.
+        # FLAKY: each step in `flaky` failed, then passed on its one
+        # rerun. NONE: no job ran at all. Only `pass` is green.
+        "verdict": verdict,
+        # The commit this run judged, and whether the tree held more
+        # than it: a gate record for land-pr.py (see the docstring).
+        "head": head,
+        "dirty": dirty,
+        # Jobs a plain run covers that --job left out: not a gate.
+        "left_out": left_out,
+        "exit": exit_code,
+        "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # /green's report contract asks how long the whole thing took.
+        # A stated field with no way to obtain it gets omitted or invented.
+        # The wall clock: with jobs at once it is not their sum.
+        "seconds": round(wall, 1),
+        "job_seconds": [{"job": r.job.display, "workflow": r.job.workflow,
+                         "seconds": round(r.seconds, 1)} for r in ran],
+        # How many ran at once, and where: "clone" (each its own copy)
+        # or "in place", with workspace_why saying why.
+        "jobs_at_once": spaces.at_once,
+        "workspace": spaces.kind,
+        "workspace_why": spaces.why,
+        # Each step's limit: --timeout, or the load-scaled default.
+        "step_timeout": step_timeout,
+        # Jobs that ran with no step failing — as before. Those that
+        # also skipped an unproven step are named again in `partial`.
+        "passed": [r.job.display for r in ran if r.status == "pass"],
+        "partial": [r.job.display for r in ran
+                    if r.status == "pass" and r.unproven_steps],
+        "unproven": [
+            {"job": ln.job.display, "workflow": ln.job.workflow,
+             "step": ln.step, "reason": ln.reason}
+            for ln in lanes
+        ],
+        "skipped": [{"job": r.job.display, "reason": r.reason, "unproven": r.unproven}
+                    for r in skipped],
+        # Steps not run because they change the host; a gate among them
+        # is in `unproven` too. --allow-host-mutation runs them.
+        "skipped_unsafe": [{"job": r.job.display, "workflow": r.job.workflow,
+                            "step": s.name, "reason": s.reason, "unproven": s.unproven}
+                           for r in ran for s in r.steps if s.unsafe],
+        # Its job still counts as passed above, and the run is not
+        # green. The first attempt's output is the flake's evidence.
+        "flaky": [
+            {"job": r.job.display, "workflow": r.job.workflow, "step": s.name,
+             "first_exit": s.first_exit, "first_output_tail": s.first_output_tail}
+            for r, s in flaky
+        ],
+        # Jobs whose setup-python names a Python this host lacks: they
+        # ran on this one, which can fail or pass for that alone.
+        "other_python": [{"job": r.job.display, "workflow": r.job.workflow, "why": r.python_note}
+                         for r in ran if r.python_note],
+        # Steps that ran without the job's npm prefix: they use nvm.
+        "no_npm_prefix": [{"job": r.job.display, "workflow": r.job.workflow,
+                           "step": s.name, "why": s.npm_note}
+                          for r in ran for s in r.steps if s.npm_note],
+        "failed": [
             {
-                "repo": str(repo),
-                "platform": local_platform(),
-                # pass | partial | flaky | none | fail. PARTIAL: nothing that
-                # ran failed, and each lane in `unproven` was not proven here.
-                # FLAKY: each step in `flaky` failed, then passed on its one
-                # rerun. NONE: no job ran at all. Only `pass` is green.
-                "verdict": verdict,
-                # The commit this run judged, and whether the tree held more
-                # than it: a gate record for land-pr.py (see the docstring).
-                "head": head,
-                "dirty": dirty,
-                # Jobs a plain run covers that --job left out: not a gate.
-                "left_out": left_out,
-                "exit": exit_code,
-                "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                # /green's report contract asks how long the whole thing took.
-                # A stated field with no way to obtain it gets omitted or invented.
-                # The wall clock: with jobs at once it is not their sum.
-                "seconds": round(wall, 1),
-                "job_seconds": [{"job": r.job.display, "workflow": r.job.workflow,
-                                 "seconds": round(r.seconds, 1)} for r in ran],
-                # How many ran at once, and where: "clone" (each its own copy)
-                # or "in place", with workspace_why saying why.
-                "jobs_at_once": spaces.at_once,
-                "workspace": spaces.kind,
-                "workspace_why": spaces.why,
-                # Each step's limit: --timeout, or the load-scaled default.
-                "step_timeout": step_timeout,
-                # Jobs that ran with no step failing — as before. Those that
-                # also skipped an unproven step are named again in `partial`.
-                "passed": [r.job.display for r in ran if r.status == "pass"],
-                "partial": [r.job.display for r in ran
-                            if r.status == "pass" and r.unproven_steps],
-                "unproven": [
-                    {"job": ln.job.display, "workflow": ln.job.workflow,
-                     "step": ln.step, "reason": ln.reason}
-                    for ln in lanes
-                ],
-                "skipped": [{"job": r.job.display, "reason": r.reason, "unproven": r.unproven}
-                            for r in skipped],
-                # Steps not run because they change the host; a gate among them
-                # is in `unproven` too. --allow-host-mutation runs them.
-                "skipped_unsafe": [{"job": r.job.display, "workflow": r.job.workflow,
-                                    "step": s.name, "reason": s.reason, "unproven": s.unproven}
-                                   for r in ran for s in r.steps if s.unsafe],
-                # Its job still counts as passed above, and the run is not
-                # green. The first attempt's output is the flake's evidence.
-                "flaky": [
-                    {"job": r.job.display, "workflow": r.job.workflow, "step": s.name,
-                     "first_exit": s.first_exit, "first_output_tail": s.first_output_tail}
-                    for r, s in flaky
-                ],
-                # Jobs whose setup-python names a Python this host lacks: they
-                # ran on this one, which can fail or pass for that alone.
-                "other_python": [{"job": r.job.display, "workflow": r.job.workflow, "why": r.python_note}
-                                 for r in ran if r.python_note],
-                # Steps that ran without the job's npm prefix: they use nvm.
-                "no_npm_prefix": [{"job": r.job.display, "workflow": r.job.workflow,
-                                   "step": s.name, "why": s.npm_note}
-                                  for r in ran for s in r.steps if s.npm_note],
-                "failed": [
-                    {
-                        "job": r.job.display,
-                        "workflow": r.job.workflow,
-                        "step": (r.failed_step.name if r.failed_step else ""),
-                        # The rerun's exit code when there was one; first_exit
-                        # is the first attempt's, null when it was not rerun
-                        # (a timeout, or --no-rerun).
-                        "exit_code": (r.failed_step.exit_code if r.failed_step else 0),
-                        "first_exit": (r.failed_step.first_exit if r.failed_step else None),
-                        # e.g. a timeout, or env the step ran without.
-                        "reason": (r.failed_step.reason if r.failed_step else ""),
-                        "command": (r.failed_step.command if r.failed_step else ""),
-                        "output_tail": (r.failed_step.output_tail if r.failed_step else ""),
-                    }
-                    for r in failed
-                ],
-            },
-            sys.stdout, indent=2,
-        )
+                "job": r.job.display,
+                "workflow": r.job.workflow,
+                "step": (r.failed_step.name if r.failed_step else ""),
+                # The rerun's exit code when there was one; first_exit
+                # is the first attempt's, null when it was not rerun
+                # (a timeout, or --no-rerun).
+                "exit_code": (r.failed_step.exit_code if r.failed_step else 0),
+                "first_exit": (r.failed_step.first_exit if r.failed_step else None),
+                # e.g. a timeout, or env the step ran without.
+                "reason": (r.failed_step.reason if r.failed_step else ""),
+                "command": (r.failed_step.command if r.failed_step else ""),
+                "output_tail": (r.failed_step.output_tail if r.failed_step else ""),
+            }
+            for r in failed
+        ],
+    }
+    # Saved for its head under <git common dir>/clade-gate/, where land-pr.py,
+    # create-pr and committer look (gate_record.py). It never fails the run.
+    saved = gate_record.save(repo, record) if gate_record else "no gate record saved: gate_record.py is missing"
+    if args.json:
+        print(f"ci-local: {saved}", file=sys.stderr)
+        json.dump(record, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return exit_code
 
@@ -1450,6 +1456,7 @@ def main() -> int:
         summary += f", {len(flaky)} step(s) flaky"
     prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: "}.get(verdict, "")
     print(f"ci-local: {prefix}{summary}")
+    print(f"  {saved}")
     if left_out:
         print(f"  left out by --job: {len(left_out)} job(s) a plain run covers ({', '.join(left_out)}). Not the "
               "gate: land-pr.py refuses this record unless --allow-narrowed finds main fresh green")

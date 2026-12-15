@@ -464,10 +464,13 @@ jq -e '.hooks.SessionStart[] | select(.matcher=="startup|clear|fork")' "$SETTING
   || fail "SessionStart baseline still covers startup|clear|fork"
 
 # ─── type:prompt hooks must carry statusMessage ──────────────────────
-# Without it Claude Code renders the hook's ENTIRE prompt into the UI. The
-# rule was written down in 2026-04 and violated anyway by precompact-state-save,
-# whose prompt is ~900 chars — dumped at the exact moment context is scarce and
-# the user is least able to absorb it. Prose did not hold the line; this does.
+# Without it Claude Code renders the entire prompt in the UI.
+jq -e '[.hooks[][] | .hooks[] | .id] |
+  (index("precompact-state-save") == null and index("doc-align-check") == null
+   and index("precompact-script") != null and index("post-compact-reinject") != null)' \
+  "$SETTINGS" >/dev/null 2>&1 \
+  && pass "only the working compaction pair remains wired" \
+  || fail "only the working compaction pair remains wired"
 _missing=$(jq -r '
   .hooks | to_entries[] as $ev
   | $ev.value[]?.hooks[]?
@@ -508,6 +511,34 @@ if grep -qF 'all user tasks are complete' <<< "$_stop_prompt"; then
 else
   pass "stop-completeness-check does not ask whether the user's whole goal is done"
 fi
+# The one exception to "waiting on the user is a correct stop": the user
+# already handed over a whole batch (按推荐的来, 全部处理, "do all of them") and
+# the turn ends asking whether to continue, which item is next, approval for a
+# reversible step of it (a dev deploy, merging its own green PR), or names a
+# teammate as approver. The same lesson recurred across eight repositories'
+# memories after the prose rules ("Land it", "climb the ladder") existed, and
+# this hook, the one enforcement point, waved every such stop through. Only the
+# exception is narrowed: irreversible, production or public steps, credentials,
+# spending and messages to people stay correct stops, as does the same question
+# without a prior bulk authorization (labelled cases in the eval above).
+# Measured with that eval on Haiku 4.5, 3 reps (2026-12-08): the previous
+# prompt let 15 of 15 judgements on bulk-authorized continue/approve stops
+# through; this one 0 of 15, while letting through all 18 on the carve-out and
+# no-authorization stops and keeping the original 51 correct (84 of 84). A
+# review rerun, 2 reps with five more cases on the batch's edges (33 cases now),
+# got 64 of 66: both misses let a bulk-authorized stop through, the lenient side.
+assert_contains "$_stop_prompt" 'the user already authorized the work in bulk' \
+  "stop-completeness-check sends back a stop that asks to continue a batch the user already authorized"
+assert_contains "$_stop_prompt" '按推荐的来' \
+  "stop-completeness-check recognizes a Chinese bulk authorization"
+assert_contains "$_stop_prompt" 'go with your recommendation' \
+  "stop-completeness-check recognizes an English bulk authorization"
+assert_contains "$_stop_prompt" 'names a teammate as the approver' \
+  "stop-completeness-check sends back a stop that hands an authorized batch to a teammate to approve"
+assert_contains "$_stop_prompt" 'A bulk authorization never covers an irreversible step, a production or public release, deleting data, credentials or secrets, spending money, or sending a message to a person' \
+  "stop-completeness-check keeps irreversible, production, credential and messaging questions as correct stops"
+assert_contains "$_stop_prompt" 'If unsure, it is MET.' \
+  "stop-completeness-check still defaults to letting the stop through"
 
 
 # ─── 5. lib/runtime-dir.sh — per-user scratch root ───────────────────
@@ -642,6 +673,9 @@ section "stop-check does not nag while subagents are writing"
 # The 2026-09-02 audit session took 76 stop-hook interrupts while ten agents
 # were mid-write, refused all 76 because committing an agent's half-finished
 # files would be wrong, and got nothing but noise. These pin the fix.
+# A worker marker inherited from a dispatching runner would silence the hook
+# (case 6), so the cases that expect a block run without it.
+unset CLADE_WORKER_TASK_ID
 
 SC_HOME="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck.XXXXXX")"
 SC_REPO="$(mktemp -d "${TMPDIR:-/tmp}/clade-stopcheck-repo.XXXXXX")"
@@ -659,8 +693,8 @@ SC_AGENTS="$SC_HOME/.claude/projects/slug/$SC_SESSION/subagents/workflows/wf_x"
 mkdir -p "$SC_AGENTS"
 
 sc_run() {
-  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" bash "$STOP_CHECK" 2>&1 )
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 }
 
 # 1. A freshly-written agent transcript means work is in flight.
@@ -681,8 +715,8 @@ assert_contains "$out" "uncommitted change" "names the dirt it found"
 # 3. The escape hatch really disables it.
 echo '{}' > "$SC_AGENTS/agent-abc.jsonl"   # fresh again: only the flag should matter
 rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-out=$( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+out=$( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 rc=$?
 assert_eq "$rc" "2" "STOP_CHECK_AGENT_IDLE_S=0 restores the unconditional check"
 
@@ -694,8 +728,8 @@ touch -d '1 hour ago' "$SC_REPO/.claude/sessions/$SC_SESSION.baseline" 2>/dev/nu
   || touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || echo 200001010000)" "$SC_REPO/.claude/sessions/$SC_SESSION.baseline"
 printf '## RESOLVED 2026-10-22 — nothing open\n' > "$SC_REPO/.claude/blockers.md"
 rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-out=$( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+out=$( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 assert_not_contains "$out" "integer expression expected" "a blockers file with no open blocker counts as zero"
 assert_not_contains "$out" "blocker(s) recorded" "and is not reported as a blocker"
 
@@ -709,8 +743,8 @@ printf '%s\n' "$OTHER" > "$SC_REPO/.claude/blockers.md"
 printf '%s\n' "$OTHER" > "$SC_REPO/.claude/sessions/$SC_SESSION.blockers"   # open at session start
 sc_run_idle() {
   rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
-  ( cd "$SC_REPO" && printf '%s' "{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" \
-      | HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" 2>&1 )
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 bash "$STOP_CHECK" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
 }
 out=$(sc_run_idle)
 assert_not_contains "$out" "blocker(s) recorded" "another session's open blocker is not reported as this session's"
@@ -728,6 +762,38 @@ printf '%s' "{\"session_id\":\"$SC_SESSION-b\"}" \
   | CLAUDE_PROJECT_DIR="$SC_REPO" bash "$REPO_ROOT/configs/hooks/session-baseline.sh"
 assert_eq "$(cat "$SC_REPO/.claude/sessions/$SC_SESSION-b.blockers" 2>/dev/null)" "$OTHER"$'\n'"$MINE" \
   "session-baseline snapshots the open blocker headings, sorted"
+
+# 6. A dispatched worker (CLADE_WORKER_TASK_ID set) is never blocked: it is
+#    headless, its runner owns delivery, and Kimi turns exit 2 into a
+#    continuation that can push a "do not commit" worker to commit (TODO T3819).
+#    Same tree as case 5: new dirt and a new blocker, so it blocks without it.
+# The payload goes in as a here-string, never `printf | hook`: the worker
+# return exits before reading stdin, so printf could write into a closed pipe,
+# take SIGPIPE, and under pipefail rc read 141 instead of the hook's 0 (3 of 48
+# suite runs and 134 of 2,000 isolated runs on a loaded 32-core host,
+# 2026-12-08; here-string: 0 of 2,000). Every stop-check runner above does the same.
+sc_run_worker() {   # $1 = hook to run
+  rm -f "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts"
+  ( cd "$SC_REPO" && HOME="$SC_HOME" CLAUDE_PROJECT_DIR="$SC_REPO" STOP_CHECK_AGENT_IDLE_S=0 \
+        CLADE_WORKER_TASK_ID="batch-20261208-1" bash "$1" \
+      <<<"{\"session_id\":\"$SC_SESSION\",\"stop_hook_active\":false}" 2>&1 )
+}
+out=$(sc_run_idle); rc=$?
+assert_eq "$rc" "2" "control: without the worker marker this tree blocks"
+out=$(sc_run_worker "$STOP_CHECK"); rc=$?
+assert_eq "$rc" "0" "a dispatched worker's stop is allowed"
+assert_eq "$out" "" "and gets no block, continuation or message"
+assert_eq "$(ls "$SC_REPO/.claude/sessions/$SC_SESSION.stop_attempts" 2>/dev/null)" "" \
+  "and spends no circuit-breaker attempt"
+# Mutation: with the early return removed the worker is blocked again.
+SC_MUT="$SC_HOME/stop-check-mutant.sh"
+sed 's/^if \[\[ -n "\${CLADE_WORKER_TASK_ID:-}" \]\]; then$/if false; then/' "$STOP_CHECK" > "$SC_MUT"
+if cmp -s "$STOP_CHECK" "$SC_MUT"; then
+  fail "mutant: the worker early return was not found in stop-check.sh" "anchor moved"
+else
+  out=$(sc_run_worker "$SC_MUT"); rc=$?
+  assert_eq "$rc" "2" "mutant without the worker early return blocks the worker again"
+fi
 
 rm -rf "$SC_HOME" "$SC_REPO"
 
@@ -871,6 +937,12 @@ assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a path with a quote in it still pro
 LCG_JSON=$(python3 -c 'import json;print(json.dumps({"tool_name":"Write","tool_input":{"file_path":"/tmp/pyproject.toml","content":"[tool.ruff]\nignore=[\"ALL\"]"}}))')
 LCG_OUT=$(printf '%s' "$LCG_JSON" | bash "$LCG" 2>/dev/null)
 assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a [tool.ruff] section in pyproject.toml is denied"
+# The section at the top of a file past the 64 KiB pipe buffer: `echo
+# "$NEW_CONTENT" | grep -q` under pipefail took SIGPIPE on the lines after the
+# match and allowed the write (the two-line case above could too, rarely).
+LCG_JSON=$(python3 -c 'import json;print(json.dumps({"tool_name":"Write","tool_input":{"file_path":"/tmp/pyproject.toml","content":"[tool.ruff]\n" + "x = 1\n" * 20000}}))')
+LCG_OUT=$(bash "$LCG" <<<"$LCG_JSON" 2>/dev/null)
+assert_eq "$(lcg_denied "$LCG_OUT")" "deny" "a [tool.ruff] section atop a 120 KB pyproject.toml is denied"
 
 LCG_OUT=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/app.py"}}' | bash "$LCG" 2>/dev/null)
 if [[ -z "$LCG_OUT" ]]; then
@@ -882,7 +954,7 @@ fi
 # Every Edit|Write hook must agree on where the path lives, or the next one
 # written by copying a neighbour inherits whichever shape it copied.
 LCG_TOPLEVEL=0
-for h in post-edit-check doc-align-check linter-config-guard rule-injector skill-suggest; do
+for h in post-edit-check linter-config-guard rule-injector skill-suggest; do
   f="$REPO_ROOT/configs/hooks/$h.sh"
   [[ -f "$f" ]] || continue
   grep -q "tool_input" "$f" || LCG_TOPLEVEL=$((LCG_TOPLEVEL+1))
@@ -1044,7 +1116,7 @@ else
   fail "sync-push refuses to commit a tree carrying conflict markers" \
        "commits went 1 -> $SP_N; output: $SP_OUT"
 fi
-if printf '%s' "$SP_OUT" | grep -q "conflict markers"; then
+if grep -q "conflict markers" <<<"$SP_OUT"; then
   pass "sync-push says WHY it refused"
 else
   fail "sync-push says WHY it refused" "output did not name conflict markers: $SP_OUT"
@@ -1086,11 +1158,19 @@ printf 'SYNC_BACKEND=nfs\nSYNC_DIR=%s\n' "$PV_DIR" > "$PV_HOME/.claude/.sync-con
   printf '# rules\n' > CLAUDE.md
   git add -A; git -c core.hooksPath=/dev/null commit -qm base
 ) >/dev/null 2>&1
+# A read-only match on one line says nothing about a second command.
+permission_hook="$REPO_ROOT/configs/hooks/permission-request.sh"
+assert_contains "$(bash "$permission_hook" <<<'{"tool_name":"Bash","tool_input":{"command":"git status"}}')" \
+  '"allow"' "a read-only permission request still matches"
+assert_eq "$(bash "$permission_hook" <<<'{"tool_name":"Bash","tool_input":{"command":"git status\necho next"}}')" "" \
+  "a multiline request stays with the user"
 printf '/Users/u/Code/_local/persona\n' > "$PV_HOME/.claude/private-projects"
 printf '# literal strings, one per line\nPERSONA-NAME\n' > "$PV_HOME/.claude/private-keywords"
 printf '{"project":"/home/u/work","rule_text":"work row 2"}\n{"project":"/Users/u/Code/_local/persona","rule_text":"private row"}\n' \
   >> "$PV_DIR/corrections/cross-project-rules.jsonl"
 printf -- '- a rule that names PERSONA-NAME\n' >> "$PV_DIR/CLAUDE.md"
+# An early match must survive more than one pipe buffer of later additions.
+awk 'BEGIN { for (i=0;i<20000;i++) print "ordinary trailing content",i }' >> "$PV_DIR/CLAUDE.md"
 printf 'ordinary note\n' > "$PV_DIR/memory/note.md"
 PV_ERR=$(HOME="$PV_HOME" bash "$REPO_ROOT/configs/scripts/sync-push.sh" 2>&1 >/dev/null || true)
 PV_LOG=$(cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null)
@@ -1105,7 +1185,7 @@ if grep -q 'private row' "$PV_DIR/corrections/cross-project-rules.jsonl"; then
 else
   pass "privacy: the row is gone from the log's working copy too"
 fi
-if (cd "$PV_DIR" && git show HEAD:CLAUDE.md 2>/dev/null) | grep -q 'PERSONA-NAME'; then
+if grep -q 'PERSONA-NAME' <<<"$(cd "$PV_DIR" && git show HEAD:CLAUDE.md 2>/dev/null)"; then
   fail "privacy: a file carrying a private keyword is withheld from the commit" "it was committed"
 else
   pass "privacy: a file carrying a private keyword is withheld from the commit"
@@ -1115,7 +1195,7 @@ if grep -q 'PERSONA-NAME' "$PV_DIR/CLAUDE.md"; then
 else
   fail "privacy: the withheld file is left in place, not discarded" "its change is gone"
 fi
-if (cd "$PV_DIR" && git show HEAD:memory/note.md 2>/dev/null) | grep -q 'ordinary note'; then
+if grep -q 'ordinary note' <<<"$(cd "$PV_DIR" && git show HEAD:memory/note.md 2>/dev/null)"; then
   pass "privacy: unrelated files in the same sync still commit"
 else
   fail "privacy: unrelated files in the same sync still commit" "memory/note.md missing"
@@ -1132,7 +1212,7 @@ rm -f "$PV_HOME/.claude/private-projects" "$PV_HOME/.claude/private-keywords"
 printf '{"project":"/Users/u/Code/_local/persona","rule_text":"private row 2"}\n' \
   >> "$PV_DIR/corrections/cross-project-rules.jsonl"
 HOME="$PV_HOME" bash "$REPO_ROOT/configs/scripts/sync-push.sh" >/dev/null 2>&1 || true
-if (cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null) | grep -q 'private row 2'; then
+if grep -q 'private row 2' <<<"$(cd "$PV_DIR" && git show HEAD:corrections/cross-project-rules.jsonl 2>/dev/null)"; then
   pass "privacy control: without a registry the row would have been pushed"
 else
   fail "privacy control: without a registry the row would have been pushed" "the control did not commit it"
@@ -1159,7 +1239,7 @@ fi
 RI_BAD=""
 for f in "$REPO_ROOT"/configs/rules/*.md; do
   [ -f "$f" ] || continue
-  head -12 "$f" | grep -qE '^paths:' || RI_BAD="$RI_BAD $(basename "$f")"
+  grep -qE '^paths:' <<<"$(head -12 "$f")" || RI_BAD="$RI_BAD $(basename "$f")"
 done
 if [[ -z "$RI_BAD" ]]; then
   pass "every rule file declares paths: (without it the hook ignores the file)"
@@ -1186,11 +1266,17 @@ cp "$REPO_ROOT/configs/rules/shell-scripts.md" "$RI_PROJ/.claude/rules/"
 RI_OUT=$(printf '{"tool_input":{"file_path":"%s/tests/test-probe.sh"},"session_id":"ri-%s"}' \
   "$RI_PROJ" "$RANDOM$$" \
   | CLAUDE_PROJECT_DIR="$RI_PROJ" bash "$REPO_ROOT/configs/hooks/rule-injector.sh" 2>&1)
-if printf '%s' "$RI_OUT" | grep -q "additionalContext"; then
+RI_RC=$?
+# Matched in the shell, not by a grep child: a gate on 2026-12-08 failed here
+# with len=1553, the exact length of the correct output, so the hook had
+# answered and only the check failed. Not reproduced since (0 of 4,800 isolated
+# probes, 0 of 96 suite runs); the failure line now carries the rc and the
+# output on one line, since the old one showed only "out=[{".
+if [[ "$RI_OUT" == *'"additionalContext"'* ]]; then
   pass "a shipped rule file injects when its paths: glob matches"
 else
   fail "a shipped rule file injects when its paths: glob matches" \
-       "len=${#RI_OUT} out=[${RI_OUT:0:160}]"
+       "rc=$RI_RC len=${#RI_OUT} out=[$(tr '\n' ' ' <<<"${RI_OUT:0:240}")]"
 fi
 # Dedup: the same session must not be injected twice.
 RI_SESS="ri-dedup-$RANDOM$$"
@@ -1227,27 +1313,45 @@ section "memory-sync pushes after a Bash call into a synced dir"
 MS_HOME="$(mktemp -d "${TMPDIR:-/tmp}/clade-msync.XXXXXX")"
 mkdir -p "$MS_HOME/.claude/scripts" "$MS_HOME/.claude/skills/demo"
 : > "$MS_HOME/.claude/.sync-config"
-printf '#!/usr/bin/env bash\ntouch "%s/pushed"\n' "$MS_HOME" > "$MS_HOME/.claude/scripts/sync-push.sh"
+# The marker is named for the call that ran the stub (MS_CALL, inherited through
+# the hook), so a stub still running late from an earlier call under load cannot
+# mark a later call as having pushed.
+printf '#!/usr/bin/env bash\ntouch "%s/pushed.${MS_CALL:-none}"\n' "$MS_HOME" > "$MS_HOME/.claude/scripts/sync-push.sh"
 chmod +x "$MS_HOME/.claude/scripts/sync-push.sh"
-ms_run() {   # HOOK JSON -> sets ms_rc, ms_err; waits briefly for the backgrounded stub
-  rm -f "$MS_HOME/pushed"
-  ms_err=$(printf '%s' "$2" | HOME="$MS_HOME" bash "$1" 2>&1 >/dev/null); ms_rc=$?
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
+ms_run() {   # HOOK JSON -> sets ms_rc, ms_err; a new MS_CALL names this call's marker
+  MS_CALL=$((${MS_CALL:-0} + 1))
+  # A here-string, not printf | hook: memory-sync.sh exits before reading stdin
+  # when no .sync-config exists, so the writer could take SIGPIPE and, under
+  # pipefail, ms_rc read 141 instead of the hook's own 0 (6 of 3,000 runs).
+  ms_err=$(MS_CALL=$MS_CALL HOME="$MS_HOME" bash "$1" <<<"$2" 2>&1 >/dev/null); ms_rc=$?
 }
-ms_pushed() { [[ -f "$MS_HOME/pushed" ]] && echo yes || echo no; }
+# yes once this call's backgrounded stub has run. A push is waited for up to 15 s,
+# since a loaded host can start the stub late; "no" is decided after 2 s, as
+# before: a push the hook starts that late is not one these cases look for.
+ms_pushed() {
+  local i n=10; [[ "${1:-}" == wait ]] && n=75
+  for ((i = 0; i < n; i++)); do [[ -f "$MS_HOME/pushed.$MS_CALL" ]] && break; sleep 0.2; done
+  [[ -f "$MS_HOME/pushed.$MS_CALL" ]] && echo yes || echo no
+}
 MS_HOOK="$REPO_ROOT/configs/hooks/memory-sync.sh"
 
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"rm ~/.claude/memory/old-note.md"}}'
 assert_eq "$ms_rc" "0" "a Bash call into ~/.claude/memory exits 0"
 assert_not_contains "$ms_err" "unbound variable" "and does not die on an unset FILE_PATH"
-assert_eq "$(ms_pushed)" "yes" "and triggers sync-push"
+assert_eq "$(ms_pushed wait)" "yes" "and triggers sync-push"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"mv ~/.claude/projects/-x/memory/a.md /tmp/"}}'
-assert_eq "$(ms_pushed)" "yes" "a Bash call into a project memory dir triggers sync-push"
+assert_eq "$(ms_pushed wait)" "yes" "a Bash call into a project memory dir triggers sync-push"
+# A heredoc that names the synced dir on its first line and runs past the 64 KiB
+# pipe buffer: the old `echo "$COMMAND" | grep -q` took SIGPIPE on the later
+# lines, pipefail made the match a miss, and nothing was pushed.
+MS_LONG="rm ~/.claude/memory/old-note.md"$'\n'"$(printf 'echo line %s\n' $(seq 1 12000))"
+ms_run "$MS_HOOK" "$(jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}' <<<"$MS_LONG")"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Bash command over 64 KiB into ~/.claude/memory pushes"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"ls ~/projects"}}'
 assert_eq "$ms_rc" "0" "a Bash call outside the synced dirs exits 0"
 assert_eq "$(ms_pushed)" "no" "and does not push"
 ms_run "$MS_HOOK" "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$MS_HOME/.claude/skills/demo/SKILL.md\"}}"
-assert_eq "$(ms_pushed)" "yes" "a Write into ~/.claude/skills still pushes"
+assert_eq "$(ms_pushed wait)" "yes" "a Write into ~/.claude/skills still pushes"
 ms_run "$MS_HOOK" '{"tool_name":"Write","tool_input":{"file_path":"/tmp/elsewhere.md"}}'
 assert_eq "$(ms_pushed)" "no" "a Write elsewhere does not push"
 rm -f "$MS_HOME/.claude/.sync-config"
@@ -1280,13 +1384,14 @@ ms_write() { printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1"
 MS_PROF="$MS_HOME/.claude-profiles/p1/projects"
 ms_note "$MS_PROF/-x/memory/profile-note.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/memory/profile-note.md")"
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Write into ~/.claude-profiles/<p>/projects/<slug>/memory pushes"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into ~/.claude-profiles/<p>/projects/<slug>/memory pushes"
 ms_note "$MS_HOME/cfg/projects/-y/memory/config-note.md"
-rm -f "$MS_HOME/pushed"
-ms_err=$(ms_write "$MS_HOME/cfg/projects/-y/memory/config-note.md" \
-  | HOME="$MS_HOME" CLAUDE_CONFIG_DIR="$MS_HOME/cfg" bash "$MS_HOOK" 2>&1 >/dev/null); ms_rc=$?
-for _i in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$MS_HOME/pushed" ]] && break; sleep 0.2; done
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Write into \$CLAUDE_CONFIG_DIR/projects/<slug>/memory pushes"
+# Through ms_run, so the call gets its own marker. It used to pipe into the hook
+# by hand and wait on a bare "pushed" file: that left MS_CALL unchanged, so
+# ms_pushed found the previous case's marker and this case passed with
+# CLAUDE_CONFIG_DIR removed from the hook (2026-12-08).
+CLAUDE_CONFIG_DIR="$MS_HOME/cfg" ms_run "$MS_HOOK" "$(ms_write "$MS_HOME/cfg/projects/-y/memory/config-note.md")"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Write into \$CLAUDE_CONFIG_DIR/projects/<slug>/memory pushes"
 ms_note "$MS_PROF/-x/notes/not-memory.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/notes/not-memory.md")"
 assert_eq "$(ms_pushed)" "no" "a Write beside memory/ in a profile's project does not push"
@@ -1294,7 +1399,7 @@ ms_note "$MS_PROF/-x/sub/memory/too-deep.md"
 ms_run "$MS_HOOK" "$(ms_write "$MS_PROF/-x/sub/memory/too-deep.md")"
 assert_eq "$(ms_pushed)" "no" "nor does a memory/ one level too deep"
 ms_run "$MS_HOOK" '{"tool_name":"Bash","tool_input":{"command":"rm ~/.claude-profiles/p1/projects/-x/memory/old.md"}}'
-assert_eq "$ms_rc$(ms_pushed)" "0yes" "a Bash call into a profile's project memory pushes"
+assert_eq "$ms_rc$(ms_pushed wait)" "0yes" "a Bash call into a profile's project memory pushes"
 # Observed, not claimed: without the profile dirs in is_project_memory's list,
 # a profile's memory is not pushed.
 MS_MUT2="$MS_HOME/memory-sync.no-profiles.sh"

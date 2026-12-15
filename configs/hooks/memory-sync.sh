@@ -79,7 +79,11 @@ elif [[ "$TOOL_NAME" == "Bash" ]]; then
   _synced_re="(~/.claude|$CLAUDE_DIR)/(skills|memory|hooks|scripts|corrections|projects/[^/]+/memory)"
   _synced_re="$_synced_re|(~|$HOME)/\.claude-profiles/[^/]+/projects/[^/]+/memory"
   [[ -n "${CLAUDE_CONFIG_DIR:-}" ]] && _synced_re="$_synced_re|$CLAUDE_CONFIG_DIR/projects/[^/]+/memory"
-  if echo "$COMMAND" | grep -qE "$_synced_re"; then
+  # A here-string, not `echo "$COMMAND" | grep -q`: bash writes a pipe line by
+  # line and grep -q exits at its first match, so a multi-line command (a
+  # heredoc) that names a synced dir early took SIGPIPE on a later line, and
+  # pipefail turned the match into "not synced": no push.
+  if grep -qE "$_synced_re" <<<"$COMMAND"; then
     is_synced_path=true
   fi
 fi
@@ -112,7 +116,7 @@ if [[ "$_is_memory_path" == true && "$TOOL_NAME" != "Bash" ]]; then
 
   # Gate 2: Scope — skip draft/tmp/wip files
   _basename=$(basename "$FILE_PATH")
-  if echo "$_basename" | grep -qiE '(-draft|-tmp|-wip|\.tmp|\.draft)'; then
+  if grep -qiE '(-draft|-tmp|-wip|\.tmp|\.draft)' <<<"$_basename"; then
     exit 0
   fi
 

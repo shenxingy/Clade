@@ -6,10 +6,18 @@ You are the Audit skill. You review the corrections/rules.md learning system, sh
 
 First, determine the audit scope:
 
-- **Project mode** (default): If `.claude/corrections/rules.md` exists in the current project directory, use it. Promote mature rules to the project's `CLAUDE.md`.
-- **Global mode**: If the user passed `global` as an argument, OR if no project-local rules.md exists, use `~/.claude/corrections/rules.md` and promote to `~/.claude/CLAUDE.md`.
+- **Project mode** (default). Run `bash -c 'source ~/.claude/hooks/lib/private-rules.sh && clade_project_rules "$PWD"'` to locate the personal rules shared by this repository's worktrees. Read the old checkout file as a legacy source only. When neither source is available, report that there are no project candidates. Never copy private messages, identifiers or examples into tracked files. Propose a general rule for the project's `CLAUDE.md` only through an explicit audit in a separate branch and PR. Retain the personal candidate until that change lands.
+- **Global mode**. Only when the user asks for `global`, use `~/.claude/corrections/rules.md` and `~/.claude/CLAUDE.md`.
 
 All path references below use `RULES_FILE` and `CLAUDE_TARGET` as placeholders for the resolved paths.
+
+New rule lines use `- [YYYY-MM-DD] category__topic (root-cause): text`.
+Keep the detected category and the specific topic. For historical free-form
+topics without a known category, retain the original topic and use
+`unknown` when reporting. Never match two unknown categories. A missed rule
+is a candidate for review. Silence in a scorecard supplies no evidence that
+a rule prevented a mistake. Do not use historical hit counts alone to promote
+or remove a rule.
 
 ## Process
 
@@ -75,7 +83,10 @@ For each rule in RULES_FILE:
 - Recent rule (< 14 days) or context-specific
 
 #### CROSS-PROJECT — Rule recurs across 2+ projects
-- Check `cross-project-rules.jsonl` for rules with same hash in different projects
+- Check `cross-project-rules.jsonl` for rules with same hash in different projects. A project is a
+  repository: compare `repo` (written since 2026-12), and for an older record without it, the
+  repository its `project` directory belongs to. Two worktrees or a subdirectory of one repository
+  are one project, not two.
 - These are strong candidates for global CLAUDE.md promotion
 
 ### Step 3b: Check the instruction budget

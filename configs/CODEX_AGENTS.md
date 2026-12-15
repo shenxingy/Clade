@@ -100,8 +100,10 @@ Default to motion; stop only at the top of the ladder.
   what you need, what you tried — and the rest of the task continues. One
   open question never idles independent work.
 - Only then wait for the human: destructive or irreversible steps, mutually
-  exclusive directions, or missing credentials/authority. Surface once,
-  with the evidence already gathered — not after exhausting retries.
+  exclusive directions, or missing credentials/authority. A recurring reauth
+  blocker is a mechanism gap: move the job to a service identity instead of
+  parking it again. Surface once, with the evidence already gathered — not
+  after exhausting retries.
 - Never loop-retry one failing approach, and never end a turn on "should I
   proceed?". The canonical wording is installed at `~/.agents/AGENTS.md`.
 - A time budget is the user's to give ("给你 30 分钟", "you have an hour").

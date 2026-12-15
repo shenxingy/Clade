@@ -176,6 +176,78 @@ Matchers are regex strings:
 }
 ```
 
+## Handing off a long session
+
+The main Claude thread counts compactions in its private runtime directory.
+After two, a successful `land-pr.py` or direct `gh pr merge NUMBER` call
+suggests `/handoff` followed by `/clear` or a fresh session. The third restore
+also shows the suggestion once. It never starts a handoff or clears state.
+Subagents, dispatched workers, dry runs and queued merges get no suggestion.
+The local `handoff-nudges.jsonl` records a timestamp, session digest, count
+and trigger for the follow-up sample. It contains no commands or task text.
+
+## Direct pull requests
+
+In a checkout with GitHub Actions workflows, the Claude Bash guardian
+checks a direct `gh pr create` against the same local CI record as
+`/create-pr`. Run `ci-local.py --json` on the clean commit before opening
+the PR. A draft also starts CI. A dry run or a help request stays available.
+
+The check covers the current directory or a preceding literal
+`cd DIR &&`. An explicit `--head` must name a local branch. The hook does
+not query GitHub, verify a remote fork, or interpret arbitrary shell scripts.
+The CLI and other runtimes still rely on their own delivery workflow.
+
+## Foreground waits
+
+`wait-guard.sh` advises Claude Code main sessions and headless workers on
+foreground Bash calls. The first status check is silent. Repeating a target
+within 15 minutes suggests waiting for the task notice, monitoring a log or
+using the repository's CI workflow. Foreground polling loops and delays of
+30 seconds or more chained to another command get immediate advice. This
+hook never denies a call. Subagents keep the guardian's separate wait rule.
+
+The hook and scorecard use `poll_matcher.py`. Since W2.1 this includes plain
+`tail build.log` as well as forms with options. Recompute both comparison
+windows with the same matcher. The runtime directory holds a bounded cache
+per session and `wait-warnings.jsonl` for the seven-day review. Entries
+contain a timestamp, category and session digest. Match these against local
+transcripts to label the sample. No command text or target is logged.
+
+### Preflight a watcher before it runs (warn-only)
+
+Clade's `monitor-preflight.sh` reads the shell command of a `Monitor` call, or
+of a `Bash` call with `run_in_background: true` that loops and sleeps, and
+answers with `additionalContext` only, never a `permissionDecision`, so the
+call always proceeds:
+
+```json
+{
+  "PreToolUse": [{
+    "matcher": "Monitor|Bash",
+    "hooks": [{
+      "type": "command",
+      "command": "~/.claude/hooks/monitor-preflight.sh",
+      "timeout": 5
+    }]
+  }]
+}
+```
+
+A watcher that never fires looks the same as a system with nothing to report,
+so it flags the shapes that make a watcher fail silently: no unconditional
+state line before the loop (or at the top of its body), errors swallowed into a
+default (`2>/dev/null`, `|| true`, `|| echo 0`, `|| echo '[]'`), an inline
+`python -c` / `python - <<` probe, grep over prose where the source has a
+structured field (gh, kubectl, systemctl, curl, a JSON/JSONL file), and
+`pgrep -f` or `ps | grep` matching the watcher's own command line. Any finding
+adds one line: run the probe once in the foreground first, and for an alert
+prove the delivery path reaches a human. Each kind is explained in full once
+per session and named in one line after that. Because the matcher includes `Bash`,
+the hook runs on every Bash call, so a foreground call exits at a string match
+on the raw input before any process is spawned. Kimi and Codex do not get it
+(`docs/kimi.md`, `docs/codex.md`). Tests: `tests/test-monitor-preflight.sh`.
+
 ## Intentional No-ops
 
 Some hooks are deliberately left as async to avoid latency cost and waking the
@@ -189,13 +261,6 @@ nobody reads it, not even in verbose mode. `asyncRewake` is the only way a
 background hook reaches Claude, and only via stderr on exit code 2. So keeping a
 hook async is a decision to **discard** its output, not to deliver it quietly.
 That is acceptable only when the output was never worth acting on:
-
-- **`doc-align-check.sh`** (PostToolUse, async) — Real-time doc-drift warning
-  after markdown edits, advisory only (disagreement with `docs/facts.json`),
-  never blocking. Its `systemMessage` is discarded, and that is the accepted
-  outcome: the drift is visible in the diff being written anyway, and firing an
-  `asyncRewake` interrupt on every markdown edit would cost far more attention
-  than the warning is worth. Left async knowingly, not by oversight.
 
 - **`prompt-tracker.sh`** (UserPromptSubmit, **sync**) — Notices when the same standing brief is being typed again and says so through `hookSpecificOutput.additionalContext`, once per pattern. It was async and reported through `systemMessage` until 2026-09-02, which delivered nothing: an async hook has no channel back into the turn, and across 386,760 logged prompts with nine patterns past its own threshold it had never once spoken. It is bounded (capped log, tail-only scan) precisely so it can afford to be sync, and it stores fingerprints only — never prompt text.
 

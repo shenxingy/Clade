@@ -74,6 +74,17 @@ class TestForceVerbose:
     def test_adds_verbose_when_absent(self):
         assert "-v" in force_verbose("pytest tests/")
 
+    @pytest.mark.parametrize("launcher", [
+        "~/pytest-env/bin/python -m pytest", "'/opt/pytest  env/python' -m pytest",
+        "/opt/pytest-env/bin/pytest", '"/opt/pytest env/bin/pytest"',
+    ])
+    def test_only_changes_pytest_token(self, launcher):
+        assert force_verbose(f"{launcher} -q tests/") == f"{launcher} -v tests/"
+
+    def test_non_pytest_path_is_untouched(self):
+        cmd = "/opt/pytest-env/bin/python helper.py -q"
+        assert force_verbose(cmd) == cmd
+
     def test_strips_no_header_and_quiet_together(self):
         out = force_verbose("python -m pytest -p no:cacheprovider --no-header -q")
         assert "-q" not in out and "--no-header" not in out and " -v" in out
@@ -128,10 +139,14 @@ class TestAgainstRealPytest:
         # suite is run as `.venv/bin/python -m pytest` — the normal way to run
         # it here. That made these two assertions fail on every local run while
         # CI stayed green, and a test that is red for everyone locally is a
-        # test everyone learns to ignore. force_verbose rewrites the first
-        # "pytest" token it finds, which is the one after -m.
+        # test everyone learns to ignore. Exercise a real interpreter path
+        # containing the same substring as the pytest module.
+        executable = Path(sys.executable)
+        prefix = repo / "pytest-env"
+        prefix.symlink_to(executable.parent.parent, target_is_directory=True)
+        launcher = prefix / executable.parent.name / executable.name
         proc = subprocess.run(
-            force_verbose(f"{shlex.quote(sys.executable)} -m pytest tests/ -p no:cacheprovider -q"),
+            force_verbose(f"{shlex.quote(str(launcher))} -m pytest tests/ -p no:cacheprovider -q"),
             cwd=str(repo), shell=True, capture_output=True, text=True,
             timeout=120, env=env,
         )

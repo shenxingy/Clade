@@ -34,6 +34,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 HOOK="${ASK_HOOK:-$REPO_ROOT/configs/hooks/ask-while-live.sh}"
 SETTINGS="${ASK_SETTINGS:-$REPO_ROOT/configs/settings-hooks.json}"
 ASK_MUTANT="${ASK_MUTANT:-}"
@@ -765,11 +768,7 @@ run_mutant() {
     hook) h="${MUT_FILES[$1]}" ;;
     *) st="${MUT_FILES[$1]}" ;;
   esac
-  if command -v timeout >/dev/null 2>&1; then
-    ASK_MUTANT=1 ASK_HOOK="$h" ASK_SETTINGS="$st" timeout 120 bash "$ASK_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    ASK_MUTANT=1 ASK_HOOK="$h" ASK_SETTINGS="$st" bash "$ASK_SELF" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  ASK_MUTANT=1 ASK_HOOK="$h" ASK_SETTINGS="$st" with_timeout 120 bash "$ASK_SELF" > "$MUT_DIR/m$1.log" 2>&1
 }
 
 # shellcheck source=lib/mutant-dispatch.sh

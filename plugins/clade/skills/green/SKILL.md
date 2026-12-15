@@ -85,10 +85,10 @@ reporting a clean run that covered less than it looks.
 
 A `↳ UNPROVEN` line is different in kind: a lane the hosted run executes on
 every push that this runner cannot reproduce — a job using `services:`,
-`container:`, `strategy:`, a reusable workflow or a `defaults:` other than
-`run: shell: bash`, or one whose body it cannot read; a `runs-on:` or job-level
-`if:` it cannot evaluate; a step whose `if:` or `${{ }}` expression it cannot
-evaluate; a step that needs a repository secret — declared on the step,
+`container:`, `strategy:`, a reusable workflow or a `defaults:` setting more
+than `run:` `shell: bash` and `working-directory`, or one whose body it cannot
+read; a `runs-on:` or job-level `if:` it cannot evaluate; a step whose `if:` or
+`${{ }}` expression it cannot evaluate; a step that needs a repository secret — declared on the step,
 inherited from job or workflow env, or used in `run:` — which never runs here,
 because a tool run without it falls back to this machine's own credentials
 (`~/.aws`, `gh auth`, `~/.npmrc`); an action step other than checkout, cache,

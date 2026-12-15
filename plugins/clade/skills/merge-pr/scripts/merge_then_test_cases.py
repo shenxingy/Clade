@@ -171,12 +171,18 @@ def _pr_world(tmp: Path, *, conflict: bool = False, pr: dict[str, Any] | None = 
     w.git(w.work, "checkout", "-q", "main")
     w.commit({"shared.txt" if conflict else "other.txt": "main moved\n"}, "fix: main moved on")
     w.git(w.work, "push", "-q", "origin", "main")
+    _pr_state(w, head, pr=pr, repo=repo, **gh)
+    return w, lander, head
+
+
+def _pr_state(w: World, head: str, *, pr: dict[str, Any] | None = None, repo: dict[str, Any] | None = None,
+              **gh: Any) -> None:
+    """What the fake gh answers: PR #7, open, into main, at `head`."""
     state = {"pr": {"number": 7, "state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefName": "feat",
                     "headRefOid": head, "mergedAt": None, "url": "https://example.invalid/pull/7", **(pr or {})},
              "repo": {"defaultBranchRef": {"name": "main"}, "mergeCommitAllowed": True,
                       "squashMergeAllowed": True, "rebaseMergeAllowed": False, **(repo or {})}, **gh}
     w.gh_state.write_text(json.dumps(state))
-    return w, lander, head
 
 
 def _land(w: World, script: Path, lander: Path, record: dict[str, Any], *extra: str) -> subprocess.CompletedProcess[str]:
@@ -333,6 +339,77 @@ def land_refuses_a_red_merge_result(tmp: Path, script: Path) -> None:
     expect("timed out" in out.stderr, f"a hung check is named as one: {out.stderr}")
 
 
+# A stacked parent landed by squash while the child still holds the parent's commits.
+# The parent adds a paragraph under section A; by the time it is squash-merged, the
+# paragraph sits under section B. The child carries the section-A version, so the
+# merge keeps both copies: the docs/kimi.md paragraph #298 left twice (2026-11-26).
+_PARA = "uninstall: remove the hooks first\n"
+
+
+def _doc(under_a: str = "", under_b: str = "") -> str:
+    return f"# A\na1\na2\na3\n{under_a}\n# B\nb1\nb2\nb3\n{under_b}"
+
+
+def _stack_world(tmp: Path, *, rebased: bool) -> tuple[World, Path, str]:
+    """`rebased`: the child is built on the parent's commit, which main squashes unchanged and later edits.
+    Otherwise the child merges the parent, which changes again before its squash lands."""
+    w = World(tmp)
+    w.commit({"docs.md": _doc()}, "docs: base")
+    w.git(w.work, "push", "-q", "origin", "main")
+    lander = w.clone("lander")
+    w.git(w.work, "checkout", "-q", "-b", "parent")
+    w.commit({"docs.md": _doc(under_a=_PARA)}, "docs: the parent's paragraph")
+    w.git(w.work, "checkout", "-q", "-b", "child", "parent" if rebased else "main")
+    head = w.commit({"feature.txt": "feature\n"}, "feat: the child")
+    if not rebased:
+        w.git(w.work, "merge", "-q", "--no-ff", "-m", "Merge branch 'parent' into child", "parent")
+        head = w.git(w.work, "rev-parse", "HEAD")
+        w.git(w.work, "checkout", "-q", "parent")
+        w.commit({"docs.md": _doc(under_b=_PARA)}, "docs: review moved the paragraph")
+    w.git(w.work, "push", "-q", "origin", "parent", "child")
+    w.git(w.work, "checkout", "-q", "main")
+    w.git(w.work, "merge", "-q", "--squash", "parent")
+    w.git(w.work, "commit", "-q", "-m", "docs: the parent (#6)")
+    if rebased:
+        w.commit({"docs.md": _doc(under_b=_PARA)}, "docs: main moved the paragraph")
+    w.git(w.work, "push", "-q", "origin", "main")
+    merged = w.git(w.work, "merge-tree", "--write-tree", "main", head).splitlines()[0]
+    expect(w.git(w.work, "show", f"{merged}:docs.md").count(_PARA.strip()) == 2,
+           "fixture: the merge result should hold the paragraph twice")
+    _pr_state(w, head)
+    return w, lander, head
+
+
+def land_names_paths_no_own_commit_touches(tmp: Path, script: Path) -> None:
+    for rebased in (False, True):
+        shape = "rebased onto" if rebased else "merging"
+        w, lander, head = _stack_world(tmp / ("rebased" if rebased else "merged"), rebased=rebased)
+        out = _land(w, script, lander, _green(head))
+        expect(out.returncode == 0 and "merged_with" in w.gh(),
+               f"a child {shape} a squashed parent is warned about, not refused: {out.returncode} {out.stderr}")
+        warned = [ln for ln in out.stderr.splitlines() if "warning:" in ln]
+        expect(warned and "docs.md" in warned[0],
+               f"a child {shape} a squashed parent names docs.md, which none of its own commits touch: {out.stderr}")
+        expect("feature.txt" not in warned[0], f"the child's own feature.txt is not named: {warned[0]}")
+        expect("see the warning above" in out.stdout, f"the result points at the warning: {out.stdout}")
+
+
+def land_warns_nothing_for_a_normal_branch(tmp: Path, script: Path) -> None:
+    w, lander, head = _pr_world(tmp)
+    out = _land(w, script, lander, _green(head), "--dry-run")
+    expect(out.returncode == 0 and "warning" not in out.stderr, f"a plain branch is not warned about: {out.stderr}")
+    # A branch that merged main in after main moved: what the merge brought in is on main already.
+    w2, lander2, _ = _pr_world(tmp / "updated")
+    w2.git(w2.work, "checkout", "-q", "feat")
+    w2.git(w2.work, "merge", "-q", "--no-ff", "-m", "Merge main into feat", "main")
+    head2 = w2.commit({"feature.txt": "feature, again\n"}, "feat: after the update")
+    w2.git(w2.work, "push", "-q", "origin", "feat")
+    _pr_state(w2, head2)
+    out = _land(w2, script, lander2, _green(head2), "--dry-run")
+    expect(out.returncode == 0 and "warning" not in out.stderr,
+           f"a branch that merged main in is not warned about: {out.stderr}")
+
+
 LAND_CASES: list[tuple[str, Case]] = [
     ("merges after main moved, locked to the head", land_merges_after_main_moved),
     ("accepts ci-local --json as the record", land_accepts_ci_local_json),
@@ -348,6 +425,8 @@ LAND_CASES: list[tuple[str, Case]] = [
     ("needs mergedAt; reports a forge refusal", land_needs_the_forge_to_confirm),
     ("runs .claude/merge-check.sh on the merge result", land_runs_the_merge_check_on_the_merge_result),
     ("refuses a merge result its check fails", land_refuses_a_red_merge_result),
+    ("warns of paths no commit of the branch's own touches", land_names_paths_no_own_commit_touches),
+    ("warns of nothing on a normal branch", land_warns_nothing_for_a_normal_branch),
 ]
 
 

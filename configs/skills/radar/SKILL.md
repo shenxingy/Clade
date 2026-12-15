@@ -80,8 +80,13 @@ the record was written:
   `projects/<slug>/` directory of the Claude config directory. Either field is
   `null` when the hook input lacked it. A path holding a control character, or
   longer than 1,024 characters, is also written as `null`.
+- Both types add `repo` from 2026-12: the main worktree of the repository
+  `project` is in (`project` itself outside a repository). `implicit-revert`
+  also adds `worktree`, the root of the checkout it ran in.
 - Records without a session link can only be clustered by `project` and
-  `timestamp`. Claude Code deletes transcripts after 30 days by default
+  `timestamp`. Cluster by `repo` where a record has it (since 2026-12): `project`
+  is the directory, so one repository's worktrees and subdirectories are
+  different `project` values. Claude Code deletes transcripts after 30 days by default
   (`cleanupPeriodDays`), so a `transcript_path` may name a file that is gone.
 
 There is no `root_cause` field. This spec asked for one until 2026-08-31, which
@@ -377,10 +382,17 @@ before the run ends:
 - **Small and unambiguous** (a missing check, a one-file addition): build it now,
   with a test, and say so. Do not file a TODO for work that takes ten minutes —
   identified is not the same as executed.
-- **Large or a real architectural fork**: append one line to the project's
-  `TODO.md` (or `BRAINSTORM.md` if the shape is still open), naming the gap, the
-  concrete capability we lack, and the evidence locator. Then say plainly that
-  it is queued and why it was not built now.
+- **Large or a real architectural fork**: queue one line naming the gap, the
+  concrete capability we lack, and the evidence locator, then say plainly that
+  it is queued and why it was not built now. Interactively, append it to the
+  project's `TODO.md` (or `BRAINSTORM.md` if the shape is still open). In an
+  unattended run, never edit `TODO.md`: write the lines to
+  `.radar-staged/todo-append-YYYY-MM-DD.md`, whose first line is the `## `
+  heading they go under (default `## YYYY-MM-DD radar sweep follow-ups`).
+  `radar-cron.sh --land radar/<date>` folds that file into `TODO.md` once, when
+  the branch is landed. Every radar branch that edited `TODO.md` conflicted
+  with `main` there within a week, and the wrapper now moves such an edit into
+  the staged file.
 
 Findings graded `have it` or `different` need no trace beyond the ledger. Say
 which of ours already covers it, with a locator — that sentence is what stops
@@ -407,7 +419,8 @@ predecessors' findings.
 you as your working directory, on its own `radar/<date>` branch. You cannot run
 bash or git there, and you do not need to: the wrapper runs `bash -n` and the
 affected shell suites in a no-network sandbox, commits to that local branch
-with the results, and leaves it for review — it never pushes. Do not edit any
+with the results (plus the staged `todo-append` file, the one staged file the
+branch carries), and leaves it for review — it never pushes. Do not edit any
 other checkout (you cannot reach one), and do not call an edit verified. Until
 2026-10-20 the agent edited whichever Clade checkout was open: the 10-12 run's
 edits sat on `fix/warm-pace` for four days and the 10-19 run's on `main`.

@@ -17,6 +17,15 @@ The user's input after `/batch-tasks` determines the action:
 
 ### Step 1: Parse TODO.md
 
+For a no-argument request, check for a curated queue first.
+If TODO.md has an exact `## Execution queue` heading, use its open top-level
+items in file order up to the next level-one or level-two heading. Include
+indented details and ignore fenced examples. Check docs/NOW.md, prerequisites,
+owner decisions, dormant layers and live /tasks claims before proposing work.
+An empty queue calls for triage. Never infer permission to run from a checkbox.
+With a queue, go to Step 2 after selecting eligible items, or stop if none.
+Explicit step numbers and repositories without a queue use these rules.
+
 Read `TODO.md` at the project root. The file structure is:
 
 ```
@@ -229,6 +238,7 @@ Format rules:
 - `model: <haiku|sonnet|opus>` on the next line (default: `sonnet`)
 - `timeout: <seconds>` optional, default 600 (10 min). Use 300 for haiku, 900+ for opus.
 - `retries: <N>` optional, default 2. Number of retry attempts on failure.
+- `verify: <command>` optional, parallel runner only. When a worker times out with changes, the command runs in its worktree before the retry reset; exit 0 keeps and commits the work ("verified after timeout").
 - `---` separates metadata from prompt body
 - Everything after `---` until next `===TASK===` or EOF is the prompt
 - Lines before first `===TASK===` are header comments (ignored by runner)

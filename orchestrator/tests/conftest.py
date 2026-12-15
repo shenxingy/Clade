@@ -86,3 +86,38 @@ async def task_queue(tmp_claude_dir: Path) -> TaskQueue:
     tq = TaskQueue(tmp_claude_dir)
     await tq._ensure_db()
     return tq
+
+
+# ─── Sharding the self-test mutation suite ───
+# test_self_tests_can_fire.py runs every --self-test once per mutation, and by
+# 2026-12-08 that was 930-1,110 s in one job on a loaded local-CI host, against
+# a 900 s step timeout that killed five otherwise-green gates. ci.yml runs it as
+# CAN_FIRE_SHARD=1/3, 2/3 and 3/3 in three jobs (no `strategy:` matrix, which
+# ci-local.py cannot reproduce). Shard k keeps that file's collected items whose
+# index is k-1 modulo n, so one script's mutations spread across every shard and
+# the slow fast-run ones are not all in one. Items of other files are untouched.
+# tests/test_can_fire_shards.py proves the shards are disjoint and cover the file.
+CAN_FIRE_FILE = "test_self_tests_can_fire.py"
+
+
+def pytest_collection_modifyitems(config, items):
+    import os
+    import re
+
+    spec = os.environ.get("CAN_FIRE_SHARD", "")
+    if not spec:
+        return
+    m = re.fullmatch(r"(\d+)/(\d+)", spec)
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        raise pytest.UsageError(f"CAN_FIRE_SHARD must be k/n with 1 <= k <= n, not {spec!r}")
+    k, n = int(m.group(1)), int(m.group(2))
+    keep, drop, index = [], [], 0
+    for item in items:
+        if Path(str(item.fspath)).name != CAN_FIRE_FILE:
+            keep.append(item)
+            continue
+        (keep if index % n == k - 1 else drop).append(item)
+        index += 1
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep

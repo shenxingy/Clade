@@ -178,17 +178,76 @@ def job_state(job: dict[str, Any], popens: dict[int, Any] | None = None) -> tupl
         # An unknown identity (ps failed at launch) falls back to the pid alone: a
         # second worker on the same worktree is worse than a rare reused pid.
         return "running", None
+    # The wrapper can die on TERM while a tool in another session ignores
+    # it. Keep the job until that tool exits or the grace-period KILL fires.
+    if job.get("stopping_children") and job.get("boot") == boot_id():
+        if any(process_identity(pid) == start for pid, start in job["stopping_children"]):
+            return "running", None
     rc = read_status(job)
     return ("exited", rc) if rc is not None else ("killed", None)
 
 
-def signal_job(job: dict[str, Any], sig: int) -> bool:
-    """Send `sig` to the job's whole process group; False when the group is gone."""
+def _other_groups(job: dict[str, Any]) -> list[tuple[int, str]]:
+    """Snapshot descendants outside the wrapper's group before TERM can orphan them.
+
+    Do not infer ownership from a session or group ID alone. Keep each child's
+    start time so a later KILL (including after a restart) can check it again.
+    """
     try:
-        os.killpg(job["pid"], sig)
-        return True
-    except (ProcessLookupError, PermissionError):
+        ps = subprocess.run(["ps", "-e", "-o", "pid=", "-o", "ppid=", "-o", "pgid=",
+                             "-o", "stat=", "-o", "lstart="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    root = job["pid"]
+    children: dict[int, list[int]] = {}
+    table: dict[int, tuple[int, str]] = {}
+    for row in ps.stdout.splitlines():
+        parts = row.split(None, 4)
+        if len(parts) != 5 or not all(x.isdigit() for x in parts[:3]) or parts[3].startswith("Z"):
+            continue
+        pid, parent, group = map(int, parts[:3])
+        children.setdefault(parent, []).append(pid)
+        table[pid] = group, parts[4].strip()
+    if table.get(root) != (root, job.get("identity")):
+        return []
+    pending = [root]
+    seen = {root}
+    others = []
+    while pending:
+        for pid in children.get(pending.pop(), []):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            pending.append(pid)
+            group, started = table[pid]
+            if group != root:
+                others.append((pid, started))
+    return others
+
+
+def signal_job(job: dict[str, Any], sig: int) -> bool:
+    """Signal the wrapper group and its tools that started separate groups."""
+    if job.get("boot") != boot_id():
         return False
+    root = job["pid"]
+    if "stopping_children" not in job:
+        job["stopping_children"] = _other_groups(job)
+    sent = False
+    for pid, start in reversed(job["stopping_children"]):
+        if process_identity(pid) == start:
+            try:
+                os.kill(pid, sig)
+                sent = True
+            except (ProcessLookupError, PermissionError):
+                pass
+    # Never signal a new group leader after the original wrapper has exited.
+    if job.get("identity") is None or process_identity(root) == job["identity"]:
+        try:
+            os.killpg(root, sig)
+            sent = True
+        except (ProcessLookupError, PermissionError):
+            pass
+    return sent
 
 
 def request_stop(job: dict[str, Any], reason: str, now: float | None = None) -> None:

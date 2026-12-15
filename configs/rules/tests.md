@@ -2,7 +2,7 @@
 paths: tests/test-*.sh, orchestrator/tests/**/*.py
 ---
 **A test that cannot fail is the defect this repository keeps shipping.** Four of
-its own instruments have now been found unable to fire.
+its own instruments had been found unable to fire by 2026-09-17.
 
 - **Prove the new test fails against the OLD code.** Not "it passes now" — run it
   against `git show HEAD:<file>` or a scratch copy and record both outcomes. A

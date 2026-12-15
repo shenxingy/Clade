@@ -13,6 +13,9 @@
 
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
 GEO="$REPO_ROOT/configs/skills/seo-geo/prompt.md"
 
 TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
@@ -73,7 +76,7 @@ else
 fi
 if python3 -c "import requests" 2>/dev/null; then
   OUT="$(mktemp)"
-  if timeout 45 python3 "$FETCHER" https://example.com -o "$OUT" >/dev/null 2>&1 && [[ -s "$OUT" ]]; then
+  if with_timeout 45 python3 "$FETCHER" https://example.com -o "$OUT" >/dev/null 2>&1 && [[ -s "$OUT" ]]; then
     pass "a live keyless fetch returns a non-empty page"
   else
     skip "live fetch (no network) — offline is not a defect, but it is not a pass"

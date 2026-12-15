@@ -1,0 +1,43 @@
+"""Remove the session, poll and Workflow measurement guards one by one."""
+
+MUTATIONS = {
+    "configs/scripts/session_metrics.py": [
+        ("sidechain", 'if record.get("isSidechain"):', 'if False:'),
+        ("time window", "and at < end", "and at <= end"),
+        ("deduplicate compactions", 'self.metrics.once("compact", record.get("uuid"))', "True"),
+        ("deduplicate calls", 'if not self.metrics.once("call", uid):', "if False:"),
+        ("deduplicate results", 'if not self.metrics.once("result", uid):', "if False:"),
+        ("processed tokens", '"cache_creation_input_tokens"', '"missing"'),
+        ("repeat upper bound", "<= 900:", "< 900:"),
+        ("repeat expiry", "<= 900:", "<= 901:"),
+        ("session kind", '== "sdk-cli"', '== "missing"'),
+        ("handoff", 'if skill in ("handoff", "pickup"):', "if False:"),
+        ("typed pickup", 'for name in ("handoff", "pickup"):', 'for name in ("handoff",):'),
+        ("text bucket", "n < 1000", "n <= 1000"),
+        ("long sessions", "n <= 10", "n <= 11"),
+        ("first context", "self.first = tokens", "self.first = 0"),
+        ("span", "self.end - self.start", "self.end - self.end"),
+        ("poll tokens", "for m in self.poll_turns", "for m in self.repeat_turns"),
+        ("command family", "family(cmd) if", '"other" if'),
+    ],
+    "configs/scripts/poll_matcher.py": [
+        ("ordinary command", "if not POLL.search(command):", "if False:"),
+        ("target", "target[1] if target", "c if target"),
+        ("background file", 'kind = "background .output"', 'kind = "other"'),
+        ("tail", 'kind = "tail log"', 'kind = "other"'),
+        ("sleep prefix", 'SLEEP_PREFIX.sub("", c)', "c"),
+        ("loop", 'kind = "until/while loop"', 'kind = "other"'),
+        ("watch", 'kind = "watch"', 'kind = "other"'),
+    ],
+    "configs/scripts/workflow_shapes.py": [
+        ("queue depth", "parallel == 1", "parallel >= 1"),
+        ("pipeline", "if pipeline:", "if False:"),
+        ("missing script", "or not script.strip()", "or script.strip()"),
+        ("launch join", "key in pending", "False"),
+        ("explicit file", "path not in allowed", "path in allowed"),
+        ("weighted share", "alone / total", "alone / len(group)"),
+        ("15% threshold", 'r["outlived_frac"] >= 0.15', 'r["outlived_frac"] > 0.15'),
+        ("rank", "reverse=True", "reverse=False"),
+        ("top ten", "ranked[:10]", "ranked[:9]"),
+    ],
+}

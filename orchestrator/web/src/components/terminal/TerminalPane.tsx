@@ -87,7 +87,6 @@ export function TerminalPane({ workerId, workerDesc, isActive, onClick, onClose 
       fitRef.current = null;
       writtenRef.current = 0;
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workerId]);
 
   return (

@@ -20,10 +20,59 @@ count_rules() {
 
 # ─── parse_rules ─────────────────────────────────────────────────────
 # Populate parallel arrays: RULE_DATES[], RULE_DOMAINS[], RULE_ROOT_CAUSES[], RULE_TEXTS[], RULE_LINES[]
+# A rule field is category__topic. Keep old topics intact, and never
+# treat an unclassified rule as evidence about another unclassified event.
+# test_rule_domains.py checks this list against the file classifier.
+is_rule_category() {
+  case "$1" in
+    academic|android|backend|cli|devops|frontend|ios|ml|mobile|schema|security|systems|unknown)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Read a NUL-separated prompt and candidates. Return the best zero-based
+# index only on a nonempty overlap. Line-based comm matched two empty lines
+# after tr dropped Chinese text. Use Unicode words and Han trigrams instead.
+rule_best_overlap() {
+  python3 -I -c '
+import re
+import sys
+
+common = set("this that have with from when then they your what into will should would could instead again wrong".split())
+
+def terms(text):
+    found = set()
+    for word in re.findall(r"[^\W_]+", text.casefold()):
+        for token in re.findall(r"[一-鿿]+|[^一-鿿]+", word):
+            if "一" <= token[0] <= "鿿":
+                found.update(token[i:i+3] for i in range(len(token) - 2))
+            elif len(token) >= 4 and token not in common:
+                found.add(token)
+    return found
+
+prompt, *rules = sys.stdin.buffer.read().decode("utf-8", "replace").split("\0")
+keys = terms(prompt)
+best = 0
+index = None
+for i, rule in enumerate(rules):
+    score = len(keys & terms(rule))
+    if score > best:
+        index, best = i, score
+if index is not None:
+    print(index)
+'
+}
+
 parse_rules() {
   local file="${1:-}"
   RULE_DATES=()
+  # The conflict checker groups by the exact original field. Collapsing
+  # legacy topics to "unknown" there compares every unrelated pair.
   RULE_DOMAINS=()
+  RULE_CATEGORIES=()
+  RULE_TOPICS=()
+  local field category topic
   RULE_ROOT_CAUSES=()
   RULE_TEXTS=()
   RULE_LINES=()
@@ -34,7 +83,16 @@ parse_rules() {
     # Format: - [YYYY-MM-DD] domain (root-cause): text
     if [[ "$line" =~ ^-\ \[([0-9]{4}-[0-9]{2}-[0-9]{2})\]\ ([a-zA-Z0-9_-]+)\ \(([a-zA-Z0-9_-]+)\):\ (.+)$ ]]; then
       RULE_DATES+=("${BASH_REMATCH[1]}")
-      RULE_DOMAINS+=("${BASH_REMATCH[2]}")
+      field="${BASH_REMATCH[2]}"
+      category="${field%%__*}"
+      is_rule_category "$category" || category=unknown
+      topic="$field"
+      if [[ "$field" == "${category}__"?* ]]; then
+        topic="${field#*__}"
+      fi
+      RULE_DOMAINS+=("$field")
+      RULE_CATEGORIES+=("$category")
+      RULE_TOPICS+=("$topic")
       RULE_ROOT_CAUSES+=("${BASH_REMATCH[3]}")
       RULE_TEXTS+=("${BASH_REMATCH[4]}")
       RULE_LINES+=("$line")

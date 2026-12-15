@@ -40,6 +40,11 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# macOS ships no timeout(1); with_timeout falls back to perl there.
+# shellcheck source=lib/with-timeout.sh
+. "$REPO_ROOT/tests/lib/with-timeout.sh"
+# shellcheck source=lib/ci-local-platform.sh
+. "$REPO_ROOT/tests/lib/ci-local-platform.sh" || exit 1
 RUNNER="${CI_LOCAL_RUNNER:-$REPO_ROOT/configs/scripts/ci-local.py}"
 CI_LOCAL_MUTANT="${CI_LOCAL_MUTANT:-}"
 VERBOSE="${1:-}"
@@ -93,13 +98,13 @@ print('; '.join(problems) or 'ok')" "$1" 2>&1
 # be split. Then First writes into its checkout and HOME, Second checks it
 # sees neither, and both take a second, so the wall clock is under the sum.
 PAIR="$SANDBOX/pair"; mkdir -p "$PAIR/.github/workflows"
-cat > "$PAIR/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$PAIR/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on: [push]
 jobs:
   first:
     name: First
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Wait for the second job
         run: touch "$PAR_MARKS/first-waiting"; for i in $(seq 1 50); do [ -e "$PAR_MARKS/second" ] && exit 0; sleep 0.1; done; exit 1
@@ -109,7 +114,7 @@ jobs:
         run: sleep 1
   second:
     name: Second
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Wait for the first job
         run: for i in $(seq 1 50); do [ -e "$PAR_MARKS/first-waiting" ] && exit 0; sleep 0.1; done; exit 1
@@ -215,20 +220,20 @@ assert_eq "$(git -C "$PAIR" status --porcelain)" "$BEFORE" "the in-place run lef
 # ─── Each copied job its own venv ────────────────────────────────────
 section "each copied job gets its own python env, removed with its copy"
 VENVS="$SANDBOX/venvs"; mkdir -p "$VENVS/.github/workflows"
-cat > "$VENVS/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$VENVS/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on: [push]
 jobs:
   one:
     name: One
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/setup-python@v5
       - name: Name its python
         run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/one-prefix"
   two:
     name: Two
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/setup-python@v5
       - name: Name its python
@@ -255,13 +260,13 @@ PYBIN="$SANDBOX/pybin"; mkdir -p "$PYBIN"
 printf '#!/bin/sh\necho called >> "%s/calls"\nexec "%s" "$@"\n' "$PYBIN" "$(command -v python3)" > "$PYBIN/python3.97"
 chmod +x "$PYBIN/python3.97"
 PYV="$SANDBOX/pyver"; mkdir -p "$PYV/.github/workflows"
-cat > "$PYV/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$PYV/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on: [push]
 jobs:
   named:
     name: Named
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -270,7 +275,7 @@ jobs:
         run: python -c "import sys; print(sys.prefix)" > "$PAR_MARKS/named-prefix"
   absent:
     name: Absent
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -314,11 +319,11 @@ PC_UP="$SANDBOX/pc-up.git"; PC_SEED="$SANDBOX/pc-seed"; PC="$SANDBOX/partial"
 git init -q --bare "$PC_UP" && git -C "$PC_UP" config uploadpack.allowFilter true
 mkdir -p "$PC_SEED/.github/workflows"
 printf '%s\n' 'name: CI' 'on: [push]' 'jobs:' \
-  '  history:' '    name: History' '    runs-on: ubuntu-latest' '    steps:' \
+  '  history:' '    name: History' '    runs-on: TEST_HOST' '    steps:' \
   '      - name: See the filter' '        run: test "$(git config remote.origin.partialclonefilter)" = "$PC_FILTER"' \
   '      - name: Read the file as the commit before held it' '        run: test "$(git cat-file -p HEAD~1:f.txt)" = old' \
-  '  other:' '    name: Other' '    runs-on: ubuntu-latest' '    steps:' '      - name: Pass' '        run: "true"' \
-  > "$PC_SEED/.github/workflows/ci.yml"
+  '  other:' '    name: Other' '    runs-on: TEST_HOST' '    steps:' '      - name: Pass' '        run: "true"' \
+  | ci_test_workflow > "$PC_SEED/.github/workflows/ci.yml"
 printf 'old\n' > "$PC_SEED/f.txt"
 git -C "$PC_SEED" init -q && git -C "$PC_SEED" checkout -q -b main && git -C "$PC_SEED" add -A \
   && gitc -C "$PC_SEED" commit -q -m old && printf 'new\n' > "$PC_SEED/f.txt" \
@@ -351,9 +356,9 @@ section "a checkout a copy cannot hold, or one job to run, runs in place"
 duo() {
   mkdir -p "$1/.github/workflows"
   printf '%s\n' 'name: CI' 'on: [push]' 'jobs:' \
-    '  one:' '    name: One' '    runs-on: ubuntu-latest' '    steps:' '      - name: Pass' '        run: "true"' \
-    '  two:' '    name: Two' '    runs-on: ubuntu-latest' '    steps:' '      - name: Pass' '        run: "true"' \
-    > "$1/.github/workflows/ci.yml"
+    '  one:' '    name: One' '    runs-on: TEST_HOST' '    steps:' '      - name: Pass' '        run: "true"' \
+    '  two:' '    name: Two' '    runs-on: TEST_HOST' '    steps:' '      - name: Pass' '        run: "true"' \
+    | ci_test_workflow > "$1/.github/workflows/ci.yml"
 }
 duo_git() { duo "$1"; git -C "$1" init -q && git -C "$1" add -A && gitc -C "$1" commit -q -m base; }
 in_place() {  # REPO EXPECTED-WHY-SUBSTRING MESSAGE [runner args]
@@ -396,13 +401,13 @@ print([r.default_jobs(5, 8), r.default_jobs(2, 64), r.default_jobs(3, 1), r.defa
 # ─── SIGTERM ─────────────────────────────────────────────────────────
 section "SIGTERM: no step starts after it, none reruns, and the copies are removed"
 SLOW="$SANDBOX/slow"; mkdir -p "$SLOW/.github/workflows"
-cat > "$SLOW/.github/workflows/ci.yml" <<'YAML'
+ci_test_workflow > "$SLOW/.github/workflows/ci.yml" <<'YAML'
 name: CI
 on: [push]
 jobs:
   a:
     name: A
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Start, then take a while
         run: touch "$PAR_MARKS/a-started"; sleep 2
@@ -410,7 +415,7 @@ jobs:
         run: touch "$PAR_MARKS/a-after"
   b:
     name: B
-    runs-on: ubuntu-latest
+    runs-on: TEST_HOST
     steps:
       - name: Fail once the run is stopped
         run: echo x >> "$PAR_MARKS/b-attempts"; touch "$PAR_MARKS/b-started"; for i in $(seq 1 100); do [ -e "$PAR_MARKS/termed" ] && exit 1; sleep 0.1; done; exit 1
@@ -538,13 +543,8 @@ CL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 [[ "$CL_JOBS" -gt 4 ]] && CL_JOBS=4
 # Only a run that printed a ✗ counts as red: one that hung or crashed is not.
 run_mutant() {
-  if command -v timeout >/dev/null 2>&1; then
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 timeout 300 \
-      bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
-  else
-    CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 \
-      bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
-  fi
+  CI_LOCAL_RUNNER="$MUT_DIR/m$1/ci-local.py" CI_LOCAL_MUTANT=1 with_timeout 300 \
+    bash "$REPO_ROOT/tests/test-ci-local-parallel.sh" > "$MUT_DIR/m$1.log" 2>&1
 }
 # shellcheck source=lib/mutant-dispatch.sh
 . "$REPO_ROOT/tests/lib/mutant-dispatch.sh"

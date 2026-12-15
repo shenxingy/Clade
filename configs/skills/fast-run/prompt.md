@@ -86,6 +86,13 @@ daemon admits workers by memory and load, so a slot the host cannot hold just
 waits. `start` prints the run id and returns; from here the run does not need
 this session.
 
+For unpinned work with multiple free standard runtimes, the dispatcher
+checks recent Claude and Kimi usage caches and reads Codex account limits
+through codex-usage on POSIX (three-second timeout, once a minute at most).
+It avoids an exhausted runtime when another has measured capacity. A pinned
+task, a custom command or a lack of usable alternatives keeps normal routing.
+No accounts or runtime slots are added.
+
 Tell the owner, in their language and in a few lines: the run id, how many
 tasks in how many levels, the widest level, the runtimes, and the command to
 watch it (`python3 ~/.claude/scripts/fast-run.py status --run <id>`). Then
@@ -108,7 +115,9 @@ watch it (`python3 ~/.claude/scripts/fast-run.py status --run <id>`). Then
 - A blocker only the owner can clear (a login, a credential, a product
   decision): tell the owner in one line, with the exact `unblock` command.
 - `stop --run <id>` ends the daemon and keeps every worktree; `resume --run
-  <id>` continues.
+  <id>` continues. `abandon --run <id>` gives a stopped run up for good: its
+  files stop blocking new runs, and its worktrees, branches and pull requests
+  stay for you to keep or remove.
 
 ### 7. When it finishes
 
@@ -127,7 +136,8 @@ reported (the run directory's `summary.md`).
 - **validate: "overlapping ownership needs a dependency".** Two tasks that can
   run at once own the same path. Make one depend on the other, or merge them.
 - **start: "another fast-run run still holds files this plan owns".** Finish or
-  `resume` that run first, or plan around its files.
+  `resume` that run first, `abandon` it if it is stopped and not coming back, or
+  plan around its files.
 - **blockers.md: "Runtime kimi: not logged in".** Its tasks moved to another
   runtime, or blocked when none was left. Log it in (`claude`, `codex login`,
   `kimi login`), then `unblock --clear-runtimes`.

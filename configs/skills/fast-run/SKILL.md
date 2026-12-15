@@ -25,6 +25,9 @@ the next attempt's brief, so nothing waits on a person unless a task says
    each, and the dependencies between them.
 2. Validates the plan with `tasks.py`'s compiler and starts the dispatcher.
 3. Watches the run while this session lasts and clears the blockers it can.
+4. Gives up a stopped run that is not coming back with `fast-run.py abandon
+   --run <id>`, so its files stop blocking new runs; its worktrees, branches
+   and pull requests stay as they are.
 
 ## Usage
 

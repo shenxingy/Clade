@@ -59,6 +59,17 @@ _DANGEROUS_NAMED = (
     r"|(?:/home|/etc|/usr|/var|/sys|/proc|/boot)\b)"
 )
 _DANGEROUS_ROOT = r"(?:^|\s)/(?:\s|$|\*)"
+# The word rm, as RM_WORD in rm-guard.sh reads it: not glued to a letter,
+# digit, underscore or hyphen, so `fix/x-rm-first-word` holds no rm (that
+# branch name, with its `-first-word` read as -r and -f, was refused as a
+# recursive delete). A statement without the word is not a delete at all.
+_RM_WORD = re.compile(r"(?<![A-Za-z0-9_-])rm(?![A-Za-z0-9_-])")
+
+
+def _after_rm(statement: str) -> str | None:
+    """The text after the FIRST word rm, or None when there is none."""
+    m = _RM_WORD.search(statement)
+    return statement[m.end():] if m else None
 
 # Names the shell always provides, so requiring them proves nothing. HOME is
 # on this list and is also caught by _DANGEROUS_NAMED; that block wins.
@@ -94,7 +105,9 @@ def _recursive_force(statement: str) -> bool:
     """
     recursive = force = False
     end_of_options = False
-    after = re.sub(r"^.*?\brm\b", "", statement, count=1)  # the FIRST rm
+    after = _after_rm(statement)  # the FIRST rm
+    if after is None:
+        return False
     for token in after.split():
         if token == "--":
             end_of_options = True
@@ -116,7 +129,7 @@ def _recursive_force(statement: str) -> bool:
 
 
 def _delete_targets(statement: str) -> list[str]:
-    after = re.sub(r"^.*?\brm\b", "", statement, count=1)  # the FIRST rm
+    after = _after_rm(statement) or ""  # the FIRST rm
     return [token for token in after.split() if not token.startswith("-")]
 
 
@@ -140,6 +153,7 @@ CATASTROPHIC_SCOPE = (
 _REDIR_BARE = re.compile(r"^[0-9]*(?:>|>>|<|>\|)$")
 _REDIR_GLUED = re.compile(r"^[0-9]*[<>]")
 _PLAIN_PATH = re.compile(r"^~?[A-Za-z0-9._/*+@%=,:-]*$")
+_OPERAND_MAX = 4096
 
 
 def _rm_operands(statement: str) -> list[str]:
@@ -150,7 +164,7 @@ def _rm_operands(statement: str) -> list[str]:
     redirection takes the next token as its target; `2>/dev/null` carries its
     own. A redirect glued after a word (`~>/dev/null`) stays, and is refused.
     """
-    after = re.sub(r"^.*?\brm\b", "", statement, count=1)
+    after = _after_rm(statement) or ""
     operands: list[str] = []
     end_of_options = False
     skip_next = False
@@ -186,6 +200,8 @@ def _home_rest_is_deep(rest: str) -> bool:
 
 def _operand_is_deep(token: str) -> bool:
     """True only when the operand provably names none of the catastrophic targets."""
+    if len(token) > _OPERAND_MAX:  # RM_OPERAND_MAX in rm-targets.sh: PATH_MAX
+        return False
     t = token.replace('"', "").replace("'", "")
     for anchor in ("$HOME", "${HOME}"):
         if t == anchor or t.startswith(anchor + "/"):
@@ -258,7 +274,7 @@ def _unresolved_delete(command: str) -> tuple[str, str] | None:
     """
     # A delete written inside a single-quoted string is text, not a command,
     # and rewriting it would corrupt the string it sits in.
-    head = re.split(r"\brm\b", command, maxsplit=1)[0]
+    head = _RM_WORD.split(command, maxsplit=1)[0]
     if head.count("'") % 2 == 1:
         return None
 
@@ -304,6 +320,13 @@ _KEYWORDS = frozenset({"{", "}", "!", "if", "then", "elif", "else", "fi",
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _MAIN_REFS = ("refs/heads/main", "refs/heads/master", "heads/main", "heads/master", "main", "master")
 _MAX_DEPTH = 6
+# Runs the walk appends whole, as take() and plain_end() in force-push-walk.sh
+# do: a word grown one character at a time was copied each time, 3.9 s on one
+# word of 524 KB (2026-12-08). Each stops where a branch of the walk acts.
+_RUN_SQ = re.compile(r"[^'`]*")
+_RUN_ANSI = re.compile(r"[^\\'`]*")
+_RUN_DQ = re.compile(r'[^\\"$`]*')
+_RUN_PLAIN = re.compile(r"[A-Za-z0-9_./:,=+@%^~!?*{}-]*")
 
 
 def _redirect_words(word: str) -> int:
@@ -506,6 +529,12 @@ class _PushWalk:
         if self.tok is None:
             self.tok = [self.i, ""]
 
+    def take(self, cmd: str, run: re.Pattern) -> None:
+        """Append the character at i and the run after it that `run` matches."""
+        j = run.match(cmd, self.i + 1).end()
+        self.tok[1] += cmd[self.i:j]
+        self.i = j
+
     def flush_tok(self) -> None:
         if self.tok is None:
             return
@@ -649,9 +678,9 @@ class _PushWalk:
             if self.q == "'":
                 if c == "'":
                     self.q = ""
+                    self.i += 1
                 else:
-                    self.tok[1] += c
-                self.i += 1
+                    self.take(cmd, _RUN_SQ)
                 continue
             if self.q == "$'":
                 if c == "\\" and i + 1 < n:
@@ -660,9 +689,9 @@ class _PushWalk:
                     continue
                 if c == "'":
                     self.q = ""
+                    self.i += 1
                 else:
-                    self.tok[1] += c
-                self.i += 1
+                    self.take(cmd, _RUN_ANSI)
                 continue
             if self.q == '"':
                 if c == "\\" and i + 1 < n and cmd[i + 1] in '\\"$`':
@@ -677,9 +706,9 @@ class _PushWalk:
                     continue
                 if c == '"':
                     self.q = ""
+                    self.i += 1
                 else:
-                    self.tok[1] += c
-                self.i += 1
+                    self.take(cmd, _RUN_DQ)
                 continue
             if self.q == "H":
                 if c == "\\" and i + 1 < n and cmd[i + 1] in "$`\\\n":
@@ -834,8 +863,7 @@ class _PushWalk:
             if c in "<>" and self.redirect():
                 continue
             self.start_tok()
-            self.tok[1] += c
-            self.i += 1
+            self.take(cmd, _RUN_PLAIN)
         while self.subs:
             self.close_sub(0)
         self.end_seg()
@@ -1131,6 +1159,42 @@ def _force_push(command: str, branch: str) -> tuple[str, str] | None:
     return ("rewrite", out)
 
 
+# ─── Self-killing pkill -f ───────────────────────────────────────────────
+# configs/hooks/pre-tool-guardian.sh's rule, step for step, so both guardians
+# give the same verdict: `pkill -f PAT` matches the launching shell's command
+# line, kills it (exit 255/144) and loses whatever follows. Refused for a
+# wrapper (ssh, bash -c, sh -c), a second occurrence of PAT, or a statement
+# after the last pkill; a bare pkill, an `|| true` tail and a [n]ame pattern
+# pass. Each regex is applied per line, as grep and sed read the command.
+_PK_AT = re.compile(r"""(?:^|[;&|(]|[ \t\v\f\r]&&[ \t\v\f\r]|["'])[ \t\v\f\r]*pkill[ \t\v\f\r]+(?:-[a-zA-Z]*f|--full)""")
+_PK_PAT = re.compile(r"""^.*(?:^|[;&|('"]|[ \t\v\f\r])pkill[ \t\v\f\r]+(?:-[a-zA-Z]*f|--full)[ \t\v\f\r]+['"]?([^'"\s]+)""", re.ASCII)
+_PK_WRAPPER = re.compile(r"(?:^|[ \t\v\f\r])(?:ssh|bash[ \t\v\f\r]+-c|sh[ \t\v\f\r]+-c)(?:[ \t\v\f\r]|$)")
+_PK_MORE = re.compile(r"(?:;|&&|\|\|)\s*[^\s;&|]", re.ASCII)
+
+
+def _self_killing_pkill(command: str) -> str | None:
+    """The pkill -f pattern that would kill its own launcher, or None."""
+    lines = command.split("\n")
+    if not any(_PK_AT.search(line) for line in lines):
+        return None
+    pat = next((m.group(1) for m in map(_PK_PAT.match, lines) if m), "")
+    if not pat:
+        return None
+    bracket = "[" in pat
+    first = command.find(pat)
+    if not bracket and command.find(pat, first + len(pat)) != -1:
+        return pat
+    if any(_PK_WRAPPER.search(line) for line in lines):
+        return pat
+    after = command[command.rfind("pkill") + 5:].replace("\n", ";")
+    after = re.sub(r'"[^"]*"', "", after)
+    after = re.sub(r"'[^']*'", "", after)
+    after = re.sub(r"\|\|\s*(?:true|:)[\s;]*$", "", after, flags=re.ASCII)
+    if not bracket and _PK_MORE.search(after):
+        return pat
+    return None
+
+
 def _current_branch(cwd: str) -> str:
     try:
         p = subprocess.run(
@@ -1203,6 +1267,15 @@ def evaluate(command: str, branch: str = "") -> dict | None:
 
     if re.search(r"\bDROP\s+(?:DATABASE|TABLE|SCHEMA)\b", command, re.IGNORECASE):
         return _deny("Irreversible SQL DROP operation blocked; review and run it manually.")
+    pat = _self_killing_pkill(command)
+    if pat is not None:
+        return _deny(
+            f"pkill -f {pat} will match the command line of the shell running it, so this kills "
+            "its own launcher (exit 255/144) and everything after it never runs. Fixes: use the "
+            'bracket trick, pkill -f "[n]ame", whose regex cannot match its own text; or run the '
+            "pkill as its own call, or from a script file; and anchor the pattern "
+            f'("name\\.py --flag"). Command: {command}'
+        )
     return None
 
 

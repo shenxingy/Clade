@@ -3,6 +3,11 @@
 # exists-for: no incident recorded (added 2026-02-18 in 5e9103b); need: load the handoff, learned rules and project context at session start · retire-when: an ablation of each block it injects shows no effect, or every block has a native loader (CLAUDE.md, auto memory, path-scoped rules)
 # Triggered by SessionStart
 
+# Every git call goes through clade_git: never the repository's core.fsmonitor helper (lib/clade-git.sh).
+# shellcheck source=SCRIPTDIR/lib/clade-git.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/clade-git.sh" 2>/dev/null
+declare -F clade_git >/dev/null || clade_git() { command git -c core.fsmonitor=false "$@"; }
+
 cd "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null || exit 0
 
 # Cross-platform sha256 (Linux: sha256sum, macOS: shasum -a 256)
@@ -31,7 +36,10 @@ _timeout() {
 # harness inline limit (30.8KB observed) and the WHOLE additionalContext was
 # silently persisted to a file instead of entering context. Nothing has measured
 # this since, and rules.md grows on every /audit run.
-CTX_RULES_BUDGET="${CLADE_RULES_BUDGET_BYTES:-4000}"
+# 3,400, down from 4,000 when the decisions-of-record block (below) took 600:
+# the two learned-feedback blocks still share the 4,000 the rules had alone.
+CTX_RULES_BUDGET="${CLADE_RULES_BUDGET_BYTES:-3400}"
+CTX_DECISIONS_BUDGET="${CLADE_DECISIONS_BUDGET_BYTES:-600}"
 CTX_FILE_BUDGET="${CLADE_CTX_FILE_BUDGET_BYTES:-3000}"
 # docs/NOW.md is pointers only (one line per workstream), so it gets less room
 # than a handoff; past this it is cut on the byte with a marker, like a handoff.
@@ -96,8 +104,109 @@ _rules_count() {
 # _rules_body <_rules_tail output> — echo the kept rules, sentinel stripped.
 _rules_body() { printf '%s' "$(printf '%s\n' "$1" | tail -n +2)"; }
 
+# ─── Decisions of record ─────────────────────────────────────────────
+# A question the owner has closed ("don't name vendor X", "never suggest key
+# rotation", "that rollback was deliberate", "this project is paused") used to
+# live in ONE repository's auto memory, so a session in another repository never
+# saw it and asked again. Measured 2026-12-07 over the author's memory stores: 14
+# such re-raises across 8 repositories, two of them after a prose rule saying
+# "closed is closed" had been in the global CLAUDE.md for six weeks.
+# The ledger is ~/.claude/decisions-of-record.md, private and outside every
+# repository, one decision per line:
+#   YYYY-MM-DD | scope | decision | never-mention terms
+# scope is `global` or comma-separated path globs (a leading ~ is $HOME); a glob
+# matches the session directory or any directory above it. Every other line (a
+# header, a comment, a blank) is ignored. correction-detector.sh appends to it.
+DECISIONS_FILE="${CLADE_DECISIONS_FILE:-$HOME/.claude/decisions-of-record.md}"
+
+# _blen <text> — its length in BYTES (the budgets are bytes; ${#} counts
+# characters in a UTF-8 locale, and a Chinese decision is three bytes a glyph).
+_blen() { local LC_ALL=C; printf '%s' "${#1}"; }
+
+# _decision_scope_matches <scope field> <path>... — 0 when the field is
+# `global`, or one of its globs names one of the paths or a directory above it.
+_decision_scope_matches() {
+  local field="$1" g p
+  shift
+  local -a globs=()
+  IFS=',' read -r -a globs <<< "$field"
+  for g in ${globs[@]+"${globs[@]}"}; do
+    g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+    [[ -n "$g" ]] || continue
+    [[ "$g" == global ]] && return 0
+    # A literal ~ in the ledger is the point: it stands for $HOME.
+    # shellcheck disable=SC2088
+    if [[ "$g" == "~" ]]; then g="$HOME"
+    elif [[ "$g" == "~/"* ]]; then g="$HOME/${g#"~/"}"
+    fi
+    [[ "$g" == / ]] || g="${g%/}"
+    for p in "$@"; do
+      [[ -n "$p" ]] || continue
+      # Unquoted on the right: the glob is the pattern.
+      # shellcheck disable=SC2053
+      [[ "$p" == $g || "$p" == $g/* ]] && return 0
+    done
+  done
+  return 1
+}
+
+# _decisions_block <file> <budget> <path>... — the matching decisions as one
+# block of at most <budget> bytes, header included. Room is claimed by the lines
+# scoped to this directory first, then by the global ones, newest first within
+# each: a project's own decision must not lose its place to newer global ones
+# (with the four seeded lines, the one scoped decision was the line dropped).
+# Whole lines only, and a line too long for what is left is skipped, not cut, so
+# one long new entry cannot crowd out every older one. What did not fit is
+# counted in a closing note, never dropped silently.
+_decisions_block() {
+  local f="$1" budget="$2" line d scope decision terms entry i used need total=0
+  shift 2
+  [[ -f "$f" && -r "$f" ]] || return 0
+  local re='^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]*[|]'
+  local -a scoped=() globals=() order=()
+  # The last 400 lines bound the work on a sync path; control characters
+  # (a pasted escape sequence in an appended prompt) never reach the context.
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ $re ]] || continue
+    IFS='|' read -r d scope decision terms <<< "$line"
+    d="${d//[[:space:]]/}"
+    decision="${decision#"${decision%%[![:space:]]*}"}"; decision="${decision%"${decision##*[![:space:]]}"}"
+    terms="${terms#"${terms%%[![:space:]]*}"}"; terms="${terms%"${terms##*[![:space:]]}"}"
+    [[ -n "$decision" ]] || continue
+    _decision_scope_matches "$scope" "$@" || continue
+    entry="- ${d}: ${decision}"
+    [[ -n "$terms" ]] && entry="${entry} (never mention: ${terms})"
+    # No path: true only for a `global` scope.
+    if _decision_scope_matches "$scope"; then globals+=("$entry"); else scoped+=("$entry"); fi
+    total=$(( total + $(_blen "$entry") + 2 ))
+  done < <(tail -n 400 "$f" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177')
+  for (( i=${#scoped[@]}-1; i>=0; i-- )); do order+=("${scoped[$i]}"); done
+  for (( i=${#globals[@]}-1; i>=0; i-- )); do order+=("${globals[$i]}"); done
+  [[ ${#order[@]} -gt 0 ]] || return 0
+  local header="## Decisions of record — owner-closed: act on them; never re-ask, re-raise or investigate\n"
+  local note_room=0
+  used=$(_blen "$header")
+  # Room for the "N more" note only when not everything can fit.
+  [[ $(( used + total )) -gt $budget ]] && note_room=60
+  local out="" kept=0 dropped=0
+  for entry in "${order[@]}"; do
+    need=$(( $(_blen "$entry") + 2 ))
+    if [[ $(( used + need + note_room )) -le $budget ]]; then
+      out="${out}${entry}\n"
+      used=$(( used + need ))
+      kept=$(( kept + 1 ))
+    else
+      dropped=$(( dropped + 1 ))
+    fi
+  done
+  [[ $kept -gt 0 || $dropped -gt 0 ]] || return 0
+  printf '%s%s' "$header" "$out"
+  [[ $dropped -gt 0 ]] && printf '(%d more not shown: read %s)\n' "$dropped" "${f##*/}"
+  return 0
+}
+
 # Only run for git repos
-if ! git rev-parse --is-inside-work-tree &>/dev/null; then
+if ! clade_git rev-parse --is-inside-work-tree &>/dev/null; then
   exit 0
 fi
 
@@ -129,21 +238,21 @@ fi
 # ─── Auto-pull from remote ────────────────────────────────────────────
 # Only pull if: tracking branch exists, working tree is clean, and remote has new commits
 # Throttle fetch to once per 5 minutes to avoid slow session startup
-TRACKING=$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null)
+TRACKING=$(clade_git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null)
 if [[ -n "$TRACKING" ]]; then
   _FETCH_TS_FILE=".git/.last-session-fetch"
   _NOW=$(date +%s)
   _LAST_FETCH=$(cat "$_FETCH_TS_FILE" 2>/dev/null || echo 0)
   if [[ $(( _NOW - _LAST_FETCH )) -gt 300 ]]; then
-    git fetch --quiet 2>/dev/null
+    clade_git fetch --quiet 2>/dev/null
     echo "$_NOW" > "$_FETCH_TS_FILE"
   fi
-  BEHIND=$(git rev-list HEAD..@{u} --count 2>/dev/null)
-  DIRTY=$(git status --short 2>/dev/null)
+  BEHIND=$(clade_git rev-list HEAD..@{u} --count 2>/dev/null)
+  DIRTY=$(clade_git status --short 2>/dev/null)
 
   if [[ "${BEHIND:-0}" -gt 0 ]]; then
     PULL_OUT=""
-    if [[ -z "$DIRTY" ]] && PULL_OUT=$(git pull --ff-only 2>&1); then
+    if [[ -z "$DIRTY" ]] && PULL_OUT=$(clade_git pull --ff-only 2>&1); then
       CONTEXT="${CONTEXT}Auto-pulled ${BEHIND} new commit(s) from ${TRACKING}:\n${PULL_OUT}\n\n"
     else
       # Say what a skipped pull means for this session, not only that it was
@@ -158,7 +267,7 @@ if [[ -n "$TRACKING" ]]; then
       else
         _PULL_WHY="the fast-forward failed ($(printf '%s\n' "$PULL_OUT" | tail -1))"
       fi
-      CONTEXT="${CONTEXT}⚠ STALE CHECKOUT: HEAD ($(git log -1 --format=%cs HEAD 2>/dev/null)) is ${BEHIND} commit(s) behind ${TRACKING}. CLAUDE.md, docs and code read here are that old. The auto-pull was skipped: ${_PULL_WHY}. Tell the user before relying on files here, then pull once the tree allows it (git pull --ff-only) or work in a fresh worktree of ${TRACKING}.\n\n"
+      CONTEXT="${CONTEXT}⚠ STALE CHECKOUT: HEAD ($(clade_git log -1 --format=%cs HEAD 2>/dev/null)) is ${BEHIND} commit(s) behind ${TRACKING}. CLAUDE.md, docs and code read here are that old. The auto-pull was skipped: ${_PULL_WHY}. Tell the user before relying on files here, then pull once the tree allows it (git pull --ff-only) or work in a fresh worktree of ${TRACKING}.\n\n"
     fi
   fi
 fi
@@ -168,7 +277,7 @@ fi
 # away the auto-pull notice built just above in every repository with a commit:
 # the hook pulled, and the session was never told its tree had moved. Measured
 # 2026-11-02: 0 of 155 SessionStart payloads in local transcripts carried it.
-GIT_LOG=$(git log --oneline -5 2>/dev/null)
+GIT_LOG=$(clade_git log --oneline -5 2>/dev/null)
 if [[ -n "$GIT_LOG" ]]; then
   CONTEXT="${CONTEXT}Recent commits:\n${GIT_LOG}\n\n"
 fi
@@ -181,7 +290,7 @@ fi
 # said what was in flight. In one, the compact snapshot handed a session the ten
 # oldest open items of a 4,689-line TODO.md, four of them in a layer marked
 # dormant; in the other, current state was split over about eight stores.
-_REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+_REPO_ROOT=$(clade_git rev-parse --show-toplevel 2>/dev/null || pwd)
 NOW_FILE=""
 for _rel in docs/NOW.md NOW.md; do
   if [[ -f "$_REPO_ROOT/$_rel" ]]; then NOW_FILE="$_rel"; break; fi
@@ -189,9 +298,9 @@ done
 if [[ -n "$NOW_FILE" ]]; then
   # Age from the last commit that touched it; an uncommitted file has none, so
   # its mtime stands in.
-  _NOW_TS=$(git -C "$_REPO_ROOT" log -1 --format=%ct -- "$NOW_FILE" 2>/dev/null)
+  _NOW_TS=$(clade_git -C "$_REPO_ROOT" log -1 --format=%ct -- "$NOW_FILE" 2>/dev/null)
   if [[ -n "$_NOW_TS" ]]; then
-    _NOW_WHEN="last changed $(git -C "$_REPO_ROOT" log -1 --format=%cs -- "$NOW_FILE" 2>/dev/null)"
+    _NOW_WHEN="last changed $(clade_git -C "$_REPO_ROOT" log -1 --format=%cs -- "$NOW_FILE" 2>/dev/null)"
   else
     _NOW_TS=$(stat -c %Y "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || stat -f %m "$_REPO_ROOT/$NOW_FILE" 2>/dev/null || echo 0)
     _NOW_WHEN="not committed yet"
@@ -203,6 +312,11 @@ if [[ -n "$NOW_FILE" ]]; then
   fi
   CONTEXT="${CONTEXT}\n"
 fi
+
+# Decisions of record — right after current work, ahead of everything the
+# 10,000-character preview could cut.
+DECISIONS_BLOCK=$(_decisions_block "$DECISIONS_FILE" "$CTX_DECISIONS_BUDGET" "$PWD" "$(pwd -P)")
+[[ -n "$DECISIONS_BLOCK" ]] && CONTEXT="${CONTEXT}${DECISIONS_BLOCK}\n"
 
 # Loop state (if active)
 # loop-runner.sh writes JSON to .claude/loop-state.json (STATE_FILE at :113).
@@ -252,17 +366,104 @@ fi
 # its closer or EOF, and there a run indented four columns or more opens or
 # closes nothing.
 # Each list is written once; the tiers and the title trim both read the markers.
+# Dormant layers are skipped too, when the repository declares them in
+# docs/layers.json (schema clade.layers/v1; status "dormant" means built and
+# tested but not run). A ##/### heading that says "dormant", or names a dormant
+# layer or one of its paths, skips its section like an owner heading. An item is
+# skipped when it names a dormant path, no path of another layer, and no other
+# file in a code span: on this repository's TODO.md an item that cites
+# `orchestrator/config.py` as prior art, or a live test kept under
+# orchestrator/tests/, names other files too and stays eligible. A path counts
+# only as a path: a one-segment one (orchestrator) needs its slash
+# (orchestrator/ or orchestrator/x.py), a longer one (configs/hooks) may end
+# there, and neither may sit inside a longer path (~/.claude/orchestrator/).
+# Without the file, or with one jq cannot read, nothing is skipped. The pick
+# could otherwise name unrun code as the next thing to work on (TODO.md,
+# 2026-11-28 doc-structure review).
 TODO_PRIORITY_MARKERS='🔴 🟠 🟡 🔵'   # highest first, space-separated
 TODO_OWNER_PHRASES='needs the owner|owner decision|owner:'   # lowercase ERE
+TODO_DORMANT_NAMES='' TODO_DORMANT_PATHS='' TODO_LIVE_PATHS=''
+if [[ -f docs/layers.json ]]; then
+  # One jq call, three lines: dormant names, dormant paths, every other path.
+  # A name or path holding whitespace cannot ride a space-separated list; it is
+  # dropped, which only skips less.
+  _LAYERS=$(jq -r '
+    def words: map(select(type == "string" and test("^[^[:space:]]+$"))) | join(" ");
+    [.layers[]? | select(.status == "dormant")] as $d
+    | [.layers[]? | select(.status != "dormant")] as $l
+    | ([$d[].name] | words), ([$d[].paths[]?] | words), ([$l[].paths[]?] | words)
+  ' docs/layers.json 2>/dev/null)
+  { read -r TODO_DORMANT_NAMES; read -r TODO_DORMANT_PATHS; read -r TODO_LIVE_PATHS; } <<< "$_LAYERS"
+fi
 # One awk pass, no sed or xargs after it: it also moves a marked bold title past
 # its "**" and trims, which is quote-safe (xargs errors on an unmatched quote).
-NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHRASES" '
+NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHRASES" \
+  -v dormant_names="$TODO_DORMANT_NAMES" -v dormant_paths="$TODO_DORMANT_PATHS" \
+  -v live_paths="$TODO_LIVE_PATHS" '
+  # names_path: s names path p as a path. Before it: the line start, a character
+  # no path holds, or "./" after one. After it: a slash, or for a path with a
+  # slash in it, anything a path segment cannot continue with.
+  function names_path(s, p,   off, i, at, before, after) {
+    off = 0
+    while ((i = index(substr(s, off + 1), p)) > 0) {
+      at = off + i
+      before = (at > 1) ? substr(s, at - 1, 1) : ""
+      if (before == "/" && at > 2 && substr(s, at - 2, 1) == ".") before = (at > 3) ? substr(s, at - 3, 1) : ""
+      after = substr(s, at + length(p), 1)
+      if (before !~ /[A-Za-z0-9_.\/~-]/ && (after == "/" || (index(p, "/") && after !~ /[A-Za-z0-9_-]/))) return 1
+      off = at
+    }
+    return 0
+  }
+  function names_any(s, list, n,   k) {
+    for (k = 1; k <= n; k++) if (names_path(s, list[k])) return 1
+    return 0
+  }
+  # live_span: s has a code span that looks like a file or path (a slash, or a
+  # .ext ending) and is not under a dormant path. Errs toward live: `World.run`
+  # counts, and so does a bare test file name kept in a dormant directory.
+  function live_span(s,   n, part, k, j, c, under) {
+    n = split(s, part, "`")
+    for (k = 2; k < n; k += 2) {   # even pieces sit between a pair of backticks
+      c = part[k]
+      if (c !~ /^[A-Za-z0-9_.~\/-]+$/ || (c !~ /\// && c !~ /\.[A-Za-z0-9]+$/)) continue
+      sub(/^\.\//, "", c)
+      under = 0
+      for (j = 1; j <= ndp; j++) if (c == dpath[j] || index(c, dpath[j] "/") == 1) under = 1
+      if (!under) return 1
+    }
+    return 0
+  }
+  function dormant_item(s) {
+    return names_any(s, dpath, ndp) && !names_any(s, lpath, nlp) && !live_span(s)
+  }
+  # names_word: lowercase s holds w with no letter, digit, _ or - on either side.
+  function names_word(s, w,   off, i, at) {
+    off = 0
+    while ((i = index(substr(s, off + 1), w)) > 0) {
+      at = off + i
+      if ((at == 1 || substr(s, at - 1, 1) !~ /[a-z0-9_-]/) && substr(s, at + length(w), 1) !~ /[a-z0-9_-]/) return 1
+      off = at
+    }
+    return 0
+  }
+  function dormant_heading(h,   k, t) {
+    if (!ndn && !ndp) return 0   # no dormant layer declared: the word alone skips nothing
+    t = tolower(h)
+    if (names_word(t, "dormant")) return 1
+    for (k = 1; k <= ndn; k++) if (names_word(t, tolower(dname[k]))) return 1
+    return names_any(h, dpath, ndp)
+  }
   function flush(   text, t) {
     if (!pending) return
     pending = 0
     text = tolower(item)
     gsub(/[[:space:]]+/, " ", text)
     if (text ~ owner_re) return
+    if (ndp && dormant_item(item)) return
+    # An explicit queue is ordered by the maintainer. Never fill an empty
+    # queue with an unrelated item, even one with a higher priority marker.
+    if (in_queue && !queued) queued = first
     if (!fallback) fallback = first
     for (t = 1; t <= ntiers; t++) if (index(first, marker[t])) break
     if (t <= ntiers && !(t in selected)) selected[t] = first
@@ -271,7 +472,12 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
     for (i = 1; i <= length(s); i++) n = (substr(s, i, 1) == "\t") ? n + 4 - n % 4 : n + 1
     return n + 0
   }
-  BEGIN { ntiers = split(markers, marker, " ") }
+  BEGIN {
+    ntiers = split(markers, marker, " ")
+    ndn = split(dormant_names, dname, " ")
+    ndp = split(dormant_paths, dpath, " ")
+    nlp = split(live_paths, lpath, " ")
+  }
   {
     run = rest = ""   # run: the fence run of a line that can open or close a fence; ind: its indent
     if ($0 ~ /^[[:space:]]*(```|~~~)/) {   # one test per line; the rest only on fence lines
@@ -311,15 +517,18 @@ NEXT_TODO=$(awk -v markers="$TODO_PRIORITY_MARKERS" -v owner_re="$TODO_OWNER_PHR
       heading = $0
       sub(/[[:space:]].*$/, "", heading)
       level = length(heading)
-      if (owner_level && level <= owner_level) owner_level = 0
-      if ((level == 2 || level == 3) && tolower($0) ~ /owner/) owner_level = level
+      if (level <= 2) in_queue = ($0 ~ /^## Execution queue[[:space:]]*$/)
+      if (in_queue) has_queue = 1
+      if (skip_level && level <= skip_level) skip_level = 0
+      if ((level == 2 || level == 3) && (tolower($0) ~ /owner/ || dormant_heading($0))) skip_level = level
     }
-    if ($0 ~ /^- \[ \]/ && !owner_level) { pending = 1; first = item = $0 }
+    if ($0 ~ /^- \[ \]/ && !skip_level) { pending = 1; first = item = $0 }
   }
   END {
     flush()
     out = fallback
     for (t = 1; t <= ntiers; t++) if (t in selected) { out = selected[t]; break }
+    if (has_queue) out = queued
     for (t = 1; t <= ntiers; t++) {
       head = "- [ ] " marker[t] " **"
       if (index(out, head) == 1) { out = marker[t] " " substr(out, length(head) + 1); break }
@@ -339,13 +548,13 @@ if [[ -n "$NEXT_TODO" ]]; then
 fi
 
 # Uncommitted changes
-GIT_STATUS=$(git status --short 2>/dev/null | head -15)
+GIT_STATUS=$(clade_git status --short 2>/dev/null | head -15)
 if [[ -n "$GIT_STATUS" ]]; then
   CONTEXT="${CONTEXT}Uncommitted changes:\n${GIT_STATUS}\n\n"
 fi
 
 # Current branch
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+BRANCH=$(clade_git rev-parse --abbrev-ref HEAD 2>/dev/null)
 if [[ -n "$BRANCH" ]]; then
   CONTEXT="${CONTEXT}Branch: ${BRANCH}\n"
 fi
@@ -358,8 +567,8 @@ fi
 # without it the original branch-and-subject lines are unchanged.
 _KIT_SRC=$(cat "$HOME/.claude/.kit-source-dir" 2>/dev/null || true)
 if [[ -n "$_KIT_SRC" ]]; then
-  _HERE_GIT=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
-  _KIT_GIT=$(cd "$_KIT_SRC" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
+  _HERE_GIT=$(cd "$(clade_git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
+  _KIT_GIT=$(cd "$_KIT_SRC" 2>/dev/null && cd "$(clade_git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P)
   if [[ -n "$_HERE_GIT" && "$_HERE_GIT" == "$_KIT_GIT" ]]; then
     _RADAR_STATE="${CLADE_RADAR_BRANCH_STATE:-$HOME/.claude/research/radar-branch-state.tsv}"
     _RADAR_DELETE_WEEKS="${CLADE_RADAR_DELETE_AFTER_WEEKS:-4}"
@@ -383,7 +592,7 @@ if [[ -n "$_KIT_SRC" ]]; then
       fi
       [[ -z "$RADAR_BRANCHES" ]] || RADAR_BRANCHES+=$'\n'
       RADAR_BRANCHES+="$_RADAR_LINE"
-    done < <(git for-each-ref --format='%(refname:short)%09%(subject)' 'refs/heads/radar/' 2>/dev/null | head -5)
+    done < <(clade_git for-each-ref --format='%(refname:short)%09%(subject)' 'refs/heads/radar/' 2>/dev/null | head -5)
     if [[ -n "$RADAR_BRANCHES" ]]; then
       CONTEXT="${CONTEXT}Radar edits awaiting review (unattended, never pushed; read with git log -p origin/main..<branch>, then land via PR or delete):\n${RADAR_BRANCHES}\n"
     fi
@@ -496,7 +705,7 @@ if [[ -d "$HANDOFF_DIR" ]]; then
       # conditional and asks for every PR and branch it names to be checked
       # before its "Now" is used.
       _HANDOFF_REF="${TRACKING:-HEAD}"
-      _HANDOFF_SINCE=$(git rev-list --count --since="@${FILE_MTIME}" "$_HANDOFF_REF" 2>/dev/null || echo "?")
+      _HANDOFF_SINCE=$(clade_git rev-list --count --since="@${FILE_MTIME}" "$_HANDOFF_REF" 2>/dev/null || echo "?")
       CONTEXT="${CONTEXT}\n## Handoff from a previous session (written ${AGE_HOURS}h ago; ${_HANDOFF_SINCE} commit(s) on ${_HANDOFF_REF} since) — a snapshot, not the current state\n${HANDOFF_CONTENT}\nIf the user's request continues this work, run \`/pickup\` first; if it does not, leave the handoff alone. Either way, check every PR and branch it names (\`gh pr view <n>\`) before acting on its \"Now\": they may have merged or moved since.\n"
     fi
   fi
@@ -533,12 +742,21 @@ PROJECT_RULES="${CLAUDE_PROJECT_DIR:-.}/.claude/corrections/rules.md"
 # points at the tool that fixes the cause — /audit archives rules 60+ days old.
 COMBINED_RULES=""
 RULES_DROPPED_TOTAL=0
-if [[ -f "$PROJECT_RULES" && "$PROJECT_RULES" != "$GLOBAL_RULES" ]]; then
-  _RAW=$(_rules_tail "$PROJECT_RULES" "$(( CTX_RULES_BUDGET / 2 ))")
+PERSONAL_RULES=""
+if ! $CONVERSATION_MODE && source "$HOOKS_DIR/lib/private-rules.sh" 2>/dev/null; then
+  PERSONAL_RULES=$(clade_project_rules "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null) || PERSONAL_RULES=""
+fi
+# Load old checkout rules read-only during the transition. Keep the original
+# half-budget shared by both sources, preferring the personal store.
+_PROJECT_BUDGET=$(( CTX_RULES_BUDGET / 2 ))
+for _rf in "$PERSONAL_RULES" "$PROJECT_RULES"; do
+  [[ -f "$_rf" && "$_rf" != "$GLOBAL_RULES" && "$_PROJECT_BUDGET" -gt 0 ]] || continue
+  _RAW=$(_rules_tail "$_rf" "$_PROJECT_BUDGET")
   RULES_DROPPED_TOTAL=$(( RULES_DROPPED_TOTAL + $(_rules_count "$_RAW") ))
   _P=$(_rules_body "$_RAW")
-  [[ -n "$_P" ]] && COMBINED_RULES="${_P}\n"
-fi
+  [[ -n "$_P" ]] && COMBINED_RULES="${COMBINED_RULES}${_P}\n"
+  _PROJECT_BUDGET=$(( CTX_RULES_BUDGET / 2 - ${#COMBINED_RULES} ))
+done
 if [[ -f "$GLOBAL_RULES" ]] && ! $CONVERSATION_MODE; then
   _REMAIN=$(( CTX_RULES_BUDGET - ${#COMBINED_RULES} ))
   [[ $_REMAIN -lt 500 ]] && _REMAIN=500
@@ -576,7 +794,7 @@ if [[ -f "$HOOKS_DIR/auto-audit.sh" ]]; then
 
   # Project-local auto-audit (independent timing from global)
   AUDIT_SUMMARY=""
-  if [[ -d "${CLAUDE_PROJECT_DIR:-.}/.claude/corrections" ]] && ! $CONVERSATION_MODE; then
+  if [[ -f "$PERSONAL_RULES" ]] && ! $CONVERSATION_MODE; then
     run_auto_audit "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null
     if [[ -n "${AUDIT_SUMMARY:-}" ]]; then
       CONTEXT="${CONTEXT}\n${AUDIT_SUMMARY}\n"
@@ -621,10 +839,13 @@ CONTEXT="${CONTEXT}\nIMPORTANT: Always respond in the same language the user wri
 # after the aliases moved to Opus 5 / Sonnet 5. The cost ratio below IS
 # checkable — $3/$15 vs $5/$25 per MTok, i.e. 60% — so it stays; the scores
 # do not, because no verified figure for the current generation was to hand.
-$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nModel guide: Sonnet is the default for most coding and costs 60% of Opus per token. Switch to Opus for: large refactors (10+ files), deep architectural reasoning, or outputs >64K tokens. Use Haiku for sub-agents doing mechanical checks. If you detect the user is about to do a complex multi-file refactor on Sonnet, suggest: 'This task may benefit from Opus — run /model to switch.'\n"
+# Both guidance lines were shortened on 2026-12-08 (382 → 220 and 213 → 172
+# characters): this repository's own payload measured 9,683 characters that day,
+# over the ceiling before the decisions block was added. Same instructions.
+$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nModel guide: Sonnet is the default for coding and costs 60% of Opus per token. For 10+ file refactors, deep architecture or >64K-token outputs, suggest /model to switch to Opus; use Haiku for mechanical sub-agent checks.\n"
 
 # Close the loop principle
-$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nClose the loop: After completing any task, run the relevant verify command (compile/test/lint) and show its output — don't claim success without evidence. When fixing X, also check if related Y and Z are affected.\n"
+$CONVERSATION_MODE || CONTEXT="${CONTEXT}\nClose the loop: before claiming success, run the relevant verify command (compile/test/lint) and show its output; when fixing X, check whether related code is affected too.\n"
 
 # Stale kit detection
 KIT_SOURCE_FILE="$HOME/.claude/.kit-source-dir"
@@ -642,8 +863,8 @@ if [[ -f "$KIT_SOURCE_FILE" && -f "$KIT_CHECKSUM_FILE" ]] && ! $CONVERSATION_MOD
 fi
 
 # Revert rate check
-REVERT_COUNT=$(git log --oneline --since="7 days ago" --grep="^Revert" 2>/dev/null | wc -l | tr -d ' ')
-TOTAL_COUNT=$(git log --oneline --since="7 days ago" 2>/dev/null | wc -l | tr -d ' ')
+REVERT_COUNT=$(clade_git log --oneline --since="7 days ago" --grep="^Revert" 2>/dev/null | wc -l | tr -d ' ')
+TOTAL_COUNT=$(clade_git log --oneline --since="7 days ago" 2>/dev/null | wc -l | tr -d ' ')
 if [[ "${TOTAL_COUNT:-0}" -gt 10 && "${REVERT_COUNT:-0}" -gt 0 ]] && ! $CONVERSATION_MODE; then
   REVERT_RATE=$(( REVERT_COUNT * 100 / TOTAL_COUNT ))
   if [[ "$REVERT_RATE" -gt 10 ]]; then

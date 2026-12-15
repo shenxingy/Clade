@@ -132,6 +132,7 @@ fi
 # ─── Log as implicit correction, paired with the rejected files ───────
 LIBDIR="$(cd "$(dirname "$0")" && pwd)/lib"
 source "$LIBDIR/correction-pair.sh" 2>/dev/null || true
+source "$LIBDIR/repo-key.sh" 2>/dev/null || true
 
 CORRECTIONS_DIR="$HOME/.claude/corrections"
 mkdir -p "$CORRECTIONS_DIR" 2>/dev/null
@@ -556,6 +557,7 @@ rd_match_shadow() {
       fi
       if [[ "$p" == /* ]]; then cand="$p"; else cand="$base/$p"; fi
       if [[ "$s" == "$cand" || "$s" == "$cand"/* ]]; then printf '%s\n' "$s"; break; fi
+      [[ "${4:-}" == exact ]] && continue
       if [[ "$s" == */"$p" || "$s" == */"$p"/* ]]; then printf '%s\n' "$s"; break; fi
     done <<< "$specs"
   done <<< "$shadow"
@@ -599,16 +601,42 @@ fi
 # for shadow matching; only the record kept using the wrong one.
 PROJECT=$(rd_revert_base "$COMMAND" "$INPUT")
 
+# `project` is a directory, and one repository is many of them: its main
+# checkout, a subdirectory, every linked worktree, so one repository spread
+# over many `project` keys in history.jsonl. `repeat` needed exact `project`
+# equality, so the same file reverted in three worktrees read as three first
+# offences. `repo` (the main worktree) and `worktree` (this
+# checkout's root) are additive: readers of `project` see what they always saw.
+REPO="$PROJECT"
+WORKTREE="$PROJECT"
+if declare -f cp_repo_info >/dev/null 2>&1; then
+  _rd_tab=$'\t'
+  _info=$(cp_repo_info "$PROJECT")
+  if [[ "$_info" == *"$_rd_tab"* ]]; then
+    REPO="${_info%%"$_rd_tab"*}"
+    WORKTREE="${_info#*"$_rd_tab"}"
+  fi
+fi
+
 _matched=""
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   _matched=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files")
+fi
+
+# Keep the existing signal intact. Only exact matches count towards the
+# additional observation, since suffixes can span unrelated checkouts.
+_turn_hits=null
+if [[ "$REVERT_SCOPE" == paths ]] && declare -f cp_turn_hits >/dev/null; then
+  _exact=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files" exact)
+  _sid=$(printf '%s' "$INPUT" | jq -r '.session_id | strings' 2>/dev/null)
+  _turn_hits=$(cp_turn_hits "$_sid" "$(rd_json_array "$_exact")" 2>/dev/null) || _turn_hits=null
 fi
 
 REVERTED_FILES_JSON=$(rd_json_array "$_matched")
 SESSION_FILES_JSON=$(rd_json_array "$_session_files")
 REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 
-# repeat = has any of these files already been reverted before in this project?
+# repeat = has any of these files already been reverted before in this repository?
 # (a repeated revert is a stronger signal than a one-off — surfaced as data for
 # auto-audit / humans; it does NOT auto-write a rule.)
 #
@@ -616,16 +644,47 @@ REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 # not: false would assert "checked, no recurrence", which this hook cannot know for
 # a commit-scoped revert. Pre-2026-09 records already carry null, so readers of
 # history.jsonl already tolerate it.
+#
+# Keyed on the repository, not the directory, and compared on paths relative to
+# each record's own checkout: reverted_files are absolute shadow paths, so the
+# same file in two worktrees differs until the worktree root is stripped. A
+# record written before `repo` existed is mapped from its `project` at read time
+# (cp_repo_map); history.jsonl is the user's file and is never rewritten.
+#
+# The comparison is file-by-file. Until 2026-12 it read
+# `any($past[]; ($now | index(.)) != null)`, where `.` inside index() is $now
+# itself, so it was true whenever ANY earlier revert in the project had named
+# any file at all.
 REPEAT=null
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   REPEAT=false
   if [[ "$REVERTED_FILES_JSON" != "[]" ]] && [[ -f "$HISTORY_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    if tail -n 500 "$HISTORY_FILE" 2>/dev/null | jq -es \
-         --argjson now "$REVERTED_FILES_JSON" --arg proj "$PROJECT" '
-           [ .[] | select(.type=="implicit-revert" and .project==$proj)
-                 | (.reverted_files // [])[] ] as $past
-           | any($past[]; ($now | index(.)) != null)
-         ' >/dev/null 2>&1; then
+    _window=$(tail -n 500 "$HISTORY_FILE" 2>/dev/null)
+    # Only legacy records that name a file ending in one of ours can match, so
+    # only their directories are resolved: each is a git call, some sit on a
+    # network mount, and this hook is killed at 5 s before it appends.
+    _map='{}'
+    if declare -f cp_repo_map >/dev/null 2>&1; then
+      # shellcheck disable=SC2016
+      _map=$(jq -rR --argjson now "$REVERTED_FILES_JSON" --arg wt "$WORKTREE" "$CP_REPO_JQ_DEFS"'
+               ($now | map(cp_rel($wt))) as $mine
+               | fromjson? | select(.type == "implicit-revert" and (.repo // "") == "")
+               | select(any((.reverted_files // [])[]; . as $f
+                            | any($mine[]; . as $m | $f == $m or ($f | endswith("/" + $m)))))
+               | .project // empty' <<< "$_window" 2>/dev/null | sort -u | cp_repo_map 10)
+    fi
+    # Without lib/repo-key.sh (a partial install) the key is `project`, as before.
+    # shellcheck disable=SC2016
+    _defs=${CP_REPO_JQ_DEFS:-'def cp_key($m): {repo: (.project // ""), worktree: (.project // "")}; def cp_rel($wt): .;'}
+    # shellcheck disable=SC2016
+    if jq -enR --argjson now "$REVERTED_FILES_JSON" --arg repo "$REPO" --arg wt "$WORKTREE" \
+         --argjson map "${_map:-"{}"}" "$_defs"'
+           ($now | map(cp_rel($wt))) as $mine
+           | [ inputs | fromjson? | select(.type == "implicit-revert")
+               | cp_key($map) as $k | select($k.repo == $repo)
+               | (.reverted_files // [])[] | cp_rel($k.worktree) ] as $past
+           | any($mine[]; . as $f | any($past[]; . == $f))
+         ' <<< "$_window" >/dev/null 2>&1; then
       REPEAT=true
     fi
   fi
@@ -654,9 +713,9 @@ TRANSCRIPT_PATH="${_link#*"$RD_TAB"}"
 # jq filter, not a shell string — the $-names are jq variables bound by the
 # --arg/--argjson flags below.
 # shellcheck disable=SC2016
-RECORD='{timestamp:$ts, prompt:$prompt, project:$project, type:$type,
+RECORD='{timestamp:$ts, prompt:$prompt, project:$project, repo:$repo, worktree:$wt, type:$type,
          reverted_files:$files, session_files:$session, revert_scope:$scope,
-         revert_paths:$paths, repeat:$repeat,
+         revert_paths:$paths, repeat:$repeat, turn_shadow_hits:$turn_hits,
          session_id:($sid | if . == "" then null else . end),
          transcript_path:($tp | if . == "" then null else . end)}'
 
@@ -665,12 +724,14 @@ if declare -f cp_append_history >/dev/null 2>&1; then
     --arg ts "$TIMESTAMP" \
     --arg prompt "$(cp_bound_prompt "$RAW_COMMAND")" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
+    --arg wt "$WORKTREE" \
     --arg type "implicit-revert" \
     --argjson files "$REVERTED_FILES_JSON" \
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
-    --argjson repeat "$REPEAT" \
+    --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \
     "$RECORD"
@@ -679,12 +740,14 @@ else
     --arg ts "$TIMESTAMP" \
     --arg prompt "$RAW_COMMAND" \
     --arg project "$PROJECT" \
+    --arg repo "$REPO" \
+    --arg wt "$WORKTREE" \
     --arg type "implicit-revert" \
     --argjson files "$REVERTED_FILES_JSON" \
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
-    --argjson repeat "$REPEAT" \
+    --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \
     "$RECORD" \

@@ -67,6 +67,7 @@ assert_empty() {
   if [[ -z "$1" ]]; then pass "$2"; else fail "$2" "output: $(head -8 <<< "$1")"; fi
 }
 
+
 if ! command -v git >/dev/null 2>&1; then
   echo "git is required for the sync-store fixtures" >&2
   exit 1
@@ -467,6 +468,41 @@ t_refused() {
   fi
 }
 
+privacy_line() {
+  printf '[%s] sync-push privacy: corrections/history.jsonl is already tracked; untrack it with: git -C "%s" rm --cached corrections/history.jsonl\n' \
+    "$1" "$STORE" >> "$H/.claude/.sync-conflicts.log"
+}
+
+t_privacy() {
+  section "privacy — sync-push's tracked-history notice reaches the session"
+  new_store
+  mkdir -p "$STORE/corrections"
+  printf '{}\n' > "$STORE/corrections/history.jsonl"
+  git -C "$STORE" add corrections/history.jsonl
+  git -C "$STORE" commit -qm 'track history'
+  git -C "$STORE" push -q
+  privacy_line 2026-11-01
+  refused_line
+  privacy_line 2026-11-02
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "sync-push privacy (last logged 2026-11-02): corrections/history.jsonl is already tracked" \
+    "a logged tracked-history notice is printed at session start"
+  assert_contains "$OUT" "rm --cached corrections/history.jsonl" "the printed notice carries the untrack command"
+  assert_eq "$(grep -c 'history.jsonl' <<< "$OUT")" "1" "a notice logged on several days prints one line"
+  assert_not_contains "$OUT" "2026-11-01" "only the newest logged notice is printed"
+  assert_contains "$(health_log)" "sync-push privacy (last logged 2026-11-02)" "the privacy notice reaches the health log"
+
+  git -C "$STORE" rm -q --cached corrections/history.jsonl
+  git -C "$STORE" commit -qm 'untrack history'
+  OUT=$(run_health "$H")
+  assert_not_contains "$OUT" "history.jsonl" "a notice the store has since fixed stays silent"
+
+  new_store
+  privacy_line 2026-11-03
+  OUT=$(run_health "$H")
+  assert_not_contains "$OUT" "history.jsonl" "a store that never tracked the file prints no privacy notice"
+}
+
 t_remote() {
   section "remote — fetched behind count and stale unpushed ahead count"
   new_store
@@ -647,6 +683,39 @@ t_index() {
   fi
 }
 
+t_clamp() {
+  section "budget clamp — inspect the limit actually given to timeout"
+  # With a one-second budget the real clock can cross the deadline before
+  # the first probe. The hook then reports budget expiry without ever
+  # computing a probe limit. Keep the live timing cases below as well.
+  new_store
+  local bin="$H/clock-bin"
+  mkdir -p "$bin"
+  cat > "$bin/date" <<'EOF'
+#!/bin/sh
+if [ "$1" != +%s ]; then exec /bin/date "$@"; fi
+if [ -f "$HOME/started" ]; then echo 102; else : > "$HOME/started"; echo 100; fi
+EOF
+  cat > "$bin/timeout" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "$HOME/limits"
+exit 124
+EOF
+  chmod +x "$bin/date" "$bin/timeout"
+  # Select both executable names even on hosts that ship neither. Keep
+  # the real hung-probe and watchdog tests in t_robustness.
+  local cmd
+  for cmd in bash awk dirname grep head hostname sed stat wc git sleep tr; do
+    ln -s "$(command -v "$cmd")" "$bin/$cmd"
+  done
+  for cmd in timeout gtimeout; do
+    if [[ "$cmd" == gtimeout ]]; then mv "$bin/timeout" "$bin/gtimeout"; fi
+    rm -f "$H/started" "$H/limits"
+    run_health "$H" PATH="$bin" CLADE_SYNC_GIT_TIMEOUT=10 CLADE_SYNC_HEALTH_BUDGET=5 >/dev/null
+    assert_eq "$(head -n 1 "$H/limits" 2>/dev/null)" "3 git" "$cmd receives the three seconds left for git"
+  done
+}
+
 t_robustness() {
   section "robustness — lock-free probes, portable watchdogs, and a whole-hook deadline"
   new_store
@@ -680,7 +749,7 @@ exec sleep 5
 EOF
   chmod +x "$BIN/git"
   START=$SECONDS
-  OUT=$(run_health "$H" PATH="$BIN:$PATH" CLADE_SYNC_GIT_TIMEOUT=1)
+  OUT=$(run_health "$H" PATH="$BIN:$PATH" CLADE_SYNC_GIT_TIMEOUT=1 CLADE_SYNC_HEALTH_BUDGET=10)
   ELAPSED=$((SECONDS - START))
   if [[ "$ELAPSED" -le 3 ]]; then
     pass "a hung git probe is cut off (${ELAPSED}s)"
@@ -689,6 +758,22 @@ EOF
   fi
   assert_contains "$OUT" "store checks cut short" "a timed-out repository probe says the store checks were cut short"
   assert_eq "$(grep -c 'store checks cut short' <<< "$OUT")" "1" "a repository-probe timeout produces one cut-short line"
+  assert_contains "$OUT" "1s timeout (CLADE_SYNC_GIT_TIMEOUT)" "a per-probe timeout names CLADE_SYNC_GIT_TIMEOUT as the limit that fired"
+  assert_not_contains "$OUT" "CLADE_SYNC_HEALTH_BUDGET" "a per-probe timeout does not blame the whole-hook budget"
+
+  # The per-probe timeout is clamped to what is left of the whole-hook budget:
+  # a 10s probe limit under a 1s budget must still stop the hung probe at ~1s.
+  new_store
+  START=$SECONDS
+  OUT=$(run_health "$H" PATH="$BIN:$PATH" CLADE_SYNC_GIT_TIMEOUT=10 CLADE_SYNC_HEALTH_BUDGET=1)
+  ELAPSED=$((SECONDS - START))
+  if [[ "$ELAPSED" -le 3 ]]; then
+    pass "a probe limit above the remaining budget is clamped to it (${ELAPSED}s)"
+  else
+    fail "a probe limit above the remaining budget is clamped to it" "took ${ELAPSED}s"
+  fi
+  assert_contains "$OUT" "budget of 1s (CLADE_SYNC_HEALTH_BUDGET) ran out" "a clamped probe names the whole-hook budget as the limit that fired"
+  assert_not_contains "$OUT" "CLADE_SYNC_GIT_TIMEOUT" "a clamped probe does not blame the per-probe timeout"
 
   new_store
   make_unmerged "$STORE" a b
@@ -721,7 +806,7 @@ exec sleep 5
 EOF
   chmod +x "$BIN/git"
   START=$SECONDS
-  OUT=$(run_health "$H" PATH="$BIN" CLADE_SYNC_GIT_TIMEOUT=1)
+  OUT=$(run_health "$H" PATH="$BIN" CLADE_SYNC_GIT_TIMEOUT=1 CLADE_SYNC_HEALTH_BUDGET=10)
   ELAPSED=$((SECONDS - START))
   if [[ "$ELAPSED" -le 3 ]]; then
     pass "the no-timeout watchdog kills a hung git probe (${ELAPSED}s)"
@@ -730,6 +815,7 @@ EOF
   fi
   assert_contains "$OUT" "store checks cut short" "a watchdog-killed repository probe reports the cut-short state"
   assert_eq "$(grep -c 'store checks cut short' <<< "$OUT")" "1" "the fallback repository timeout also produces one line"
+  assert_contains "$OUT" "(CLADE_SYNC_GIT_TIMEOUT)" "the fallback per-probe timeout names CLADE_SYNC_GIT_TIMEOUT"
 
   new_store
   printf 'project/memory.md\n' > "$H/.claude/.sync-memory-conflicts"
@@ -753,9 +839,65 @@ EOF
   fi
   assert_contains "$OUT" "project memory conflict" "the deadline preserves the earlier memory-conflict output"
   assert_contains "$OUT" "store checks cut short" "the whole-hook deadline reports that later probes were skipped"
+  assert_contains "$OUT" "budget of 3s (CLADE_SYNC_HEALTH_BUDGET) ran out" "the whole-hook deadline names CLADE_SYNC_HEALTH_BUDGET as the limit that fired"
 }
 
-ALL_SECTIONS="healthy backoff unmerged autostash stale refused remote rebase index robustness"
+t_memlint() {
+  section "memlint — memory-lint.py's counts at session start, nothing when clean"
+  new_store
+  ENTRY="$STORE/projects-memory/healthy"
+  printf -- '---\nname: orphan\n---\nnot linked from MEMORY.md\n' > "$ENTRY/orphan.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "[sync-health] memory-lint: hygiene: 1 unindexed" "an unindexed topic file is counted at session start"
+  assert_contains "$(health_log)" "memory-lint: hygiene: 1 unindexed" "with sync configured, the count reaches the health log"
+  assert_not_contains "$OUT" "plaintext credential" "no credential line when there is none"
+
+  # Assembled here so this file never carries a token for a scanner to find.
+  TOKEN="gh""p_$(printf 'Q7%.0s' $(seq 1 18))"
+  printf -- '---\nname: leak\n---\nkey %s\n' "$TOKEN" > "$ENTRY/leak.md"
+  printf -- '- [Orphan](orphan.md)\n- [Leak](leak.md)\n' > "$ENTRY/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "memory-lint: 1 plaintext credential(s) in 1 memory store(s)" "a plaintext token is counted"
+  assert_not_contains "$OUT$(cat "$H/.claude/stderr")$(health_log)" "$TOKEN" "the token's value is never printed or logged"
+  assert_not_contains "$OUT" "hygiene:" "a store with nothing else to report has no hygiene line"
+
+  rm "$ENTRY/leak.md"
+  write_lined_file "$ENTRY/MEMORY.md" 160
+  printf -- '- [Orphan](orphan.md)\n- [Leak](leak.md)\n' >> "$ENTRY/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "MEMORY.md index cap" "Case 10 still reports the index size"
+  assert_not_contains "$OUT" "index size" "memory-lint leaves index size to Case 10 instead of reporting it twice"
+  assert_contains "$OUT" "index missing" "a link to a deleted file is counted"
+  if [[ "$(grep -c 'memory-lint:' <<< "$OUT")" -le 3 ]]; then
+    pass "the memory-lint summary is at most three lines"
+  else
+    fail "the memory-lint summary is at most three lines" "$OUT"
+  fi
+
+  new_store
+  rm "$H/.claude/.sync-config"
+  LOCAL="$H/.claude/projects/-nowhere-gone-checkout/memory"
+  mkdir -p "$LOCAL"
+  printf '# index\n' > "$LOCAL/MEMORY.md"
+  OUT=$(run_health "$H")
+  assert_contains "$OUT" "[sync-health] memory-lint: hygiene: 1 missing project" "without a sync config, a local store is still linted"
+  if [[ ! -f "$H/.claude/.sync-health.log" ]]; then
+    pass "no-config memory-lint lines never create the Case-1 health-log heuristic"
+  else
+    fail "no-config memory-lint lines never create the Case-1 health-log heuristic" "log exists: $(cat "$H/.claude/.sync-health.log")"
+  fi
+  OUT=$(run_health "$H" CLADE_SYNC_HEALTH_BUDGET=0)
+  assert_not_contains "$OUT" "memory-lint" "a spent hook budget leaves memory-lint unrun"
+
+  COPY="$H/hook-without-scripts"
+  mkdir -p "$COPY"
+  cp "$HOOK" "$COPY/sync-health.sh"
+  OUT=$(HOME="$H" bash "$COPY/sync-health.sh" 2>/dev/null)
+  assert_eq "$?" "0" "a hook installed without memory-lint.py still exits zero"
+  assert_not_contains "$OUT" "memory-lint" "a missing memory-lint.py is skipped, not an error line"
+}
+
+ALL_SECTIONS="healthy backoff unmerged autostash stale refused privacy remote rebase index clamp robustness memlint"
 for NAME in ${SH_ONLY:-$ALL_SECTIONS}; do
   "t_$NAME"
 done
@@ -764,7 +906,9 @@ if [[ -z "${SH_SKIP_MUTATIONS:-}" ]]; then
   section "mutations — removing a new guard must turn its section red"
 
   MUT_DIR="$SANDBOX/mutants"
-  mkdir -p "$MUT_DIR"
+  mkdir -p "$MUT_DIR/scripts"
+  # Each mutant is $MUT_DIR/mN/sync-health.sh, so ../scripts is shared by all.
+  cp "$REPO_ROOT/configs/scripts/memory-lint.py" "$REPO_ROOT/configs/scripts/redact.py" "$MUT_DIR/scripts/"
   NMUT=0
   MUT_NAMES=(); MUT_EXPECT=(); MUT_ONLY=()
   mutation() {
@@ -907,10 +1051,32 @@ else'
     '    if [[ -f "$SYNC_CONFIG" ]]; then
       notice "MEMORY.md index cap:' '    if true; then
       notice "MEMORY.md index cap:'
+  mutation red "memory-lint's lines reaching the session" memlint \
+    'done <<< "$MEMORY_LINT_OUT"' 'done <<< ""'
+  mutation red "memory-lint's index-size skip" memlint \
+    '--summary --skip index_size --budget' '--summary --budget'
+  mutation red "the memory-lint budget guard" memlint \
+    '[[ -f "$MEMORY_LINT" && "$MEMORY_LINT_LEFT" -gt 0 ]]' '[[ -f "$MEMORY_LINT" ]]'
+  mutation red "the no-config memory-lint log guard" memlint \
+    '    if [[ -f "$SYNC_CONFIG" ]]; then
+      notice "$MEMORY_LINT_LINE"' '    if true; then
+      notice "$MEMORY_LINT_LINE"'
   mutation red "the repository guard" robustness \
     'if [[ "$IS_REPO" == "true" ]]; then' 'if true; then'
-  mutation red "the git timeout" robustness \
-    '    timeout "$limit" git -C "$SYNC_DIR" "$@"' '    git -C "$SYNC_DIR" "$@"'
+  mutation red "the git timeout" "clamp robustness" \
+    '    timeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"'
+  mutation red "the gtimeout git timeout" "clamp robustness" \
+    '    gtimeout "$limit" git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"' '    git -c core.fsmonitor=false -C "$SYNC_DIR" "$@"'
+  mutation red "the per-probe clamp to the remaining budget" "clamp robustness" \
+    '  [[ "$limit" -le "$remaining" ]] || limit="$remaining"' '  :'
+  mutation red "naming the limit that fired" robustness \
+    '    if [[ "$REPO_PROBE_RC" -eq 125 || "$(date +%s)" -ge "$HOOK_DEADLINE" ]]; then' '    if true; then'
+  mutation red "the privacy notice" privacy \
+    '  if [[ -n "$PRIVACY_LINE" ]]; then' '  if false; then'
+  mutation red "the newest-only privacy line" privacy \
+    '{last = $0}' '{print}'
+  mutation red "the still-tracked privacy probe" privacy \
+    '    if [[ "$PRIVACY_RC" -ne 1 ]]; then' '    if true; then'
   mutation red "the watchdog kill" robustness \
     '    kill -TERM "$watchdog" 2>/dev/null || true' '    :'
   mutation red "the watchdog redirect" robustness \

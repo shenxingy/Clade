@@ -121,13 +121,19 @@ def test_pipeline_contract_and_resources_ship_to_every_distribution() -> None:
     assert required_references <= expected_references
     assert expected_scripts == {"detect_interface_platform.py"}
 
+    # The Codex plugin also carries the render matrix, a declared resource
+    # copied byte for byte from configs/scripts/ (regen-codex-plugin.py), since
+    # a plugin cannot reach ~/.claude/scripts/.
+    declared = {"render-matrix.py"}
     for distributed in (CANONICAL, PLUGIN, MCP):
         assert {
             path.name for path in (distributed / "references").glob("*.md")
         } == expected_references
         assert {
             path.name for path in (distributed / "scripts").glob("*.py")
-        } == expected_scripts
+        } == expected_scripts | (declared if distributed == PLUGIN else set())
+    render_matrix = REPO_ROOT / "configs" / "scripts" / "render-matrix.py"
+    assert (PLUGIN / "scripts" / "render-matrix.py").read_bytes() == render_matrix.read_bytes()
 
     plugin_skill = (PLUGIN / "SKILL.md").read_text(encoding="utf-8")
     for trigger in (
