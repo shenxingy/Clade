@@ -276,7 +276,7 @@ assert_eq "$CD_MISSING" "" "no domain detect_domain can return is missing from t
 # unknown length of time — and a counter that stops counting looks exactly like
 # a quiet week.
 section "correction-detector — a corrupt stats.json is repaired, not ignored"
-CD_STATS="$HOME/.claude/corrections/stats.json"
+CD_STATS="$HOME/.claude/correction-stats.json"
 CD_RUNTIME="$TMP_ROOT/corrupt-runtime"
 CD_STATE="$TMP_ROOT/corrupt-state"
 CD_CONFLICT_LINES=('<<<<<<< Updated upstream' '{"frontend": 3}' '=======' '{"frontend": 9}' '>>>>>>> Stashed changes')
@@ -286,7 +286,7 @@ cd_corrupt_run() {   # cd_corrupt_run <XDG_STATE_HOME or ""> <CLADE_RUNTIME_DIR>
     | env ${1:+XDG_STATE_HOME="$1"} CLAUDE_PROJECT_DIR="$CD_REPO" CLADE_RUNTIME_DIR="$2" \
       bash "$CD_HOOK" >/dev/null 2>&1
 }
-cd_count() { find "$1" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' '; }
+cd_count() { find "$1" -type f -name '*stats.json.corrupt.*' -print 2>/dev/null | wc -l | tr -d ' '; }
 cd_corrupt_run "$CD_STATE" "$CD_RUNTIME"
 assert_eq "$(jq -e . "$CD_STATS" >/dev/null 2>&1 && echo valid || echo invalid)" "valid" \
   "a stats.json full of conflict markers is rebuilt into valid JSON"
@@ -302,7 +302,7 @@ assert_eq "$(cd_count "$HOME/.claude/corrections")" "0" "no corrupt backup is le
 assert_eq "$(cd_count "$CD_STATE/clade/corrupt-backups")" "1" \
   "the unreadable file is kept under the persistent state dir (\$XDG_STATE_HOME/clade)"
 assert_eq "$(cd_count "$CD_RUNTIME")" "0" "the backup does not land under the runtime dir, which a reboot clears"
-CD_BACKUP=$(find "$CD_STATE/clade/corrupt-backups" -type f -name 'stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
+CD_BACKUP=$(find "$CD_STATE/clade/corrupt-backups" -type f -name '*stats.json.corrupt.*' -print 2>/dev/null | head -n 1)
 assert_contains "$(cat "$CD_BACKUP" 2>/dev/null)" '<<<<<<< Updated upstream' \
   "the persistent backup preserves the unreadable original"
 assert_eq "$(stat -c %a "$CD_STATE/clade" 2>/dev/null || stat -f %Lp "$CD_STATE/clade" 2>/dev/null)" "700" \

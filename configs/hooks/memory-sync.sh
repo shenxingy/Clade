@@ -142,7 +142,10 @@ if [[ "$_is_memory_path" == true && "$TOOL_NAME" != "Bash" ]]; then
   fi
 
   # Gate 5: 24h per-topic cooldown — prevent redundant syncs of same topic
-  _cooldown_file="$CLAUDE_DIR/memory/.sync-cooldown.json"
+  # Per-host, outside every directory sync-setup.sh links into the store. It
+  # used to sit in memory/, where two hosts rewrote one JSON object no merge can
+  # combine: 392 store commits in the 60 days to 2026-12-15 touched it.
+  _cooldown_file="$CLAUDE_DIR/.sync-cooldown.json"
   _topic=$(basename "$(dirname "$FILE_PATH")")/$(basename "$FILE_PATH" .md)
   if [[ -f "$_cooldown_file" ]]; then
     _last_ts=$(python3 -c "

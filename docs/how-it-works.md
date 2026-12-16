@@ -171,7 +171,7 @@ Next session starts         session-context.sh            Claude follows
 
 Over time, Claude's behavior aligns to your style automatically. The quality gate (`verify-task-completed.sh`) also adapts — domains where Claude makes more errors get stricter checks.
 
-Correction COUNTS are tracked per domain in `~/.claude/corrections/stats.json`
+Correction COUNTS are tracked per domain in `~/.claude/correction-stats.json`
 — integers, incremented once per explicit correction by `correction-detector.sh`:
 ```json
 {

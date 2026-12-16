@@ -4,8 +4,9 @@
 # Triggered by TaskCompleted
 # Exit 2 = block completion, exit 0 = allow
 #
-# Reads ~/.claude/corrections/stats.json, which holds per-domain correction
-# COUNTS (integers, unbounded) written by correction-detector.sh.
+# Reads ~/.claude/correction-stats.json, which holds this host's per-domain
+# correction COUNTS (integers, unbounded) written by correction-detector.sh, or
+# the older corrections/stats.json until that hook has created it.
 # A domain carrying >=3 corrections and at least half the worst domain's count
 #   → strict checks (type-check + build/test)
 # Everything else → standard checks
@@ -25,13 +26,14 @@ cd "${CLAUDE_PROJECT_DIR:-$(pwd)}" 2>/dev/null || exit 0
 
 # ─── Read adaptive thresholds ────────────────────────────────────────
 
-STATS_FILE="$HOME/.claude/corrections/stats.json"
+STATS_FILE="$HOME/.claude/correction-stats.json"
+[[ -f "$STATS_FILE" ]] || STATS_FILE="$HOME/.claude/corrections/stats.json"
 STRICT_MODE=false
 
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
   detect_domain
 
-  # stats.json holds unbounded COUNTS, not rates. This block used to compare
+  # It holds unbounded COUNTS, not rates. This block used to compare
   # them against 0.3 and 0.1 as if they were fractions, so a domain went strict
   # forever after its first recorded correction (a real file held frontend=17,
   # devops=30) and a domain at 0 stayed relaxed forever. The gate never adapted;
