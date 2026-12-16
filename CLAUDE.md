@@ -325,6 +325,9 @@ repo's `origin`, the machines in `~/.claude/fleet.conf`, and that store.
   `-X ours` that `sync-push.sh` falls back to on a conflict discards the other
   machine's appends; and `sync-push.sh` refuses to commit any file carrying
   conflict markers (`tests/test-hooks.sh`).
+- `sync-pull.sh` integrates only through `sync-push.sh --pull` (commit first, then
+  pull, never left unmerged), and a file that describes one host stays outside the
+  store (`tests/test-sync-pull.sh`).
 - A per-host circuit breaker in `~/.claude/.sync-push-backoff`, checked by
   `memory-sync.sh`, stops a wedged store from spawning endless pushes; a manual
   `sync-push.sh` always runs (`tests/test-memory-sync-breaker.sh`).

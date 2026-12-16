@@ -998,6 +998,22 @@ items below include the code that keeps the next failure from being silent.
   existing **`rule-effectiveness.sh` cannot fire** item carries the dead-instruments
   and scorecard cross-reference.
 
+## 2026-12-15 sync-store wedge follow-ups
+
+- [ ] **Host state** Remove `corrections/stats.json` and `memory/.sync-cooldown.json`
+  from the sync store once every host in it runs the hooks that write them beside
+  the store. Until then a deletion conflicts on a host that still writes them
+  (docs/configuration.md, "The store that stopped syncing in silence").
+- [ ] **Sync** A new file the privacy filter withholds blocks syncing when another host
+  pushes a file of the same name: the rebase and the merge both refuse to overwrite
+  an untracked file. It is recorded (`unresolved-conflict`) and nothing is lost, but
+  it never clears by itself.
+- [ ] **Sync** A store whose branch has no upstream never pushes, and `sync-push.sh`
+  exits 128 with no message and no backoff record.
+- [ ] **Tests** `tests/test-correction-pairing.sh` fails 6 of 318 on macOS, before and
+  after this change: the hook records `/private/var/…` and the fixture expects
+  `/var/…`. Resolve the fixture root with `pwd -P`.
+
 ## 2026-11-08 follow-ups from verifying the 2026-11-07 fleet
 
 [Closed entries](docs/archive/TODO-2026-12-14.md)
