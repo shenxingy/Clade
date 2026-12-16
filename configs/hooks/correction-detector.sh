@@ -3,7 +3,7 @@
 # exists-for: no incident recorded (added 2026-02-18 in 5e9103b); need: capture explicit corrections into corrections/history.jsonl and stats.json so rules can be learned from them · retire-when: an ablation shows correction-mined rules give no lift, and verify-task-completed.sh, /audit and radar no longer read what it writes
 # Triggered by UserPromptSubmit
 # Reads JSON from stdin: {"prompt": "user's message", ...}
-# If a correction is detected, logs it, updates stats.json, and reminds Claude to extract rules.
+# If a correction is detected, logs it, updates correction-stats.json, and reminds Claude to extract rules.
 
 LIBDIR="$(cd "$(dirname "$0")" && pwd)/lib"
 
@@ -392,7 +392,12 @@ else
 fi
 
 # ─── Auto-increment domain stats ──────────────────────────────────────
-STATS_FILE="$CORRECTIONS_DIR/stats.json"
+# Per-host, and outside corrections/, which may be a git sync store: two hosts
+# rewriting one JSON object is a conflict no merge rule can settle. It was among
+# the files that stopped one host syncing for 33 days and another for 14
+# (2026-11-07, 2026-12-15).
+STATS_FILE="$HOME/.claude/correction-stats.json"
+LEGACY_STATS_FILE="$CORRECTIONS_DIR/stats.json"
 # Every domain detect_domain can return, and nothing else. Four were missing —
 # devops, security, cli and mobile — so their increments landed on a key nothing
 # had seeded. jq's `// 0` hid it, but a fresh stats.json then advertised a
@@ -400,9 +405,15 @@ STATS_FILE="$CORRECTIONS_DIR/stats.json"
 # likely domain for a shell-heavy repository. Pinned by tests/test-correction-
 # pairing.sh, which reads the vocabulary out of lib/domain-detect.sh.
 _STATS_SEED='{"frontend":0,"backend":0,"schema":0,"ml":0,"ios":0,"android":0,"mobile":0,"systems":0,"devops":0,"security":0,"cli":0,"academic":0,"unknown":0}'
-# Initialize stats.json on first run
+# Initialize on first run, carrying over the counts kept at the old path. That
+# file is read and left alone: deleting a tracked file here would conflict on a
+# host that still writes it.
 if [[ ! -f "$STATS_FILE" ]] && command -v jq &>/dev/null; then
-  printf '%s\n' "$_STATS_SEED" > "$STATS_FILE"
+  if jq -e 'type == "object"' "$LEGACY_STATS_FILE" >/dev/null 2>&1; then
+    cp "$LEGACY_STATS_FILE" "$STATS_FILE"
+  else
+    printf '%s\n' "$_STATS_SEED" > "$STATS_FILE"
+  fi
 fi
 # SELF-HEAL. The increment below is `jq ... file > tmp && mv || rm -f tmp`, which
 # fails silently when the file is not valid JSON — and it was: the real file on
@@ -420,7 +431,7 @@ fi
 if [[ -f "$STATS_FILE" ]] && command -v jq &>/dev/null \
    && ! jq -e . "$STATS_FILE" >/dev/null 2>&1; then
   if source "$LIBDIR/runtime-dir.sh" 2>/dev/null; then
-    _CD_SYNC_P=$(cd "${STATS_FILE%/*}" 2>/dev/null && pwd -P)
+    _CD_SYNC_P=$(cd "$CORRECTIONS_DIR" 2>/dev/null && pwd -P)
     for _CD_HELPER in clade_persistent_state_dir clade_state_dir; do
       _CD_CORRUPT_DIR=$("$_CD_HELPER" corrupt-backups 2>/dev/null) || continue
       _CD_BACKUP_P=$(cd "$_CD_CORRUPT_DIR" 2>/dev/null && pwd -P)

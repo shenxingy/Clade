@@ -495,7 +495,7 @@ t_gate() {
   assert_eq "$(spawn_count)" "0" \
     "after a REFUSED, memory/corrections/hooks/skills/scripts and Bash spawn nothing"
   check "the blocked memory write never reaches its topic cooldown" \
-    test ! -e "$H/.claude/memory/.sync-cooldown.json"
+    test ! -e "$H/.claude/.sync-cooldown.json"
 
   fire_write 5059 "$H/.claude/skills/demo/SKILL.md"
   assert_eq "$(spawn_count)" "0" "the first 30-minute window stays closed before its boundary"

@@ -513,8 +513,10 @@ else
   echo "Corrections rules.md already exists — skipping"
 fi
 
-if [[ ! -f "$CLAUDE_DIR/corrections/stats.json" ]]; then
-  cp "$SCRIPT_DIR/templates/corrections/stats.json" "$CLAUDE_DIR/corrections/"
+# Per-host counters, kept out of corrections/ (which may be a sync store). With
+# counts still at the old path, correction-detector.sh carries them over.
+if [[ ! -f "$CLAUDE_DIR/correction-stats.json" && ! -f "$CLAUDE_DIR/corrections/stats.json" ]]; then
+  cp "$SCRIPT_DIR/templates/corrections/stats.json" "$CLAUDE_DIR/correction-stats.json"
 fi
 
 # ─── 7b. Deploy orchestrator-settings.example.json (reference copy) ──

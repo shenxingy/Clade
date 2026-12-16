@@ -43,7 +43,7 @@ Set these in `~/.claude/settings.json` under `"env"`:
 | File | What to tune |
 |------|-------------|
 | `~/.claude/corrections/rules.md` | Add/edit correction rules directly |
-| `~/.claude/corrections/stats.json` | Per-domain correction COUNTS (integers) that drive quality-gate strictness |
+| `~/.claude/correction-stats.json` | This host's per-domain correction COUNTS (integers) that drive quality-gate strictness |
 | `~/.claude/orchestrator-settings.json` | Override orchestrator defaults — model, worker pool, GitHub sync, auto-retry, etc. |
 
 ### Orchestrator settings
@@ -866,6 +866,47 @@ file carrying conflict markers. Both pinned by `tests/test-hooks.sh`. A merge
 `unresolved-conflict`, so the next run is not refused on unmerged paths; an abort
 that itself fails records `merge-abort-failed` (`tests/test-memory-sync-breaker.sh`).
 
+### The store that stopped syncing in silence (fixed 2026-12-15)
+
+The guard above stopped markers from spreading, but the producer stayed:
+`sync-pull.sh` ran its own `git pull --rebase --autostash` at every session start
+and had none of `sync-push.sh`'s guards. Two ways to wedge, both reproduced
+against the old script, both exiting 0:
+
+- **Uncommitted files.** The rebase succeeds, the stash pop conflicts, and git
+  still exits 0. Unmerged paths and an `autostash` entry stay behind.
+- **An unpushed commit that conflicts.** The rebase stops half-way on a detached
+  HEAD, reported as "offline?".
+
+Every later sync on that host then refuses. It took one host out for 33 days
+(found 2026-11-07) and another for 14 (2026-12-15, 854 commits behind).
+
+`sync-pull.sh` now calls `sync-push.sh --pull`: commit first, behind the marker
+and privacy guards, then integrate, with a conflict aborted and merged as a push
+does. An unreachable remote is not a failure in this mode; the commit waits for
+the next run. A stash can still fail to re-apply over a file the privacy filter
+withheld or one another session wrote in between. `sync-push.sh` settles that on
+the spot: non-conflicting changes from both sides stay, this host's uncommitted
+lines win a conflicting hunk, the file stays uncommitted, and
+`~/.claude/.sync-conflicts.log` names it.
+
+Every session start can now push, so three guards had to hold where they had not:
+
+- The privacy filter and the marker scan read names with `-z`. Git quotes a name
+  with a non-ASCII byte, the quoted form matched no file, and a withheld note with
+  a Chinese name was committed and pushed.
+- Without `flock` (stock macOS) an O_EXCL lock file keeps runs apart; a holder
+  that was killed, or is older than 10 minutes, is replaced.
+- A lone `=======` line is a Markdown heading underline, not a conflict marker.
+
+Two files that only ever described one host left the store:
+`corrections/stats.json` is now `~/.claude/correction-stats.json`, and
+`memory/.sync-cooldown.json` is `~/.claude/.sync-cooldown.json`. Each was one JSON
+object rewritten by every host. The old `stats.json` seeds the new file once; both
+old files stay tracked and unchanged, because deleting a tracked file would
+conflict on a host that still runs the old hook. Delete them by hand once every
+host is upgraded. Pinned by `tests/test-sync-pull.sh`.
+
 ### The per-host circuit breaker
 
 **A per-host circuit breaker stops a wedged store from spawning endless pushes.**
@@ -926,7 +967,7 @@ here says nothing about the other two.
 
 ## Adjust quality gate thresholds
 
-Edit `~/.claude/corrections/stats.json`:
+Edit `~/.claude/correction-stats.json` (per host, never synced):
 ```json
 {
   "frontend": 18,

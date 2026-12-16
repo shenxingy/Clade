@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # sync-pull.sh — Pull latest from sync backend (run at session-start)
 #
-# - Pulls latest from git remote (GitHub or NFS-backed git)
+# - Commits what this host holds, then integrates the git remote (GitHub or
+#   NFS-backed git), through sync-push.sh --pull
 # - Adopts local project memories into the store and links store entries back
 #   (sync-link-projects.sh: see its header)
 
@@ -24,8 +25,12 @@ cd "$SYNC_DIR"
 # Pull from remote if available (GitHub mode, or NFS with GitHub backup remote)
 HAS_REMOTE=$(git remote 2>/dev/null | grep -c origin || true)
 if [[ "$SYNC_BACKEND" == "github" ]] || [[ "$HAS_REMOTE" -gt 0 ]]; then
-  git pull --rebase --autostash --quiet 2>/dev/null || {
-    echo "sync-pull: git pull failed (offline?), using local cache" >&2
+  # Never a bare `git pull --rebase --autostash` here. Over uncommitted files the
+  # stash pop could conflict while git exited 0; over an unpushed commit the
+  # rebase could stop half-way and be reported as "offline?". Both left unmerged
+  # paths, and every later sync on that host refused (tests/test-sync-pull.sh).
+  bash "$(dirname "$0")/sync-push.sh" --pull || {
+    echo "sync-pull: the store was not brought up to date; using the local copy" >&2
   }
 fi
 

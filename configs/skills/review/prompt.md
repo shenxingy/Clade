@@ -342,7 +342,7 @@ After all review steps, extract learnings:
    - This auto-promotes to rules.md via the learning-to-rule pipeline
 2. If a VERIFY.md checkpoint failed that has a matching rule in rules.md:
    - The rule didn't prevent the issue → tracked as a "miss" by effectiveness system
-3. Update `~/.claude/corrections/stats.json` domain counters based on checkpoint categories
+3. Update `~/.claude/correction-stats.json` domain counters based on checkpoint categories
 
 ### Output for Step 5.5
 

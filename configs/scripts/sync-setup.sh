@@ -91,7 +91,9 @@ elif [[ "$MODE" == "--github" ]]; then
   # Clone or pull
   if [[ -d "$SYNC_DIR/.git" ]]; then
     echo "  Updating existing clone at $SYNC_DIR ..."
-    git -C "$SYNC_DIR" pull --rebase --autostash --quiet 2>/dev/null || true
+    # Fast-forward or nothing: a rebase or an autostash pop that conflicts here
+    # would leave the store unmerged. sync-pull.sh integrates the rest.
+    git -C "$SYNC_DIR" pull --ff-only --quiet 2>/dev/null || true
   elif [[ ! -d "$SYNC_DIR" ]]; then
     echo "  Cloning to $SYNC_DIR ..."
     git clone "$SYNC_REPO_URL" "$SYNC_DIR" 2>/dev/null || {

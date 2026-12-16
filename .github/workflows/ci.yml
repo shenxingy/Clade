@@ -667,6 +667,13 @@ jobs:
       - name: Run sync-store ignore tests
         run: bash tests/test-sync-store.sh
 
+      # The session-start pull never leaves the store unmerged: uncommitted and
+      # unpushed conflicts, a withheld private file, a write between the commit
+      # and the pull, an unreachable remote, and the per-host counters that left
+      # the store. Its mutation suite removes each guard and requires red.
+      - name: Run sync-pull tests
+        run: bash tests/test-sync-pull.sh
+
       # Project auto-memory reaches the sync store: a real memory dir is
       # adopted (verified copy, link back, commit), store entries link at
       # Claude Code's own slug in ~/.claude, $CLAUDE_CONFIG_DIR and every

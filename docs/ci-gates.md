@@ -475,7 +475,7 @@ python3 configs/scripts/check-sibling-facts.py
 #     here used to be neither: it ran one file, and did not run at all.
 bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
 
-# 12. Every suite the shell-test jobs run — all 50, not a convenient subset
+# 12. Every suite the shell-test jobs run — all 51, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
 #     tests/lib/loop-fixture.sh — neither has a step of its own). Split into four
 #     parallel jobs (hosted CI run 46194147859, 2026-11-28: one job, 40 serial
@@ -483,7 +483,7 @@ bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*
 #     `shell-tests-compat` runs the Kimi/Codex hook-compat, hook-delivery,
 #     hook-provenance, worker-checkpoint, pre-tool-guardian and
 #     guard-shared-checkout and guard-gate-exit suites;
-#     `shell-tests-sync` runs the sync-store/sync-link-projects/sync-health/
+#     `shell-tests-sync` runs the sync-store/sync-pull/sync-link-projects/sync-health/
 #     memory-sync/memory-staleness/memory-watchdog suites; `shell-tests` (same
 #     name as before the split) runs every other suite below. The thirteen that
 #     rerun themselves once per mutant share tests/lib/mutant-dispatch.sh,
@@ -493,7 +493,7 @@ bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*
 #     ensure-dev-server and tmux-dispatch. ensure-dev-server bounds each call
 #     with tests/lib/with-timeout.sh, a timeout that a stock Mac has.
 for t in loop checks commit-archeology skill-routing pr-scope-policy audit worktree-env \
-         rule-injector mailbox-drain correction-pairing sync-store hooks hook-provenance \
+         rule-injector mailbox-drain correction-pairing sync-store sync-pull hooks hook-provenance \
          worker-checkpoint \
          kimi-hooks kimi-uninstall codex-hooks uninstall sync-link-projects sync-link-projects-remote sync-health memory-sync-breaker \
          post-edit-check ephemeral-path session-context session-scorecard post-compact-reinject \
@@ -587,7 +587,7 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_hook_guards_can_fire.py) and `pytest-self-tests-1`..`-3`
   (tests/test_self_tests_can_fire.py, one third each); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
-  `shell-tests-sync` (50 suites total across the four); `install-test`;
+  `shell-tests-sync` (51 suites total across the four); `install-test`;
   `web-lint` (ESLint over orchestrator/web, 13d above).
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
