@@ -1263,10 +1263,11 @@ def main() -> int:
         conditional += [j for j, r in plan
                         if r is None and j.tag_tier and not tags and j not in conditional]
         if conditional:
-            print("--all also runs these normally-skipped jobs:")
+            # stderr: under --json, stdout is the record and nothing else.
+            print("--all also runs these normally-skipped jobs:", file=sys.stderr)
             for job in conditional:
-                print(f"  · {job.display}   ({job.workflow})")
-            print("  Some conditional tiers spend money or touch the network.\n")
+                print(f"  · {job.display}   ({job.workflow})", file=sys.stderr)
+            print("  Some conditional tiers spend money or touch the network.\n", file=sys.stderr)
 
     if args.list:
         print_plan(repo, plan)

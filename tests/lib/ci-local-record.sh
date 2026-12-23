@@ -37,6 +37,18 @@ else
 fi
 assert_contains "$(cat "$SANDBOX/clean-home.err")" "clean HOME: " "--clean-home names its HOME on stderr"
 
+# --all names the normally-skipped jobs it adds before it runs them. On stdout
+# that notice came before the JSON as well: a run with a normal verdict could
+# not be parsed, and a caller that found no verdict could note the head as red.
+ALL_OUT="$(python3 "$RUNNER" --repo "$FAKE" --all --json 2>"$SANDBOX/all.err")"
+assert_eq "$(check_json "$ALL_OUT" '
+if d["verdict"] != "fail" or d["exit"] != 1: problems.append("verdict %s, exit %s" % (d["verdict"], d["exit"]))
+if "Gated Job" not in d["passed"]: problems.append("the job --all adds is not in the record")
+')" "ok" "--all --json prints only the JSON on stdout, whole"
+assert_contains "$(cat "$SANDBOX/all.err")" "--all also runs these normally-skipped jobs:" "--all names what it adds on stderr"
+assert_contains "$(cat "$SANDBOX/all.err")" "· Gated Job   (ci.yml)" "each job --all adds is on stderr"
+assert_contains "$(cat "$SANDBOX/all.err")" "spend money or touch the network" "the warning about their cost is on stderr"
+
 # ─── What a --job run left out ───────────────────────────────────────
 # A --job run is not the gate. Its record names each job a plain run would
 # run, or report unproven, that it did not, and land-pr.py refuses such a
@@ -56,6 +68,12 @@ assert_contains "$(run_it --job "Good Job")" "left out by --job" "the text summa
 ci_local_record_mutations() {
   mutation red "the --clean-home banner kept off stdout" \
     '(no ~/.claude, no installed skills)", file=sys.stderr)' '(no ~/.claude, no installed skills)")'
+  mutation red "the --all notice kept off stdout" \
+    'normally-skipped jobs:", file=sys.stderr)' 'normally-skipped jobs:")'
+  mutation red "each job --all adds kept off stdout" \
+    '({job.workflow})", file=sys.stderr)' '({job.workflow})")'
+  mutation red "the --all cost warning kept off stdout" \
+    'touch the network.\n", file=sys.stderr)' 'touch the network.\n")'
   mutation red "the dirty flag on the record" \
     'return head.stdout.strip(), bool(status.stdout.strip())' 'return head.stdout.strip(), False'
   mutation red "a --job record naming the jobs it left out" \
