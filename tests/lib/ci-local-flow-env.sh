@@ -38,6 +38,21 @@ jobs:
       - name: Publish
         "env": { GH_TOKEN: "${{ github.token }}" }
         run: echo ran > "$FE_OUT/quoted-key"
+  anchored:
+    name: Anchored
+    runs-on: TEST_HOST
+    steps:
+      - name: Publish
+        env: &shared
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: echo ran > "$FE_OUT/anchored-secret"
+  job_anchored:
+    name: Job Anchored
+    runs-on: TEST_HOST
+    env: &job  # note
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+    steps:
+      - run: echo ran > "$FE_OUT/job-anchored-secret"
   job_secret:
     name: Job Secret
     runs-on: TEST_HOST
@@ -104,6 +119,7 @@ want = ["Empty Env", "Job Values", "Step Values", "Workflow Env"]
 if sorted(d["passed"]) != want: problems.append("passed=%s" % sorted(d["passed"]))
 got = {u["job"]: u.get("reason", "") for u in d["unproven"]}
 need = {"Step Secret": "GH_TOKEN", "Dash Secret": "NPM_TOKEN", "Quoted Key": "GH_TOKEN",
+        "Anchored": "DEPLOY_KEY", "Job Anchored": "DEPLOY_KEY",
         "Job Secret": "GH_TOKEN", "Workflow Token": "GH_TOKEN"}
 if sorted(got) != sorted(need): problems.append("unproven=%s" % sorted(got))
 for job, name in need.items():
@@ -158,29 +174,50 @@ fu_workflow() {  # NAME LINE... — a workflow holding these lines, and one job
   fu_step value_alias 'env:' '  GH_TOKEN: *token'
   fu_step value_below 'env:' '  GH_TOKEN:' '    "${{ github.token }}"'
   fu_step block_scalar 'env:' '  OPTS: |' '    --one' '    A: b'
+  fu_step twice_below 'env:' '  A: x' '  A: "${{ github.token }}"'
+  fu_step hash_in_quotes 'env:' '  A: "x' '#${{ github.token }}"'
+  fu_step tagged_key '!!str env: { GH_TOKEN: "${{ github.token }}" }'
+  fu_step anchored_key '&k env: { GH_TOKEN: "${{ github.token }}" }'
+  fu_step question_key '? env' ': { GH_TOKEN: "${{ github.token }}" }'
+  fu_step if_goes_on 'env: {}' 'if: success()' '  && true'
+  fu_job job_tagged_key '!!str env: { GH_TOKEN: "${{ github.token }}" }'
+  # A dash alone: read as one step, the second env replaced the first one's token.
+  fu_step dash_alone 'env: { GH_TOKEN: "${{ github.token }}" }'
+  printf '      -\n        uses: actions/checkout@v4\n        env: { GH_TOKEN: x }\n'
+  fu_step dash_wide 'env: { A: b }'
+  printf '      -   name: Never listed\n          run: "true"\n'
+  printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n' run_on run_on
+  printf '      - run: echo ran > "$FU_OUT/run_on"\n          "${{ github.token }}"\n'
+  printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n' run_below run_below
+  printf '      - run:\n          echo "${{ github.token }}" > "$FU_OUT/run_below"\n'
   fu_job job_deeper 'env:' '    GH_TOKEN: "${{ github.token }}"'
   fu_job job_unquoted 'env: { GH_TOKEN: ${{ github.token }} }'
   printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n' step_on_one_line step_on_one_line
   printf '      - run: "true"\n      - { name: Publish, env: { GH_TOKEN: x }, run: "true" }\n'
 } | ci_test_workflow > "$FU/.github/workflows/unread.yml"
 fu_workflow workflow_unquoted 'env: { GH_TOKEN: ${{ github.token }} }'
+fu_workflow workflow_tagged_key '!!str env: { GH_TOKEN: "${{ github.token }}" }'
 fu_workflow workflow_deeper 'env:' '    GH_TOKEN: "${{ github.token }}"'
 
-section "an env ci-local cannot read is UNPROVEN and its job does not run"
+section "an env, or a step line, ci-local cannot read is UNPROVEN and its job does not run"
 JSON="$(FU_OUT="$FU_OUT" python3 "$RUNNER" --repo "$FU" --no-rerun --json 2>/dev/null)"
-assert_eq "$(find "$FU_OUT" -type f | sort)" "" "no step of a job with such an env ran"
+assert_eq "$(find "$FU_OUT" -type f | sort)" "" "no step of a job with such a line ran"
 assert_eq "$(check_json "$JSON" '
+STEP_LINE = {"step_on_one_line", "tagged_key", "anchored_key", "question_key", "if_goes_on",
+             "dash_alone", "dash_wide", "run_on", "run_below"}
 if d["passed"]: problems.append("passed=%s" % d["passed"])
-if len(d["unproven"]) != 20: problems.append("unproven=%s" % sorted(u["job"] for u in d["unproven"]))
+if len(d["unproven"]) != 32: problems.append("unproven=%s" % sorted(u["job"] for u in d["unproven"]))
 for u in d["unproven"]:
-    words = {"step_on_one_line": "uses a step it could not read, which",
-             "block_scalar": "uses a step env block scalar, which"}.get(u["job"], " env ")
-    if words not in u.get("reason", ""): problems.append("%s: %r" % (u["job"], u.get("reason")))
-')" "ok" "all 20 such jobs are unproven, and each reason says what was not read"
+    words = {"block_scalar": "uses a step env block scalar, which",
+             "job_tagged_key": "a job line it could not read",
+             "workflow_tagged_key": "a workflow line it could not read"}.get(u["job"], "")
+    if u["job"] in STEP_LINE: words = "uses a step line it could not read, which"
+    if (words or " env ") not in u.get("reason", ""): problems.append("%s: %r" % (u["job"], u.get("reason")))
+')" "ok" "all 32 such jobs are unproven, and each reason says what was not read"
 
 ci_local_flow_env_mutations() {
   mutation red "a step's one-line env being looked at" \
-    'elif key == "env" and _scalar(value) and not runner.read_flow_env(value, step.env):' 'elif False:'
+    'elif key == "env" and runner.unanchored(value) and not runner.read_flow_env(value, step.env):' 'elif False:'
   mutation red "a step env that cannot be read being unproven" \
     'current.unmodelled.append("a step env that is not a plain mapping")' 'pass'
   mutation red "a job's one-line env being read" \
@@ -200,7 +237,21 @@ ci_local_flow_env_mutations() {
   mutation red "a workflow's env line that cannot be read being unproven" \
     'workflow_unmodelled.append(f"a workflow-level {problem}")' 'pass'
   mutation red "a step written on one line being unproven" \
-    'current.unmodelled.append("a step it could not read")' 'pass'
+    'elif raw[dash + 2] != "#":' 'elif False:'
+  mutation red "every other line of steps: being read or unproven" \
+    'if indent > 4 or raw[4:5] == "-":' 'if False:'
+  mutation red "a one-line key that goes on below being unproven" \
+    '_ONE_LINE_STEP_KEYS = frozenset({"run", "if", "uses", "working-directory"})' '_ONE_LINE_STEP_KEYS = frozenset()'
+  mutation red "a job line that cannot be read being unproven" \
+    'current.unmodelled.append("a job line it could not read")' 'pass'
+  mutation red "a workflow line that cannot be read being unproven" \
+    'workflow_unmodelled.append("a workflow line it could not read")' 'pass'
+  mutation red "a quote that closes on a later line being unreadable" \
+    "value[:1] in (\"'\", '\"') and scalar(value) == value" 'False'
+  mutation red "a name given twice in a block being unreadable" \
+    'or pair is None or pair.group(2) in env:' 'or pair is None:'
+  mutation red "an anchor on env: not hiding the lines below it" \
+    'return re.sub(r"^&[\w-]+(?:\s+|$)", "", scalar(value))' 'return scalar(value)'
   mutation red "a quoted step key being a key" \
     '_STEP_KEY = re.compile(r"""["'"'"']?([a-z-]+)["'"'"']?' '_STEP_KEY = re.compile(r"""([a-z-]+)'
   mutation red "a name given twice being unreadable" \
@@ -208,5 +259,5 @@ ci_local_flow_env_mutations() {
   mutation red "a block scalar being reported once, not once more for its body" \
     'if _indent(line) > column and is_block_scalar(' 'if False and is_block_scalar('
   mutation red "an alias as an env value being unreadable" \
-    'if value[:1] in tuple("*&!{["):' 'if False:'
+    'if value[:1] in tuple("*&!{[") or ' 'if '
 }

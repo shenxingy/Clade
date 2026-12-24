@@ -59,9 +59,8 @@ Skips come in two kinds, and only one of them leaves the result intact:
   unproven   a lane this runner cannot reproduce: a job using services:,
              container:, strategy:, a reusable workflow, a defaults: setting
              anything but `run:` `shell: bash` and `working-directory`, an env
-             it cannot read whole (`env: { A: b }` on one line it can; a block
-             scalar, an alias or a mapping over several lines it cannot), a
-             step, a steps: block or a job body it cannot parse; a
+             block scalar, an env or a line in steps: it cannot read whole, a
+             steps: block or a job body it cannot parse; a
              runs-on: or job-level `if:` it cannot evaluate; a step whose
              `if:`, working-directory or `${{ }}` expression it cannot
              evaluate; a step that needs a repository secret — declared,
@@ -226,9 +225,9 @@ _SECRET_REF = re.compile(r"""\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]tok
 # workflow — names the workflow it calls rather than the key.
 _UNMODELLED_JOB_KEYS = frozenset({"strategy", "container", "services"})
 # Step-level keys likewise. A step-level `if:` used to be here and made the
-# whole job a skip; it is evaluated per step now (success_path_if), because
-# most of them guard an upload action and the job is perfectly runnable.
+# whole job a skip; it is evaluated per step now (success_path_if).
 _UNMODELLED_STEP_KEYS = frozenset({"continue-on-error"})
+_ONE_LINE_STEP_KEYS = frozenset({"run", "if", "uses", "working-directory"})   # `run: |` apart
 
 # Which runner labels name which platform: ci_local_runner.platform_need.
 
@@ -420,7 +419,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             step.working_directory = _scalar(value)
         elif key == "if":
             step.condition = value
-        elif key == "env" and _scalar(value) and not runner.read_flow_env(value, step.env):
+        elif key == "env" and runner.unanchored(value) and not runner.read_flow_env(value, step.env):
             current.unmodelled.append("a step env that is not a plain mapping")
         elif key in _UNMODELLED_STEP_KEYS:
             current.unmodelled.append(f"step-level {key}")
@@ -448,10 +447,12 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             close_step()
             section = raw.split(":", 1)[0].strip().strip("'\"")
             # `env: # note` is still an empty key with a mapping below it.
-            rest = _scalar(raw.split(":", 1)[1]) if ":" in raw else ""
+            rest = runner.unanchored(raw.split(":", 1)[1]) if ":" in raw else ""
             current = None
             job_block = ""
             in_steps = False
+            if not re.fullmatch(r"[a-z-]+|\.\.\.", section):    # `? env`, `!!str env`
+                workflow_unmodelled.append("a workflow line it could not read")
             if section == "defaults":
                 # Flow style on this line is kept so it reads as not modelled.
                 workflow_defaults = [raw] if rest else []
@@ -506,7 +507,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 if key_match:
                     step_key(key_match.group(1), key_match.group(2).strip())
                 elif raw[dash + 2] != "#":      # `- { name: …, env: { … }, run: … }`, an alias
-                    current.unmodelled.append("a step it could not read")
+                    current.unmodelled.append("a step line it could not read")
                 continue
             if dash >= 0 and step is not None:
                 sk = _STEP_KEY.match(raw, dash + 2) if indent == dash + 2 else None
@@ -520,10 +521,16 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                         current.unmodelled.append(f"a step {problem}")
                     continue
                 with_match = re.match(rf"{pad}    ([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", raw)
-                if with_match:
-                    if step_block == "with":
-                        step.with_[with_match.group(1)] = _scalar(with_match.group(2))
+                if with_match and step_block == "with":
+                    step.with_[with_match.group(1)] = _scalar(with_match.group(2))
+                # A `run: a` that goes on below is not `a`. An `if: >-` is unproven already.
+                if indent > dash + 2 and (step_block not in _ONE_LINE_STEP_KEYS or (
+                        step_block == "if" and _is_block_scalar(step.condition))):
                     continue
+            # Skipped, a `-` alone on its line gave its step's env to the step before.
+            if indent > 4 or raw[4:5] == "-":
+                current.unmodelled.append("a step line it could not read")
+                continue
 
         if job_block == "env" and indent > 4:
             problem = runner.read_env_line(raw, 6, current.env)
@@ -547,7 +554,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             key, value = jk.group(1), jk.group(2).strip()
             current.keys.add(key)
             # `env: # note` is a mapping like `env:` — a comment is not a value.
-            bare = not _scalar(value)
+            bare = not runner.unanchored(value)
             # A job's own `env:` — every step inherits it. Dropped until
             # 2026-11, so a job declaring DATABASE_URL=sqlite ran against
             # whatever DATABASE_URL the developer's shell happened to export.
@@ -571,6 +578,8 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 current.runs_on = "" if bare else value
             elif key == "if":
                 current.condition = value
+        elif indent == 4 and raw[4] != "-":     # not a key's list: `? env`, `!!str env: …`
+            current.unmodelled.append("a job line it could not read")
 
     close_step()
     workflow_run: dict[str, str] = {}

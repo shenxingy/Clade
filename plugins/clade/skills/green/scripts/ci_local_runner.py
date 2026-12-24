@@ -189,6 +189,12 @@ _FLOW_ITEM = re.compile(rf"""\s*(?P<q>["']?)(?P<name>{_ENV_NAME})(?P=q)\s*:"""
 _FLOW_END = re.compile(r"\s*\}\s*(?:(?<=\s)#.*)?")
 
 
+def unanchored(value: str) -> str:
+    """A key's one-line value without a comment or an anchor's name. Empty means
+    that the value is on the lines below: `env:`, `env: # note`, `env: &shared`."""
+    return re.sub(r"^&[\w-]+(?:\s+|$)", "", scalar(value))
+
+
 def read_flow_env(value: str, env: dict[str, str]) -> bool:
     """Read `{ NAME: value, … }`, the one-line form of an env block, into `env`.
     False, with `env` untouched, when it is anything else: a mapping that goes
@@ -214,11 +220,13 @@ def read_env_line(line: str, column: int, env: dict[str, str]) -> str:
     pair = re.fullmatch(rf"""(["']?)({_ENV_NAME})\1:\s*(.*)""", line[column:])
     if _indent(line) > column and is_block_scalar(next(reversed(env.values()), "")):
         return ""                           # its body: the `NAME: |` line was reported
-    if _indent(line) != column or pair is None:
+    if _indent(line) != column or pair is None or pair.group(2) in env:
         return "env line it could not read"
-    name, value = pair.group(2), pair.group(3)
+    name, value = pair.group(2), pair.group(3).strip()
     env[name] = scalar(value)
-    if value[:1] in tuple("*&!{["):
+    # An alias or a tag, or a quote that closes on a later line: scalar gives
+    # such a value back as it is.
+    if value[:1] in tuple("*&!{[") or value[:1] in ("'", '"') and scalar(value) == value:
         return "env line it could not read"
     return "env block scalar" if is_block_scalar(value) else ""
 

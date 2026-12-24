@@ -1356,7 +1356,7 @@ mutation red "an env block scalar being unproven" \
 mutation red "only a step's env: children being env" \
   'if step_block == "env" and indent > dash + 2:' 'if indent > dash + 2:'
 mutation red "env: # comment being a plain mapping" \
-  'bare = not _scalar(value)' 'bare = not value'
+  'bare = not runner.unanchored(value)' 'bare = not value'
 mutation red "defaults: run: shell: bash being modelled" \
   '    pairs = []
     for ln in lines:' '    return None
