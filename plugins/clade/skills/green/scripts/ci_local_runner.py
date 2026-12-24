@@ -99,6 +99,17 @@ def flow_items(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def join_flow(on_block: str) -> str:
+    """An `on:` whose `[…]` or `{…}` goes on over the next lines, put on one.
+    Read by its first line alone, `on: [` had no triggers, and a workflow that
+    lists only pull_request_target there ran on this machine."""
+    lines = [ln.strip() for ln in map(_uncomment, on_block.splitlines()) if ln.strip()]
+    flow = lines and lines[0].partition(":")[2].strip().startswith(("[", "{"))
+    if flow and not lines[-1].endswith(("]", "}")):
+        return "on:"                        # its end is somewhere this file does not look
+    return " ".join(lines) if flow else on_block
+
+
 def flow_names(text: str) -> list[str]:
     """Top-level names of a flow value (see flow_items)."""
     return [name for name, _ in flow_items(text)]
@@ -171,6 +182,64 @@ def scalar(value: str) -> str:
 
 def is_block_scalar(value: str) -> bool:
     return bool(_BLOCK_SCALAR.fullmatch(scalar(value)))
+
+
+# An env this file half reads is worse than one it refuses. A step's
+# `env: { GH_TOKEN: "${{ github.token }}" }` was dropped until 2026-12-23, so the
+# step declared no secret and was planned to run on this machine's own login.
+# So both readers below refuse whatever they do not fully understand, and
+# ci-local.py reports the job unproven.
+_ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+# In a flow mapping: a single-quoted value, a double-quoted one whose only
+# escapes are \\, \" and \/, or plain words without YAML's own characters. An
+# unquoted `${{ … }}` is not among them: its brace is YAML's, not the value's.
+_FLOW_VALUE = (r"""'(?:[^']|'')*'|"(?:[^"\\]|\\["\\/])*\"""" r"|(?:[\w./+$]|-(?=\w))"
+               r"(?:[\w./+$=~@%-]|:(?=[\w/])| +(?=[\w./+$=~@%-]))*")
+_FLOW_ITEM = re.compile(rf"""\s*(?P<q>["']?)(?P<name>{_ENV_NAME})(?P=q)\s*:"""
+                        rf"(?:\s+(?P<value>{_FLOW_VALUE}))?\s*(?:,|(?=\}}))")
+_FLOW_END = re.compile(r"\s*\}\s*(?:(?<=\s)#.*)?")
+
+
+def unanchored(value: str) -> str:
+    """A key's one-line value without a comment or an anchor's name. Empty means
+    that the value is on the lines below: `env:`, `env: # note`, `env: &shared`."""
+    return re.sub(r"^&[\w-]+(?:\s+|$)", "", scalar(value))
+
+
+def read_flow_env(value: str, env: dict[str, str]) -> bool:
+    """Read `{ NAME: value, … }`, the one-line form of an env block, into `env`.
+    False, with `env` untouched, when it is anything else: a mapping that goes
+    on over the next lines, a nested one, an alias, an expression."""
+    text = value.strip()
+    if not text.startswith("{"):
+        return False
+    found: dict[str, str] = {}
+    at = 1
+    while not _FLOW_END.fullmatch(text, at):
+        item = _FLOW_ITEM.match(text, at)
+        if item is None or item["name"] in found:
+            return False
+        found[item["name"]] = scalar(item["value"] or "")
+        at = item.end()
+    env.update(found)
+    return True
+
+
+def read_env_line(line: str, column: int, env: dict[str, str]) -> str:
+    """Read one `NAME: value` line of an env block whose names sit at `column`
+    into `env`. Returns what this file does not read about it, or ""."""
+    pair = re.fullmatch(rf"""(["']?)({_ENV_NAME})\1:\s*(.*)""", line[column:])
+    if _indent(line) > column and is_block_scalar(next(reversed(env.values()), "")):
+        return ""                           # its body: the `NAME: |` line was reported
+    if _indent(line) != column or pair is None or pair.group(2) in env:
+        return "env line it could not read"
+    name, value = pair.group(2), pair.group(3).strip()
+    env[name] = scalar(value)
+    # An alias or a tag, or a quote that closes on a later line: scalar gives
+    # such a value back as it is.
+    if value[:1] in tuple("*&!{[") or value[:1] in ("'", '"') and scalar(value) == value:
+        return "env line it could not read"
+    return "env block scalar" if is_block_scalar(value) else ""
 
 
 # What a `defaults: run:` block may set, at workflow or job level.

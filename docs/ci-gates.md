@@ -96,8 +96,10 @@ the sum of the jobs. `tests/test-ci-local-parallel.sh` pins all of it.
 
 A lane it cannot reproduce — `services:`, `container:`, `strategy:`, a
 reusable workflow, a `defaults:` setting more than `run:` `shell: bash` and
-`working-directory`, a job body it cannot read, a `runs-on:` or job-level `if:`
-it cannot evaluate, a step whose `if:` or `${{ }}` expression it cannot
+`working-directory`, an `env:` it cannot read whole (`env: { A: b }` on one line
+is read, at step, job and workflow level; a block scalar, an alias or a mapping
+over several lines is not), any other line of a workflow, a job or `steps:` it
+cannot read, a `runs-on:` or job-level `if:` it cannot evaluate, a step whose `if:` or `${{ }}` expression it cannot
 evaluate (a `working-directory: ${{ runner.temp }}` among them), a step that needs a repository
 secret (declared, inherited or in `run:` — never run here, since a tool run
 without it falls back to this machine's own credentials), an action step other
