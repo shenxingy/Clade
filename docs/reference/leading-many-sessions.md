@@ -58,8 +58,9 @@ minutes; look yourself when it shows something. Work from the top:
 2. **A full stage** in the task queue: clear it before anything new begins.
 3. **Finished and free.** Check the result (not the sentence that announces it),
    then close the session or let it take the next task.
-4. **Silent.** Read the end of that session before you judge. A long thought and a
-   dead line look the same from outside.
+4. **Silent or unknown.** Read the end of that session before you judge. A long
+   thought and a dead line look the same from outside. Unknown means that its
+   signs disagree or cannot be read: give it no work and do not close it.
 5. **Pull requests** that have been green for long: why has it not landed?
 
 Once an hour ask the other question: does the finished work bring the goal

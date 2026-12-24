@@ -49,9 +49,13 @@ eight of the numbers from the raw sources and corrected five of them.
 | the line to the model fails and is tried again | 6.1% |
 | stopped by a usage limit | 4.8% |
 
-- **Waiting for somebody is short or very long.** The median of 339 waits was 4.3
-  minutes. 58 of them lasted over 30 minutes and hold 86 hours together: finished
-  and nobody took the result, or an answer broken by the line and nobody noticed.
+- **Waiting for somebody is short or very long.** The median of 248 waits was 4.2
+  minutes. 42 of them lasted over 30 minutes and hold 53 hours together. In 35
+  (46 hours) the session had delivered or asked and nobody had answered yet; in 3
+  (3.4 hours) the line had broken its answer and nobody had noticed; in 4 (3.4
+  hours) it had reached a usage limit. Ten more windows that a person or the
+  leader worked in are not in these numbers; there, broken answers stood for
+  another 14 hours.
 - **The size of a batch decided the time to land.** While finished changes landed
   in small groups the median from done to the main branch was 2.0 hours (143
   branches). The next two, large batches took a median of 11.3 hours (61
