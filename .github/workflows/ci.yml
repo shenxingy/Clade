@@ -1031,6 +1031,10 @@ jobs:
           npm ci
           npm audit --audit-level=high
 
+      - name: Audit blog skill locks
+        if: ${{ !cancelled() }}
+        run: python3 configs/scripts/blog/audit_locks.py
+
   # Key-gated REAL-API tier (two-tier pattern): one cheap live-CLI loop
   # scenario (~$0.05) that catches mock-vs-real claude drift — flag changes,
   # `claude -p` output format, supervisor JSON extraction. Never runs on
