@@ -12,6 +12,12 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 1
+    # Hold major version updates while keeping security fixes eligible.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         applies-to: version-updates
