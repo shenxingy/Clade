@@ -116,7 +116,7 @@
           },
           {
             "id": "edit-shadow-snapshot",
-            "description": "Save the repository's dirty state (git status plus a blob id per dirty file of at most 1 MiB) before a Bash command runs, so the PostToolUse edit-shadow-detector entry can record which files the command wrote. Sync on purpose: an async snapshot could be taken after the command already wrote. Fails open: no git repository, more than 500 dirty paths or any error writes no snapshot and the command runs unchanged",
+            "description": "Save the repository's dirty state (git status plus a blob id per dirty file of at most 1 MiB) before a Bash command runs, so the PostToolUse edit-shadow-detector entry can record which files the command wrote. Sync on purpose: an async snapshot could be taken after the command already wrote. A main checkout with linked worktrees is skipped: other sessions write there too. Fails open: no git repository, more than 500 dirty paths or any error writes no snapshot and the command runs unchanged",
             "type": "command",
             "command": "~/.claude/hooks/edit-shadow-detector.sh",
             "timeout": 5

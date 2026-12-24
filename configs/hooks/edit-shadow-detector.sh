@@ -67,6 +67,11 @@ if [[ "$TOOL" == "Bash" ]]; then
       rm -f "$SNAP" 2>/dev/null
       TOP=$(clade_git -C "${HOOK_CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}" rev-parse --show-toplevel 2>/dev/null) || exit 0
       [[ -n "$TOP" ]] || exit 0
+      # A main checkout with linked worktrees is one several sessions start in
+      # and write to: the diff would credit their writes to this one, and git
+      # status runs twice per Bash call for it. A linked worktree has a .git
+      # file, not a directory, so its writes are still recorded.
+      [[ -d "$TOP/.git/worktrees" ]] && exit 0
       # An incomplete state writes no snapshot, so the Post run records nothing.
       STATE=$(cp_dirty_state "$TOP") || exit 0
       { printf 'top\t%s\n' "$TOP"; if [[ -n "$STATE" ]]; then printf '%s\n' "$STATE"; fi; } \

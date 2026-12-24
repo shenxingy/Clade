@@ -164,7 +164,9 @@ cp_bound_prompt() {
 # the hook's cwd (`cd /other/repo && sed -i …`, a file under /tmp); a re-write of
 # an already-dirty file over CP_BASH_HASH_MAX_BLOCKS (fingerprinted "big", so two
 # states compare equal); and a write that ends with the file back at its index
-# content (that is a revert, which revert-detector.sh owns). It can also credit
+# content (that is a revert, which revert-detector.sh owns); and any write in a
+# main checkout that has linked worktrees, which the hook skips because other
+# sessions write there too (a linked worktree itself is recorded). It can also credit
 # the command with a change another process made to the same repository while
 # the command ran, or that the next tool call made before this async hook ran.
 

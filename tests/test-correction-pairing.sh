@@ -1462,6 +1462,8 @@ if lib_mutant m-lidx.sh 'if (substr($1, 2, 1) != " ") print $3' 'print $3'; then
   assert_eq "$(bash_recorded)" "a.txt " "mutant without $_m: reset --soft reads as a write"
 else anchor_lost "$_m"; fi
 cp "$REPO_ROOT/configs/hooks/lib/correction-pair.sh" "$LMUT/configs/hooks/lib/correction-pair.sh"
+# shellcheck source=lib/shadow-shared-checkout-cases.sh
+source "$REPO_ROOT/tests/lib/shadow-shared-checkout-cases.sh"
 
 section "revert-detector — shadow writes since the last main prompt"
 TSID=turn-sample
