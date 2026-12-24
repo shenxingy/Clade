@@ -47,7 +47,7 @@ top.
 | [`facts.json`](facts.json) | Counts the docs state about the repository, and how each is derived (`doc-align.py`) |
 | [GUI-first local workspace](design/gui-first-web.md) | Design decisions for the optional browser workspace |
 | [fast-run (快跑)](reference/fast-run.md) · [example plan](reference/fast-run-plan.example.json) | The dispatcher that runs a task graph to merged pull requests |
-| [Shared project tasks](reference/shared-tasks.md) | `/tasks`: a shared Beads task graph across Codex, Claude Code, Kimi and people |
+| [Shared project tasks](reference/shared-tasks.md) | `/tasks`: one task queue for Codex, Claude Code, Kimi and people, in the clone or in Beads |
 
 The orchestrator layer is dormant (see `layers.json`): its pages are kept
 accurate, but nothing in the normal workflow runs it.

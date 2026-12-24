@@ -50,7 +50,8 @@ Unknown is a first-class value:
 2. Inspect local Git without mutation. Prefer the delivery controller's
    `git_context.py` when installed; otherwise use read-only Git commands.
    When the Git-common `clade/tasks/binding.json` exists, resolve the installed
-   tasks skill directory as TASKS_ROOT and run
+   tasks skill directory as TASKS_ROOT. With `"backend": "local"` in it, skip the
+   maintenance check: that queue has no service. Otherwise run
    `python3 "$TASKS_ROOT/scripts/maintenance.py" status` first. This reads
    maintenance observations without requiring the database, and reports stale
    health, missing/failed backups and restore verification. Treat an unmanaged
@@ -107,6 +108,9 @@ and answers nothing. Report its blocks in its order, and say what each asks for:
   config. Check its result before closing it.
 - **SILENT** is a question: read that session before calling it hung.
 - **WAITS FOR ITS OWN JOB** wakes by itself. Leave it alone.
+- **TASK QUEUES** (a repository with a local `/tasks` queue): free sessions and
+  ready tasks together mean the sessions do not take their work from the queue.
+  `FULL` names the stage to clear before anything new is started.
 - Repeat every **NOT MEASURED** line. A source that failed is not a zero.
 
 This view may be longer than 20 lines. Answer a dialog, resume a session or

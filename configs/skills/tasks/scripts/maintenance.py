@@ -564,6 +564,11 @@ def main() -> int:
         root = args.directory
         if root is None:
             bound = read_json(state_dir(args.repo) / "binding.json")
+            if bound.get("backend") == "local":
+                if args.action != "status":
+                    raise TaskError("a local queue is one file in the Git directory; it has no service to maintain")
+                print(json.dumps({"status": "NONE", "concerns": [], "backend": "local"}, indent=2))
+                return 0
             root = Path(bound["workspace"]).parent
         root = root.absolute()
         cfg = load(root)

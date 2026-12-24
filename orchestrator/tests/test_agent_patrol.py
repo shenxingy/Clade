@@ -552,6 +552,39 @@ def test_a_branch_whose_work_is_on_no_remote_is_listed(fleet, repo):
     assert "pushed" not in block.split("\n\n")[0].partition("\n")[2] and "nothing-new" not in block
 
 
+def test_the_local_task_queue_of_a_repository_is_counted(fleet, repo):
+    """The queue is made by `/tasks` itself, so the two cannot drift apart."""
+    tasks = str(_REPO / "configs" / "skills" / "tasks" / "scripts" / "tasks.py")
+    own = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID")}
+
+    def does(name: str, process: str, *arguments: str) -> dict:
+        done = subprocess.run([sys.executable, tasks, "--repo", str(repo), *arguments], capture_output=True, text=True,
+                              env={**own, "CLAUDE_CODE_SESSION_ID": name, "CLAUDE_PID": process}, check=True)
+        return json.loads(done.stdout)
+
+    assert "TASK QUEUES" not in fleet.text("--repo", str(repo))
+    does("lead", "1", "bind", "--local", "--lands-on", "origin/main")
+    assert "TASK QUEUES" not in fleet.text("--repo", str(repo)), "a queue nobody has used yet"
+    ids = [does("lead", "1", "add", f"t{i}", "--acceptance", "x")["task_id"] for i in range(5)]
+    ended = subprocess.Popen(["sleep", "60"])
+    does("gone", str(ended.pid), "next")
+    ended.kill()
+    ended.wait()
+    done = ("--head", "none", "--verification", "v", "--result", "r")
+    for name in ("a", "b"):
+        does(name, "1", "claim", ids[1 if name == "a" else 2])
+        does(name, "1", "submit", ids[1 if name == "a" else 2], *done)
+    does("reader", "1", "next", "--review")
+    does("lead", "1", "limits", "--to-review", "2")
+    block = fleet.text("--repo", str(repo)).split("TASK QUEUES")[1].split("\n\n")[0]
+    assert ("app  2 ready, 1 in work (1 of a session that is gone), 2 finished and not accepted (the oldest without a "
+            "reader for 0 min), 0 accepted and not seen landed  FULL: no new work: 2 tasks are finished") in block
+    (repo / ".git" / "clade" / "tasks" / "queue.json").write_text("{", encoding="utf-8")
+    assert "task queue of app: LedgerError" in fleet.text("--repo", str(repo)).split("NOT MEASURED")[1]
+    (repo / ".git" / "clade" / "tasks" / "binding.json").write_text('{"workspace": "/w"}', encoding="utf-8")
+    assert "task queue" not in fleet.text("--repo", str(repo)).lower(), "a queue in Beads is not read here"
+
+
 def test_pull_requests_say_how_long_they_stand_in_their_state(fleet, repo):
     git(repo, "remote", "set-url", "origin", "git@github.com:someone/app.git")
 

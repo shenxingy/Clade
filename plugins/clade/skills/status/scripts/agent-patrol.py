@@ -22,8 +22,9 @@ It answers, in the order a leader acts on them:
     SILENT        in the middle of a turn with no event for --quiet-min minutes
     WORKING       counted, not listed
 
-then branches that exist only on this machine, open pull requests with how long
-each has been green, red or running, machines over a limit, and accounts near one.
+then the local `/tasks` queue of each repository that has one, branches that exist
+only on this machine, open pull requests with how long each has been green, red or
+running, machines over a limit, and accounts near one.
 
 Where each fact comes from
 --------------------------
@@ -44,6 +45,8 @@ Codex         the last task_started / task_complete event of each thread a
               (`codex exec`) started. Codex publishes no list of open windows,
               so a thread is "last seen", never "open".
 git, gh, ssh  the repositories and hosts named by --repo and --host.
+Task queue    the file of a repository bound with `/tasks` `bind --local`, through
+              task_ledger.py beside this file. A queue in Beads is not read here.
 Accounts      the cache claude-usage-watch.py keeps; nothing is fetched, and
               the age of the reading is printed with it.
 
@@ -590,6 +593,37 @@ def unpushed(repo: Path) -> list[Branch]:
 
 
 @dataclass
+class Queue:
+    repo: str
+    ready: int
+    doing: int
+    holders_gone: int               # tasks in work whose session is no longer there
+    to_review: int
+    read_wait_since: float | None   # how long the oldest finished task has had no reader
+    not_seen_landed: int
+    full: str                       # why no new work is handed out, "" when it is
+
+
+def queues(repo: Path) -> list[Queue]:
+    """The repository's local task queue; nothing when it has none."""
+    common = Path(run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"], 10).strip())
+    tasks = (common if common.is_absolute() else repo / common) / "clade" / "tasks"
+    try:
+        binding = json.loads((tasks / "binding.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    if binding.get("backend") != "local" or not (tasks / "queue.json").is_file():
+        return []
+    import task_ledger      # only here: a plugin may carry the patrol without the queue
+
+    found = task_ledger.LocalLedger(tasks / "queue.json").snapshot()
+    unread = [epoch(t["since"]) for t in found["tasks"] if t["state"] == "submitted" and not t["reviewer"]]
+    return [Queue(repo.name, len(found["ready_task_ids"]), found["counts"]["doing"],
+                  sum(1 for t in found["tasks"] if t["claim"] == "over"), found["counts"]["to_review"],
+                  min((at for at in unread if at), default=None), found["counts"]["to_land"], found["full"])]
+
+
+@dataclass
 class PullRequest:
     repo: str
     number: int
@@ -733,12 +767,13 @@ def patrol(options: argparse.Namespace, now: float) -> dict[str, Any]:
     for home in codex_homes():
         parts.append(("sessions", f"Codex threads of {home.name}", partial(codex_threads, home, options, now)))
     for repo in options.repo:
+        parts.append(("queues", f"task queue of {repo.name}", partial(queues, repo)))
         parts.append(("branches", f"unpushed branches of {repo.name}", partial(unpushed, repo)))
         parts.append(("pull_requests", f"pull requests of {repo.name}", partial(pull_requests, repo)))
     for name in options.host:
         parts.append(("hosts", f"machine {name}", partial(host, name)))
-    found: dict[str, Any] = {"schema": SCHEMA, "observed_at": now, "sessions": [], "branches": [], "listed": [],
-                             "pull_requests": [], "hosts": [], "accounts": [], "not_measured": []}
+    found: dict[str, Any] = {"schema": SCHEMA, "observed_at": now, "sessions": [], "queues": [], "branches": [],
+                             "listed": [], "pull_requests": [], "hosts": [], "accounts": [], "not_measured": []}
     failed: set[str] = set()
 
     def collect(key: str, label: str, read: Callable[[], Any]) -> None:
@@ -805,6 +840,7 @@ def render(found: dict[str, Any], options: argparse.Namespace) -> str:
     block(f"WAITS FOR ITS OWN JOB for {options.quiet_min:g} min or more",
           listed((OWN_JOB,), options.quiet_min, words=False))
     block("UNKNOWN", listed((UNKNOWN,)))
+    block("TASK QUEUES", [show_queue(q, now) for q in found["queues"]])
     recent = [b for b in found["branches"] if now - b.at < options.branch_hours * 3600]
     older = len(found["branches"]) - len(recent)
     rows = [f"{b.repo}  {b.name}  {age(b.at, now)}" for b in sorted(recent, key=lambda b: b.at)]
@@ -826,6 +862,13 @@ def show_session(row: Session, now: float, words: bool) -> str:
     state = f"{row.state}: " if row.state in NEEDS_YOU else ""
     said = f'  said last: "{row.last_words}"' if words and row.last_words and row.state != CUT_OFF else ""
     return f"{name}{place}{codex}  {age(row.since, now)}  {state}{row.detail}{said}".rstrip()
+
+
+def show_queue(row: Queue, now: float) -> str:
+    gone = f" ({row.holders_gone} of a session that is gone)" if row.holders_gone else ""
+    unread = f" (the oldest without a reader for {age(row.read_wait_since, now)})" if row.read_wait_since else ""
+    return (f"{row.repo}  {row.ready} ready, {row.doing} in work{gone}, {row.to_review} finished and not accepted{unread}, "
+            f"{row.not_seen_landed} accepted and not seen landed{'  FULL: ' + row.full if row.full else ''}")
 
 
 def show_host(row: Host) -> str:

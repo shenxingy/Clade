@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Shared Clade tasks over the verified Beads CLI; no second task database."""
+"""Shared Clade tasks: over the verified Beads CLI, or in a queue on this machine.
+
+A repository is bound to one of the two, never both. `bind --workspace` names a
+Beads workspace, for several machines or people. `bind --local` starts a queue in
+the clone's Git directory, for the agent sessions on this machine: no service, no
+login, and the commands that hand out work (`next`, limits, claims that end). The
+queue itself is task_ledger.py, the module fast-run's own ledger uses.
+"""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,7 +20,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
+from types import ModuleType
 from typing import Any
 import uuid
 
@@ -22,6 +32,10 @@ LABEL = "clade-task"
 PLAN_LABEL = "clade-plan-import"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+# A claim's lease where the holder's process is not known. Of 4,714 stretches in which one of 106
+# measured sessions worked without a word (a test run, a line that failed), 6 lasted two hours or more.
+LEASE_MIN = 120.0
+POLL_SECONDS = 5.0
 
 
 class TaskError(Exception):
@@ -135,10 +149,21 @@ class Beads:
         return context
 
 
-def binding(repo: Path, timeout: int = 30) -> tuple[Beads, dict[str, Any]]:
-    data = read_json(state_dir(repo) / "binding.json")
+def read_binding(repo: Path) -> dict[str, Any]:
+    path = state_dir(repo) / "binding.json"
+    if not path.exists():
+        raise TaskError("this clone has no task queue: `bind --local` starts one for the sessions on this machine, "
+                        "`bind --workspace` joins one that several machines share (references/service.md)")
+    data = read_json(path)
     if not isinstance(data, dict) or data.get("schema_version") != SCHEMA:
         raise TaskError("unsupported task binding")
+    return data
+
+
+def binding(repo: Path, timeout: int = 30) -> tuple[Beads, dict[str, Any]]:
+    data = read_binding(repo)
+    if data.get("backend") == "local":
+        raise TaskError("this clone uses a local queue, not Beads")
     backend = Beads(Path(data["workspace"]), data["bd"], timeout, data.get("credentials_file"))
     context = backend.context()
     if context["project_id"] != data["project_id"] or context["database"] != data["database"]:
@@ -147,6 +172,10 @@ def binding(repo: Path, timeout: int = 30) -> tuple[Beads, dict[str, Any]]:
 
 
 def bind(args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "local", False):
+        return bind_local(args)
+    if args.workspace is None or args.project_id is None:
+        raise TaskError("bind needs --local, or --workspace with --project-id")
     root = Path(git(args.repo, "rev-parse", "--show-toplevel"))
     workspace = args.workspace.resolve()
     if workspace == root or root in workspace.parents:
@@ -167,14 +196,18 @@ def bind(args: argparse.Namespace) -> dict[str, Any]:
             "bd": backend.binary}
     if backend.credentials_file:
         data["credentials_file"] = backend.credentials_file
-    path = state_dir(args.repo) / "binding.json"
+    return write_binding(args.repo, data)
+
+
+def write_binding(repo: Path, data: dict[str, Any]) -> dict[str, Any]:
+    path = state_dir(repo) / "binding.json"
     # Exclusive creation: two binders must not silently replace one another.
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         if read_json(path) != data:
-            raise TaskError("repository already bound to a different workspace; inspect the existing private binding")
+            raise TaskError("repository already bound to a different workspace; inspect the existing private binding") from None
     else:
         with os.fdopen(fd, "w") as stream:
             json.dump(data, stream)
@@ -185,6 +218,8 @@ def bind(args: argparse.Namespace) -> dict[str, Any]:
 
 def session(args: argparse.Namespace) -> dict[str, Any]:
     _, data = binding(args.repo, args.timeout)
+    if not args.runtime:
+        raise TaskError("--runtime is required")
     runtime = ident(args.runtime)
     record = {"session_id": f"{runtime}-{uuid.uuid4().hex}", "runtime": runtime,
               "parent_session_id": ident(args.parent_session) if args.parent_session else None,
@@ -354,11 +389,203 @@ def guarded_update(backend: Beads, task_id: str, holder: str, status: str,
     backend.run(*args, actor=actor)
 
 
+# ─── The queue on this machine ────────────────────────────────────────
+
+LOCAL_ONLY = ("add", "next", "release", "drop", "landed", "limits", "board")
+
+
+def ledger_module() -> ModuleType:
+    """task_ledger.py: beside this file in a plugin, else among Clade's scripts (a checkout, or ~/.claude)."""
+    here = Path(__file__).resolve()
+    for folder in (here.parent, here.parents[3] / "scripts", Path.home() / ".claude" / "scripts"):
+        if (folder / "task_ledger.py").is_file():
+            spec = importlib.util.spec_from_file_location("clade_task_ledger", folder / "task_ledger.py")
+            assert spec and spec.loader
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise TaskError("task_ledger.py was not found; install Clade's scripts (./install.sh)")
+
+
+def bind_local(args: argparse.Namespace) -> dict[str, Any]:
+    if args.workspace or args.project_id:
+        raise TaskError("a clone has one queue: --local, or --workspace")
+    lands_on = args.lands_on or "origin/HEAD"
+    git(args.repo, "rev-parse", "--verify", "--quiet", f"{lands_on}^{{commit}}")
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", state_dir(args.repo).parents[2].name).strip("-.") or "clone"
+    return write_binding(args.repo, {"schema_version": SCHEMA, "backend": "local", "project_id": f"local-{name}",
+                                     "lands_on": lands_on})
+
+
+def this_session() -> tuple[str, str, int | None] | None:
+    """(runtime, session ID, process) of the agent session this command runs in, when the session says so."""
+    claude, codex = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("CODEX_THREAD_ID")
+    if claude and codex:
+        # One runs inside the other, or inherited its environment. Two sessions under one ID would share a claim.
+        raise TaskError("both Claude Code and Codex name a session here; pass --session (`session --runtime …` makes one)")
+    if codex:
+        return "codex", f"codex-{codex}", None
+    pid = os.environ.get("CLAUDE_PID", "")
+    return ("claude", f"claude-{claude}", int(pid) if pid.isdigit() else None) if claude else None
+
+
+def landed_check(repo: Path, lands_on: str) -> Any:
+    def has_landed(head: str) -> bool:
+        done = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", head, lands_on],
+                              capture_output=True, timeout=30, env=bd_environment())
+        return done.returncode == 0     # 1: not there yet; 128: this clone does not know the commit
+    return has_landed
+
+
+def local_dispatch(args: argparse.Namespace, data: dict[str, Any]) -> Any:
+    module = ledger_module()
+    own = this_session() if not getattr(args, "session", None) and not getattr(args, "runtime", None) else None
+    ledger = module.LocalLedger(state_dir(args.repo) / "queue.json", project=data["project_id"].removeprefix("local-"),
+                                holder=module.process(own[2]) if own else {})
+    try:
+        return run_local(module, ledger, own, args, data)
+    except module.LedgerError as exc:
+        raise TaskError(str(exc)) from exc
+
+
+def run_local(module: ModuleType, ledger: Any, own: tuple[str, str, int | None] | None, args: argparse.Namespace,
+              data: dict[str, Any]) -> Any:
+    command = args.command
+    if command == "session":
+        if args.runtime:
+            return ledger.session(ident(args.runtime), args.parent_session, name=args.name)
+        if not own:
+            raise TaskError("--runtime is required outside a Claude Code or Codex session")
+        return ledger.session(own[0], args.parent_session, session_id=ident(own[1]), name=args.name)
+    if command in ("snapshot", "ready", "board"):
+        ledger.note_landed(landed_check(args.repo, data["lands_on"]))
+        found = ledger.snapshot()
+        if command == "board":
+            return board(found, data["lands_on"])
+        if command == "ready":
+            ready = set(found["ready_task_ids"])
+            return {"project_id": found["project_id"], "tasks": [t for t in found["tasks"] if t["task_id"] in ready]}
+        return {**found, "source": "local"}
+    if command == "show":
+        return ledger.show(args.task_id)
+    if command == "history":
+        return ledger.history(args.task_id)
+    if command == "limits":
+        return ledger.limits({stage: getattr(args, stage) for stage in module.STAGES if hasattr(args, stage)})
+    actor = args.session
+    if not actor:
+        if not own:
+            raise TaskError("--session is required outside a Claude Code or Codex session")
+        actor = ledger.session(own[0], session_id=ident(own[1]))["session_id"]
+    if command == "next":
+        return next_task(module, ledger, args, data, actor)
+    if command == "claim":
+        return ledger.claim(args.task_id, actor, lease_min=args.lease_min)
+    if command == "plan":
+        plan = read_json(args.file)
+        compile_plan(plan, "local")
+        return ledger.import_plan(actor, plan, dry_run=args.dry_run)
+    if command == "add":
+        plan = {"plan_id": f"add-{uuid.uuid4().hex[:12]}", "tasks": [{
+            "key": "task", "title": args.title, "description": args.description or args.title,
+            "acceptance": args.acceptance, "owns": args.owns, "priority": args.priority}]}
+        compile_plan(plan, "local")
+        return ledger.show(ledger.import_plan(actor, plan, after=args.after)["ids"]["task"])
+    if command == "heartbeat":
+        return ledger.heartbeat(args.task_id, actor)
+    if command == "release":
+        return ledger.release(args.task_id, actor, args.reason, holder=args.holder)
+    if command == "drop":
+        return ledger.drop(args.task_id, actor, args.reason)
+    if command == "handoff":
+        return ledger.handoff(args.task_id, actor, ident(args.to_session), args.expected_status, args.context)
+    if command == "submit":
+        if args.delivery_id:
+            raise TaskError("--delivery-id needs Beads; name the delivery in --result")
+        return ledger.submit(args.task_id, actor, args.head, nonempty(args.verification, "verification"),
+                             nonempty(args.result, "result"), args.repo)
+    if command == "landed":
+        return ledger.landed(args.task_id, actor, args.head)
+    review = ledger.accept if command == "accept" else ledger.request_changes
+    return review(args.task_id, actor, args.holder, args.head, nonempty(args.review, "review"))
+
+
+def next_task(module: ModuleType, ledger: Any, args: argparse.Namespace, data: dict[str, Any],
+              actor: str) -> dict[str, Any]:
+    """One task, claimed, or why there is none. With --wait it stays until there is one."""
+    until = time.monotonic() + args.wait
+    looked_at_git = float("-inf")
+    while True:
+        if time.monotonic() - looked_at_git >= 30:
+            ledger.note_landed(landed_check(args.repo, data["lands_on"]))
+            looked_at_git = time.monotonic()
+        answer: dict[str, Any] = ledger.next(actor, lease_min=args.lease_min, review=args.review)
+        left = until - time.monotonic()
+        if answer["task"] or left <= 0:
+            return answer
+        time.sleep(min(POLL_SECONDS, left))
+        if module.runs(ledger.holder) is False:
+            raise TaskError("the session that waited is gone; nothing was claimed for it")
+
+
+def ago(stamp: str) -> str:
+    minutes = int((datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds() // 60)
+    return f"{minutes} min" if minutes < 120 else f"{minutes / 60:.1f} h"
+
+
+def board(found: dict[str, Any], lands_on: str) -> str:
+    """The queue on one screen, for whoever leads: what stands where, since when, and what holds new work up."""
+    tasks, limits, counts = found["tasks"], found["limits"], found["counts"]
+    names = {s["session_id"]: s.get("name") or s["session_id"][:15] for s in found["sessions"].values()}
+
+    def of(stage: str) -> str:
+        return f" of at most {limits[stage]}" if stage in limits else ""
+
+    ready = [t for t in tasks if t["task_id"] in found["ready_task_ids"]]
+    lines = [f"QUEUE {found['project_id']}: {len(ready)} ready, {counts['doing']}{of('doing')} in work, "
+             f"{counts['to_review']}{of('to_review')} wait for a reader, "
+             f"{counts['to_land']}{of('to_land')} accepted and not on {lands_on}"]
+    if found["full"]:
+        lines.append(found["full"][0].upper() + found["full"][1:])
+
+    def block(title: str, rows: list[dict[str, Any]], more: Any) -> None:
+        if rows:
+            lines.extend(["", title])
+            lines.extend(f"  {t['task_id']}  {ago(t['since'])}  {t['title'][:70]}{more(t)}"
+                         for t in sorted(rows, key=lambda t: t["since"]))
+
+    def holder(task: dict[str, Any]) -> str:
+        says = {"over": "  HOLDER GONE, next in line gets it", "late": "  no sign for its whole lease, still runs"}
+        return f"  [{names.get(task['assignee'], task['assignee'])}]{says.get(task['claim'], '')}"
+
+    def reader(task: dict[str, Any]) -> str:
+        claim = task["reviewer"]
+        return f"  read by {names.get(claim['session'], claim['session'])}" if claim else "  no reader"
+
+    block("IN WORK", [t for t in tasks if t["state"] == "in_progress"], holder)
+    block("WAITS FOR A READER", [t for t in tasks if t["state"] == "submitted"], reader)
+    block(f"ACCEPTED, NOT ON {lands_on}", [t for t in tasks if t["state"] == "accepted" and not t["landed"]
+                                           and t["submission"]["head_sha"] != "none"], lambda t: "")
+    block("READY", ready, lambda t: f"  priority {t['priority']}")
+    block("WAITS FOR ANOTHER TASK", [t for t in tasks if t["state"] == "open" and t not in ready], lambda t: "")
+    return "\n".join(lines)
+
+
+# ─── Commands ─────────────────────────────────────────────────────────
+
+
 def dispatch(args: argparse.Namespace) -> Any:
     if args.command == "bind":
         return bind(args)
+    data = read_binding(args.repo)
+    if data.get("backend") == "local":
+        return local_dispatch(args, data)
+    if args.command in LOCAL_ONLY:
+        raise TaskError(f"{args.command} needs a local queue (`bind --local`); this clone is bound to Beads")
     if args.command == "session":
         return session(args)
+    if getattr(args, "head", "") == "none":
+        raise TaskError("head must be a full Git commit SHA")
     backend, data = binding(args.repo, args.timeout)
     if args.command in ("snapshot", "ready"):
         ready = rows(backend.run("ready", "--label", LABEL, "--unassigned", "--limit", "0", readonly=True))
@@ -375,6 +602,8 @@ def dispatch(args: argparse.Namespace) -> Any:
     if args.command == "history":
         show(backend, args.task_id)
         return backend.run("history", args.task_id, readonly=True)
+    if not args.session:
+        raise TaskError("--session is required")
     record = load_session(args.repo, args.session, data["project_id"])
     actor = record["session_id"]
     if args.command == "plan":
@@ -438,36 +667,77 @@ def dispatch(args: argparse.Namespace) -> Any:
     return {"project_id": data["project_id"], "task": project_task(show(backend, args.task_id))}
 
 
+def limit(text: str) -> int | None:
+    """A stage's limit: a whole number from 0, or "none"."""
+    if text == "none":
+        return None
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError('a whole number from 0, or "none"')
+    return int(text)
+
+
+def minutes(text: str) -> float:
+    value = float(text)
+    if not 0 < value <= 7 * 24 * 60:
+        raise argparse.ArgumentTypeError("more than 0 minutes and at most a week")
+    return value
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", type=Path, default=Path.cwd())
     p.add_argument("--timeout", type=int, default=30)
     sub = p.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("bind", help="bind all worktrees of this repo to an existing private Beads workspace")
-    b.add_argument("--workspace", type=Path, required=True)
-    b.add_argument("--project-id", required=True)
+    b = sub.add_parser("bind", help="give all worktrees of this clone one queue: --local, or a private Beads workspace")
+    b.add_argument("--local", action="store_true", help="a queue for the sessions on this machine; needs no service")
+    b.add_argument("--lands-on", metavar="REF", help="where finished work goes, e.g. origin/main (default origin/HEAD)")
+    b.add_argument("--workspace", type=Path)
+    b.add_argument("--project-id")
     b.add_argument("--bd", default="bd")
     b.add_argument("--credentials-file", type=Path)
-    s = sub.add_parser("session", help="create a fresh session identity; retain the returned ID")
-    s.add_argument("--runtime", required=True)
+    s = sub.add_parser("session", help="create a session identity; in a local queue a Claude Code or Codex session has one")
+    s.add_argument("--runtime")
     s.add_argument("--parent-session")
+    s.add_argument("--name", help="how the board calls this session (local queue)")
+    a = sub.add_parser("add", help="add one task (local queue)")
+    a.add_argument("title")
+    a.add_argument("--acceptance", required=True, help="what must be true when it is done, checkable by somebody else")
+    a.add_argument("--description")
+    a.add_argument("--owns", action="append", default=[], metavar="PATH", help="a file or directory it changes; repeatable")
+    a.add_argument("--after", action="append", default=[], metavar="TASK_ID", help="must be accepted first; repeatable")
+    a.add_argument("--priority", type=int, default=2, help="0 (first) to 4; default 2")
+    n = sub.add_parser("next", help="take the next task, claimed in the same step (local queue)")
+    n.add_argument("--review", action="store_true", help="a finished task of another session, to read")
+    n.add_argument("--wait", type=float, default=0, metavar="SECONDS", help="stay until there is one, at most so long")
+    sub.add_parser("board", help="the queue on one screen, as text (local queue)")
+    lim = sub.add_parser("limits", help="show or set how many tasks a stage may hold (local queue)")
+    lim.add_argument("--doing", type=limit, default=argparse.SUPPRESS, metavar="N", help="tasks in work; 0 hands out nothing new")
+    lim.add_argument("--to-review", type=limit, default=argparse.SUPPRESS, metavar="N", help="finished, waiting for a reader")
+    lim.add_argument("--to-land", type=limit, default=argparse.SUPPRESS, metavar="N", help="accepted, not landed")
     plan = sub.add_parser("plan", help="atomically import a dependency graph")
-    plan.add_argument("--session", required=True)
+    plan.add_argument("--session")
     plan.add_argument("--file", type=Path, required=True)
     plan.add_argument("--dry-run", action="store_true")
     for command in ("snapshot", "ready"):
         sub.add_parser(command)
-    for command in ("show", "history", "claim", "heartbeat", "handoff", "submit", "accept", "request-changes"):
+    for command in ("add", "next"):
+        sub.choices[command].add_argument("--session")
+    for command in ("show", "history", "claim", "heartbeat", "handoff", "submit", "accept", "request-changes",
+                    "release", "drop", "landed"):
         child = sub.add_parser(command)
         child.add_argument("task_id")
         if command not in ("show", "history"):
-            child.add_argument("--session", required=True)
+            child.add_argument("--session")
+        if command in ("release", "drop"):
+            child.add_argument("--reason", required=True)
+        if command == "release":
+            child.add_argument("--holder", help="take it from this session instead of giving back one's own")
         if command == "handoff":
             child.add_argument("--to-session", required=True)
             child.add_argument("--expected-status", choices=("in_progress", "blocked"), required=True)
             child.add_argument("--context", required=True)
-        if command in ("submit", "accept", "request-changes"):
-            child.add_argument("--head", required=True)
+        if command in ("submit", "accept", "request-changes", "landed"):
+            child.add_argument("--head", required=True, help='full commit SHA; "none" for a task without a commit (local queue)')
         if command == "submit":
             child.add_argument("--verification", required=True)
             child.add_argument("--result", required=True)
@@ -475,6 +745,9 @@ def parser() -> argparse.ArgumentParser:
         if command in ("accept", "request-changes"):
             child.add_argument("--holder", required=True)
             child.add_argument("--review", required=True)
+    for command in ("claim", "next"):
+        sub.choices[command].add_argument("--lease-min", type=minutes, default=LEASE_MIN, metavar="MINUTES",
+                                          help="when a claim ends without a sign, where the holder's process is not known")
     return p
 
 
@@ -483,10 +756,10 @@ def main() -> int:
     try:
         if not 1 <= args.timeout <= 300:
             raise TaskError("timeout must be between 1 and 300 seconds")
-        if hasattr(args, "head") and not SHA.fullmatch(args.head):
+        if hasattr(args, "head") and not SHA.fullmatch(args.head) and (args.head != "none" or args.command == "landed"):
             raise TaskError("head must be a full Git commit SHA")
         result = dispatch(args)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(result if isinstance(result, str) else json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (TaskError, OSError, KeyError, TypeError, RecursionError) as exc:
         message = str(exc) if isinstance(exc, TaskError) else "invalid task data or unavailable local state"
