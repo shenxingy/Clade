@@ -122,13 +122,25 @@ EOF
 # CLAUDE.md-port case found a server on its port, and nothing in that job but
 # an earlier case of this suite starts one. Eight successive picks repeated a
 # port in 101 of 50,000 tries on one Linux host. Eight held open together, as
-# below, cannot: the kernel never hands out a port a live socket holds.
+# below, cannot: two live sockets never hold one port.
+# Until 2026-12-23 the kernel chose the ports (bind to 0), so they came from
+# the range it also serves every outgoing connection from. A case starts its
+# server up to minutes after the pick. A gate run on a busy host failed three
+# checks of the race case and passed on rerun; holding that case's port with
+# another socket gives the same three failures. The ports below lie under that
+# range (by default Linux starts at 32768, macOS at 49152), where only a
+# program that asks for a port by number takes one.
 free_ports() {
-  python3 -c 'import socket, sys
+  python3 -c 'import random, socket, sys
 held = []
-for _ in range(int(sys.argv[1])):
+for port in random.sample(range(20000, 32768), 2000):
+    if len(held) == int(sys.argv[1]):
+        break
     s = socket.socket()
-    s.bind(("127.0.0.1", 0))
+    try:
+        s.bind(("", port))
+    except OSError:
+        continue
     held.append(s)
 print(" ".join(str(s.getsockname()[1]) for s in held))' "$1"
 }
@@ -142,6 +154,7 @@ need_free() {
 read -r PORT1 PORT2 PORT3 PORT4 PORT5 PORT6 PORT7 PORT8 PORT9 PORT10 < <(free_ports 10)
 for _p in "$PORT1" "$PORT2" "$PORT3" "$PORT4" "$PORT5" "$PORT6" "$PORT7" "$PORT8" "$PORT9" "$PORT10"; do
   [[ "$_p" =~ ^[0-9]+$ ]] || { echo "FATAL: free_ports returned '$_p'"; exit 1; }
+  [[ "$_p" -lt 32768 ]] || { echo "FATAL: port $_p is one the kernel hands to other programs"; exit 1; }
   need_free "$_p"
 done
 # Two cases on one port test each other's server, not the script.
