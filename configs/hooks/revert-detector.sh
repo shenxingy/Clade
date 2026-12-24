@@ -631,6 +631,11 @@ if [[ "$REVERT_SCOPE" == paths ]] && declare -f cp_turn_hits >/dev/null; then
   _sid=$(printf '%s' "$INPUT" | jq -r '.session_id | strings' 2>/dev/null)
   _turn_hits=$(cp_turn_hits "$_sid" "$(rd_json_array "$_exact")" 2>/dev/null) || _turn_hits=null
 fi
+# Bash writes are not observed in a shared main checkout (cp_shared_checkout), so
+# finding none there is unknown, not zero; the same holds for repeat below.
+_unobserved=false
+if declare -f cp_shared_checkout >/dev/null 2>&1 && cp_shared_checkout "$WORKTREE"; then _unobserved=true; fi
+if $_unobserved && [[ "$_turn_hits" == 0 ]]; then _turn_hits=null; fi
 
 REVERTED_FILES_JSON=$(rd_json_array "$_matched")
 SESSION_FILES_JSON=$(rd_json_array "$_session_files")
@@ -658,6 +663,7 @@ REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 REPEAT=null
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   REPEAT=false
+  if $_unobserved && [[ "$REVERTED_FILES_JSON" == "[]" ]]; then REPEAT=null; fi
   if [[ "$REVERTED_FILES_JSON" != "[]" ]] && [[ -f "$HISTORY_FILE" ]] && command -v jq >/dev/null 2>&1; then
     _window=$(tail -n 500 "$HISTORY_FILE" 2>/dev/null)
     # Only legacy records that name a file ending in one of ours can match, so
