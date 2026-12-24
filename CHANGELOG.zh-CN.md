@@ -147,6 +147,10 @@ semantic versioning。
 
 ### 修复
 
+- `ci-local.py` 能读写在一行里的 `env:`，如 `env: { GH_TOKEN: "${{ github.token }}", TAG: v1 }`。此前写在步骤上的这种 env 会被悄悄丢掉，于是需要 secret 的步骤看起来没有声明任何 secret，被计划在本机运行；其中的发布工具就会用上本机自己的登录，而 secret 规则正是为了防止这件事。这是 2026-12-23 读运行计划时发现的，目前没有发现哪个这样的步骤真的运行过。现在步骤、job 和 workflow 三级都能读这种写法，引号里的逗号、花括号、冒号和 `#` 也能读对。此前 job 或 workflow 上的一行 env 即使不含 secret 也会让 job 变成未证明。
+  - **读不懂的 env 算未证明，它的 job 不运行。** 包括跨多行的映射、别名、没加引号的 `${{ }}`、重复的名字，以及缩进与解析器预期不同的 env 行（此前也会被丢掉）。含有这种 env 的仓库现在会显示 `PARTIAL`，而不是绿色。
+  - **同一缺口的两个相邻情形。** 加引号的键（`"env":`）算作键；写在一行里的步骤（`- { name: …, run: … }`）算未证明。这两种此前都会被丢掉。
+  - 用例和 14 个变异在 `tests/lib/ci-local-flow-env.sh`；`orchestrator/tests/test_ci_local_flow_env_properties.py` 把读取结果与 PyYAML 对照。
 - `ci-local.py --all --json` 的标准输出现在只有 JSON。此前，列出 `--all` 额外运行的那些平时跳过的 job 的提示先打印在标准输出上，整段输出无法解析，从中读取 verdict 的调用方什么也读不到。提示现在写到标准错误，文本模式也一样；运行哪些 job 没有变化。
 - fast-run 不再因为任务合并时代码托管平台返回 5xx 而提前结束运行。一次 502 会让 `land-pr.py` 以 20 退出（git 或 gh 失败），这只有三次合并尝试，间隔 30 和 60 秒；之后任务阻塞，运行结束，依赖它的任务还在等待。现在退出码 19 或 20 的输出若写明一个会自行消失的错误（`HTTP 5xx`、`status code: 5xx`、Bad Gateway、Service Unavailable、Gateway Timeout、Internal Server Error、超时、连接断开、DNS 失败、unexpected EOF），就像被拒绝的合并一样等待，最长 `land_refused_minutes`，其 `land-refused` 事件带 `transient: true`；普通的退出码 20 仍是三次尝试，编号为 502 的拉取请求不会被当成 502。另外，运行结束前会把每个合并已阻塞的拉取请求再读一次：平台在阻塞之后以门禁过的 head 合并了的，会被接受，依赖它的任务照常运行；合并前就阻塞的任务、或在别的 head 上的合并，不会被接受。2026-12-01 来自另一个仓库的报告（502 之后的合并在本轮已放行就绪任务之后才读到，运行停在 15 个中的第 14 个）是 #345 修好的顺序问题；这里修的是同一个 502 还能让运行提前结束的另外两种情况。两个自测场景和 `orchestrator/tests/can_fire/fast_run.py` 里的五个变异固定了它；只跑了离线模拟，没有在真实平台的 502 上验证。
 - 配额节奏（`slt`）在同一个 profile 内重新登录另一个账号后，不再显示上一个账号的额度。`claude-usage-watch.py` 每个配置目录只有一份缓存，且只检查它的时间，所以最多 5 分钟内（API 不可用时最多到过期兜底的期限）状态栏，以及读取同一文件的 `check-workflow-script.py` 启动门禁，看到的都是旧账号的读数。缓存现在记录 `_account`：取 `oauthAccount` 的 `sha256(accountUuid + "\0" + organizationUuid)` 前 16 位十六进制，从 Claude Code 2.1.331 保存它的位置读取：旧版文件 `<config dir>/.config.json` 存在时读它，否则读 `CLAUDE_CONFIG_DIR` 或 `$HOME` 下的 `.claude.json`（所以主账号的在 `~/.claude.json`）。原始 id 和邮箱都不写入；也不使用 access token，因为它会轮换。账号已知时，`_account` 不同或缺失（旧格式，只丢弃一次）的缓存会被删除而不是跳过，这样无法拉取的刷新不会给门禁留下可报警的读数。读不到账号时，缓存仍只按时间判断，与以前相同。新增九个测试用例，在临时 `HOME` 和配置目录下运行。

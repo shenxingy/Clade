@@ -1168,6 +1168,10 @@ if cl_cases workdir; then
 # shellcheck source=lib/ci-local-workdir.sh
 . "$REPO_ROOT/tests/lib/ci-local-workdir.sh"
 fi
+if cl_cases flow-env; then   # 8n. a one-line env: { … }, and an env that cannot be read
+# shellcheck source=lib/ci-local-flow-env.sh
+. "$REPO_ROOT/tests/lib/ci-local-flow-env.sh"
+fi
 if cl_cases flaky; then
 # 8f, continued: the load cases, last (see ci_local_flaky_load_cases).
 ci_local_flaky_load_cases
@@ -1271,12 +1275,8 @@ mutation red "job-level env" \
   'st.env = {**workflow_env, **job.env, **st.env}' 'st.env = {**workflow_env, **st.env}'
 mutation red "workflow-level env" \
   'st.env = {**workflow_env, **job.env, **st.env}' 'st.env = {**job.env, **st.env}'
-mutation red "YAML unquoting of a step env value" \
-  'step.env[env_match.group(1)] = _scalar(env_match.group(2))' \
-  'step.env[env_match.group(1)] = env_match.group(2).strip()'
-mutation red "YAML unquoting of a job env value" \
-  'current.env[pair.group(1)] = _scalar(pair.group(2))' \
-  'current.env[pair.group(1)] = pair.group(2).strip()'
+mutation red "YAML unquoting of an env value" \
+  '    env[name] = scalar(value)' '    env[name] = value.strip()'
 mutation red "flagging workflow-level defaults" \
   'workflow_unmodelled.append("workflow-level defaults")' 'pass'
 mutation red "skipping a column-0 comment" \
@@ -1354,7 +1354,7 @@ mutation red "a reusable workflow being unproven" \
 mutation red "an env block scalar being unproven" \
   'return bool(_BLOCK_SCALAR.fullmatch(scalar(value)))' 'return False'
 mutation red "only a step's env: children being env" \
-  'if step_block == "env":' 'if True:'
+  'if step_block == "env" and indent > dash + 2:' 'if indent > dash + 2:'
 mutation red "env: # comment being a plain mapping" \
   'bare = not _scalar(value)' 'bare = not value'
 mutation red "defaults: run: shell: bash being modelled" \
@@ -1472,6 +1472,8 @@ mutation_group folded
 ci_local_folded_mutations          # tests/lib/ci-local-folded.sh
 mutation_group workdir
 ci_local_workdir_mutations         # tests/lib/ci-local-workdir.sh
+mutation_group flow-env
+ci_local_flow_env_mutations        # tests/lib/ci-local-flow-env.sh
 # shellcheck source=lib/ci-local-mutants.sh
 . "$REPO_ROOT/tests/lib/ci-local-mutants.sh"
 fi
