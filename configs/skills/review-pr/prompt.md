@@ -67,6 +67,13 @@ Structure:
 - residual risk/human review;
 - verdict: LGTM, LGTM with notes, or Needs changes.
 
+On a head you have reviewed before, read what changed since and what it touches,
+and say whether each earlier finding is closed; do not open a new full review of
+unchanged code. From the first round on, name the kind of each fault and where
+else it can occur, so that one repair covers all of them. A third "Needs changes"
+is a finding about the approach: say so, and ask the author for another one
+instead of a fourth patch.
+
 Do not post praise-only noise. Do not approve the agent's own PR. A comment is
 not repository approval unless an independently authorized reviewer performs
 that action.
