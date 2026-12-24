@@ -11,7 +11,9 @@ The states are those of tasks.py over Beads: open, in_progress, submitted,
 accepted. So are the guards: a claim needs every dependency accepted and no other
 holder; a submission needs a clean checkout whose HEAD is the submitted head;
 acceptance needs the exact submitted head and a session other than the one that did
-the work; a handoff checks the expected holder and status.
+the work; a handoff checks the expected holder and status. A task handed in without
+a commit has no head that says what was read, so only the session that took the
+reading can answer.
 
 What the shared queue adds, each for a loss measured while many sessions worked side
 by side (docs/research/2026-12-24-leading-many-agents.md):
@@ -22,9 +24,11 @@ by side (docs/research/2026-12-24-leading-many-agents.md):
   a claim    ends when its holder is gone. Where the holder's process is known (a
   that ends  Claude Code session on this machine), that is the moment the process no
              longer runs, and never while it runs: a long quiet job is not taken
-             away. Where it is not known, it is the end of the lease, which every
-             command of the holder renews. The next session gets the task with a
-             note of who had it. The old holder's submission is then refused.
+             away. Where it is not known, or cannot be seen from a sandbox with
+             process numbers of its own, it is the end of the lease, which every
+             change the holder makes to the queue renews. The next session gets the
+             task with a note of who had it. The old holder's submission is then
+             refused.
   limits     at most so many tasks in work, waiting for a reader, or accepted and
              not landed. A full stage stops new work, because work that waits for
              the next stage is stock, not progress.
@@ -53,6 +57,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 # What a task hands in when it produced no commit: a reading, a measurement, a page.
 NO_COMMIT = "none"
+GONE_OR_CHANGED = "task owner or status changed; this session's update was rejected"
 STAGES = {"doing": "in work", "to_review": "finished and waiting for a reader", "to_land": "accepted and not landed"}
 
 
@@ -93,15 +98,26 @@ def process_mark(pid: int) -> str | None:
     return done.stdout.strip() or (None if done.stderr.strip() else "")
 
 
+def process_space() -> str | None:
+    """Which process numbers this program sees: a sandbox can have its own, where a running process looks gone.
+    "" where the system has only one set; None when it is not known."""
+    if not Path("/proc/self/stat").exists():
+        return ""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
 def process(pid: int | None) -> dict[str, Any]:
     """What a claim records of its holder's process; empty when it is not known."""
-    mark = process_mark(pid) if pid else None
-    return {"host": platform.node(), "pid": pid, "mark": mark} if mark else {}
+    mark, space = process_mark(pid) if pid else None, process_space()
+    return {"host": platform.node(), "space": space, "pid": pid, "mark": mark} if mark and space is not None else {}
 
 
 def runs(holder: dict[str, Any]) -> bool | None:
-    """Whether the recorded process still runs; None when this machine cannot tell."""
-    if not holder.get("mark") or holder.get("host") != platform.node():
+    """Whether the recorded process still runs; None when it cannot be told from here."""
+    if not holder.get("mark") or holder.get("host") != platform.node() or holder.get("space") != process_space():
         return None
     mark = process_mark(int(holder["pid"]))
     return None if mark is None else mark == holder["mark"]
@@ -117,6 +133,13 @@ def claim_state(claim: dict[str, Any] | None) -> str:
     if _utc() < datetime.fromisoformat(claim["expires_at"]):
         return "held"
     return "late" if there else "over"
+
+
+def record_process(claim: dict[str, Any], holder: dict[str, Any]) -> None:
+    """Tie a claim to this process and to no other; to none when it is not known."""
+    for key in ("host", "space", "pid", "mark"):
+        claim.pop(key, None)
+    claim.update(holder)
 
 
 def overlap(left: Iterable[str], right: Iterable[str]) -> bool:
@@ -172,13 +195,16 @@ class LocalLedger:
             "submitted" if task["status"] == "blocked" and submission else task["status"])
         owner = submission.get("session_id") if state in ("submitted", "accepted") and submission else task["assignee"]
         claim = meta.get("clade_claim") if state == "in_progress" else None
+        reader = meta.get("clade_reviewer")
+        reader = {**reader, "state": claim_state(reader)} if reader else None
+        waits = state == "submitted" and submission and (not reader or reader["state"] == "over")
         events = task.get("events") or [{"at": task["updated_at"]}]
         return {"task_id": task["id"], "title": task["title"], "state": state, "assignee": owner,
                 "updated_at": task["updated_at"], "heartbeat_at": task.get("heartbeat_at"),
                 "lease_expires_at": claim["expires_at"] if claim else None,
                 "claim": claim_state(claim) if state == "in_progress" else None,
-                "since": events[-1]["at"], "priority": task.get("priority", 2),
-                "session": meta.get("clade_session"), "reviewer": meta.get("clade_reviewer"),
+                "since": submission["submitted_at"] if waits else events[-1]["at"], "priority": task.get("priority", 2),
+                "session": meta.get("clade_session"), "reviewer": reader,
                 "owns": task["owns"], "submission": submission, "landed": meta.get("clade_landed"),
                 "description": task.get("description"),
                 "dependency_count": len(task["depends_on"]),
@@ -195,6 +221,21 @@ class LocalLedger:
     @staticmethod
     def _over(task: dict[str, Any]) -> bool:
         return task["status"] == "in_progress" and claim_state(task["metadata"].get("clade_claim")) == "over"
+
+    @staticmethod
+    def _finished(task: dict[str, Any]) -> bool:
+        return task["status"] == "blocked" and bool(task["metadata"].get("clade_submission"))
+
+    @staticmethod
+    def _reader(task: dict[str, Any]) -> dict[str, Any] | None:
+        """The claim of the session that reads this finished task; None when there is none, or it is gone."""
+        claim: dict[str, Any] | None = task["metadata"].get("clade_reviewer")
+        return claim if claim and claim_state(claim) != "over" else None
+
+    def _in_the_way(self, data: dict[str, Any], task: dict[str, Any]) -> list[str]:
+        """The tasks in work or in review that hold a file of this one."""
+        return [other["id"] for other in data["tasks"].values()
+                if other["status"] in ("in_progress", "blocked") and overlap(task["owns"], other["owns"])]
 
     @staticmethod
     def _order(task: dict[str, Any]) -> tuple[int, int]:
@@ -214,15 +255,22 @@ class LocalLedger:
         for task in data["tasks"].values():
             for kind in ("clade_claim", "clade_reviewer"):
                 claim = task["metadata"].get(kind)
-                if claim and claim["session"] == session:
-                    claim.update(self.holder)
+                if not claim or task["status"] not in ("in_progress", "blocked"):
+                    continue
+                if claim["session"] == session:
+                    if self.holder or not runs(claim):      # called by hand, without a process: the old one says nothing
+                        record_process(claim, self.holder)
                     claim["expires_at"] = (_utc() + timedelta(minutes=claim["minutes"])).isoformat()
+                elif self.holder and self.holder.items() <= claim.items():
+                    # A process has one session at a time, so this one took the other's place (/clear, /resume).
+                    record_process(claim, {})
+                    claim["expires_at"] = _now()
         return session
 
     @staticmethod
     def _guarded(task: dict[str, Any], holder: str | None, status: str) -> None:
         if task["assignee"] != holder or task["status"] != status:
-            raise LedgerError("task owner or status changed; this session's update was rejected")
+            raise LedgerError(GONE_OR_CHANGED)
 
     def _reply(self, data: dict[str, Any], task: dict[str, Any], event: str = "", actor: str = "",
                note: str = "") -> dict[str, Any]:
@@ -265,6 +313,9 @@ class LocalLedger:
                     raise LedgerError("plan ID already exists with different content; use a new plan ID")
                 return {"ids": known["ids"], "already_imported": True}
             earlier = [self._task(data, task_id)["id"] for task_id in after]
+            dropped = [task_id for task_id in earlier if data["tasks"][task_id]["status"] == "dropped"]
+            if dropped:
+                raise LedgerError(f"{', '.join(dropped)} was dropped and will never be accepted; nothing can wait for it")
             if dry_run:
                 return {"ids": ids, "already_imported": False, "dry_run": True}
             for spec in plan["tasks"]:
@@ -319,57 +370,79 @@ class LocalLedger:
                 "expires_at": (_utc() + timedelta(minutes=minutes)).isoformat(), **holder}
 
     def claim(self, task_id: str, session: str, *, lease_min: float | None = None) -> dict[str, Any]:
+        """Take the named task: to work on it, or, when it is finished, to read it. In the shared queue (a claim with
+        a lease) the rules of `next` hold here too; a fast-run orders its own tasks."""
         with self._locked() as data:
             actor = self._actor(data, session)
             task = self._task(data, task_id)
             if task["assignee"] == actor and task["status"] == "in_progress":
                 task["metadata"]["clade_session"] = data["sessions"][actor]
                 return self._reply(data, task)
-            if not self._ready(task, data["tasks"]) and not self._over(task):
-                raise LedgerError("task is not ready or another session holds it; no claim granted")
+            if lease_min and self._finished(task):
+                return self._read(data, task, actor, lease_min)
+            if not self._over(task):
+                if not self._ready(task, data["tasks"]):
+                    raise LedgerError("task is not ready or another session holds it; no claim granted")
+                if lease_min and self._full(data):
+                    raise LedgerError(self._full(data))
+                if lease_min and self._in_the_way(data, task):
+                    raise LedgerError(f"its files are held by {', '.join(self._in_the_way(data, task))}; no claim granted")
             return self._take(data, task, actor, lease_min)
 
     def next(self, session: str, *, lease_min: float, review: bool = False) -> dict[str, Any]:
         """Hand this session one task, claimed: its own unfinished one, one whose holder is gone, or the next
-        ready one. With ``review``, a finished one to read. {"task": None, "why": …} when there is none."""
+        ready one. With ``review``, a finished one to read. {"task": None, "why": …} when there is none.
+        ``still_reading`` names the finished tasks this session took to read and has not answered."""
         with self._locked() as data:
             actor = self._actor(data, session)
             if review:
                 return self._next_reading(data, actor, lease_min)
-            tasks = list(data["tasks"].values())
-            mine = [t for t in tasks if t["status"] == "in_progress" and t["assignee"] == actor]
-            if mine:
-                return {**self._reply(data, min(mine, key=self._order)), "yours_already": True}
-            held = [t for t in tasks if t["status"] in ("in_progress", "blocked")]
-            full = self._full(data)
-            gone = sorted((t for t in held if self._over(t)), key=self._order)
-            ready = sorted((t for t in tasks if self._ready(t, data["tasks"])), key=self._order)
-            # Work somebody left unfinished adds no stock, so a limit does not stop it.
-            for task in gone + ([] if full else ready):
-                if not any(overlap(task["owns"], other["owns"]) for other in held if other is not task):
-                    return self._take(data, task, actor, lease_min)
-            counts = self._counts(data)
-            why = full or (f"{len(ready)} ready, but tasks in work or in review hold their files" if ready else
-                           "nothing is ready: " + ", ".join(f"{counts[stage]} {text}" for stage, text in STAGES.items()))
-            return {"task": None, "why": why}
+            reads = [t["id"] for t in data["tasks"].values()
+                     if self._finished(t) and (self._reader(t) or {}).get("session") == actor]
+            return {**self._next_work(data, actor, lease_min), **({"still_reading": reads} if reads else {})}
+
+    def _next_work(self, data: dict[str, Any], actor: str, lease_min: float) -> dict[str, Any]:
+        tasks = sorted(data["tasks"].values(), key=self._order)
+        for task in tasks:
+            if task["status"] == "in_progress" and task["assignee"] == actor:
+                return {**self._reply(data, task), "yours_already": True}
+        for task in tasks:
+            if self._over(task):        # it has its files already, and adds no stock, so a limit does not stop it
+                return self._take(data, task, actor, lease_min)
+        if full := self._full(data):
+            return {"task": None, "why": full}
+        ready = [t for t in tasks if self._ready(t, data["tasks"])]
+        for task in ready:
+            if not self._in_the_way(data, task):
+                return self._take(data, task, actor, lease_min)
+        if ready:
+            return {"task": None, "why": f"{len(ready)} ready, but tasks in work or in review hold their files"}
+        counts = self._counts(data)
+        return {"task": None, "why": "nothing is ready: " + ", ".join(f"{counts[stage]} {text}"
+                                                                     for stage, text in STAGES.items())}
 
     def _next_reading(self, data: dict[str, Any], actor: str, lease_min: float) -> dict[str, Any]:
-        finished = [t for t in data["tasks"].values() if t["status"] == "blocked" and t["metadata"].get("clade_submission")]
-        finished.sort(key=lambda t: t["metadata"]["clade_submission"]["submitted_at"])
-
-        def reader(task: dict[str, Any]) -> str | None:
-            claim = task["metadata"].get("clade_reviewer")
-            return claim["session"] if claim and claim_state(claim) != "over" else None
-
-        for task in finished:
-            if reader(task) == actor:
-                return {**self._reply(data, task), "yours_already": True}
-        for task in finished:
-            if reader(task) is None and task["metadata"]["clade_submission"]["session_id"] != actor:
-                task["metadata"]["clade_reviewer"] = self._claim(actor, lease_min, self.holder)
-                return self._reply(data, task, "reading", actor)
+        finished = sorted(filter(self._finished, data["tasks"].values()),
+                          key=lambda t: t["metadata"]["clade_submission"]["submitted_at"])
+        mine = [t for t in finished if (self._reader(t) or {}).get("session") == actor]
+        free = [t for t in finished
+                if not self._reader(t) and t["metadata"]["clade_submission"]["session_id"] != actor]
+        if mine or free:
+            return self._read(data, (mine or free)[0], actor, lease_min)
         return {"task": None, "why": f"{len(finished)} finished, each is being read or is your own" if finished
                 else "nothing is finished and waiting for a reader"}
+
+    def _read(self, data: dict[str, Any], task: dict[str, Any], actor: str, lease_min: float) -> dict[str, Any]:
+        """Take a finished task to read it."""
+        reader = self._reader(task)
+        if task["metadata"]["clade_submission"]["session_id"] == actor:
+            raise LedgerError("a session does not read its own work")
+        if reader and reader["session"] == actor:
+            return {**self._reply(data, task), "yours_already": True}
+        if reader:
+            raise LedgerError(f"{reader['session']} has been reading this since {reader['since']}")
+        task["metadata"]["clade_reviewer"] = self._claim(actor, lease_min, self.holder)
+        return self._reply(data, task, "reading", actor)
 
     # ─── Limits ───────────────────────────────────────────────────────
 
@@ -409,19 +482,28 @@ class LocalLedger:
         with self._locked() as data:
             actor = self._actor(data, session)
             task = self._task(data, task_id)
-            claim = task["metadata"].get("clade_claim")
-            if claim and claim["session"] != actor:
-                raise LedgerError("another session holds this task now; stop working on it")
+            submission, reader = task["metadata"].get("clade_submission"), self._reader(task)
+            holders = [task["assignee"]] if task["status"] == "in_progress" else [
+                claim[key] for claim, key in ((submission, "session_id"), (reader, "session"))
+                if claim and self._finished(task)]
+            if actor not in holders:
+                raise LedgerError("this session does not hold the task, or no longer; stop working on it")
             task["heartbeat_at"] = _now()
             return self._reply(data, task)
 
     def release(self, task_id: str, session: str, reason: str, *, holder: str | None = None) -> dict[str, Any]:
-        """Put a task back into the queue: one's own, or, by naming its holder, somebody else's."""
+        """Put a task back into the queue: one's own, or, by naming its holder, somebody else's. A finished one that
+        its reader gives back waits for another reader."""
         with self._locked() as data:
             actor = self._actor(data, session)
             task = self._task(data, task_id)
             if not reason.strip():
                 raise LedgerError("say why, for whoever takes it next")
+            if self._finished(task):
+                if (task["metadata"].get("clade_reviewer") or {}).get("session") != (holder or actor):
+                    raise LedgerError(GONE_OR_CHANGED)
+                task["metadata"]["clade_reviewer"] = None
+                return self._reply(data, task, "reading given back", actor, reason)
             self._guarded(task, holder or actor, "in_progress")
             task["metadata"].update({"clade_claim": None, "clade_session": None, "clade_had_before": {
                 "session": holder or actor, "released_by": actor, "reason": reason, "at": _now()}})
@@ -429,13 +511,16 @@ class LocalLedger:
             return self._reply(data, task, "released", actor, reason)
 
     def drop(self, task_id: str, session: str, reason: str) -> dict[str, Any]:
-        """Take a task nobody works on out of the queue. What waits for it keeps waiting."""
+        """Take a task out of the queue that nobody works on and no other task waits for."""
         with self._locked() as data:
             actor = self._actor(data, session)
             task = self._task(data, task_id)
             if not reason.strip():
                 raise LedgerError("say why it is not needed")
             self._guarded(task, None, "open")
+            waiting = [t["id"] for t in data["tasks"].values() if t["status"] == "open" and task_id in t["depends_on"]]
+            if waiting:
+                raise LedgerError(f"{', '.join(waiting)} would wait for it without end; drop that first")
             task["status"] = "dropped"
             return self._reply(data, task, "dropped", actor, reason)
 
@@ -489,9 +574,11 @@ class LocalLedger:
                 raise LedgerError("acceptance must name the exact submitted head")
             if actor == holder:
                 raise LedgerError("accept from a separate reviewing session or human session")
-            reader = task["metadata"].get("clade_reviewer")
-            if reader and reader["session"] != actor and claim_state(reader) != "over":
+            reader = self._reader(task)
+            if reader and reader["session"] != actor:
                 raise LedgerError(f"{reader['session']} has been reading this since {reader['since']}")
+            if head == NO_COMMIT and not reader:
+                raise LedgerError("without a commit nothing says what was read; take it first (claim, or next --review)")
             self._guarded(task, submission["review_token"], "blocked")
             record = {"head_sha": head, "review": review, "reviewer": actor, "reviewed_at": _now()}
             task["metadata"]["clade_reviewer"] = None
