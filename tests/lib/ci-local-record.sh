@@ -63,7 +63,9 @@ assert_contains "$LEFT" "|Bad Job|" "a --job record names a runnable job it left
 assert_contains "$LEFT" "|Matrix Job|" "a --job record names a job a plain run would report unproven"
 assert_lacks "$LEFT" "|Gated Job|" "a job no push or pull request runs is not counted as left out"
 assert_eq "$(left_of)" "||" "a plain run's record leaves nothing out"
-assert_contains "$(run_it --job "Good Job")" "left out by --job" "the text summary says a --job run is not the gate"
+OUT="$(run_it --job "Good Job")"
+assert_contains "$OUT" "left out by --job" "the text summary says a --job run is not the gate"
+assert_contains "$OUT" "ci-local: NARROWED: 1/1 job(s) passed" "and its first line says the run was narrowed"
 
 ci_local_record_mutations() {
   mutation red "the --clean-home banner kept off stdout" \
@@ -80,6 +82,8 @@ ci_local_record_mutations() {
     '"left_out": [ln.job.display for ln in left_out],' '"left_out": [],'
   mutation red "a --job record naming an unproven job it left out" \
     'if (r is None or r.unproven) and' 'if r is None and'
+  mutation red "a narrowed run saying so in its first line" \
+    '"NARROWED: " if left_out else ""' '""'
   mutation red "the text summary naming the jobs --job left out" \
     '    if left_out:
         print(f"  not tested, left out by --job:' '    if False:

@@ -1019,6 +1019,38 @@ class StepLimit:
             self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])
 
 
+# ─── Actions that only prepare the runner ────────────────────────────────────
+# Skipping one leaves nothing untested. Every other action — a lint action, a
+# local composite (`./.github/actions/test`), a test-runner action — is a gate
+# the hosted run executes and this runner does not. Known by its whole name: any
+# path with `setup-` in it counted before, so `example/ci/setup-and-test` was
+# left out of a pass without a word. One missing here makes a run PARTIAL and is
+# named there. gradle/actions/setup-gradle is missing on purpose: up to v3 it
+# also ran a build, `with: arguments: test`.
+_FILE_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})
+_SETUP_ACTIONS = frozenset("""
+    android-actions/setup-android astral-sh/setup-uv aws-actions/setup-sam
+    azure/setup-helm azure/setup-kubectl denoland/setup-deno
+    docker/setup-buildx-action docker/setup-compose-action
+    docker/setup-docker-action docker/setup-qemu-action erlef/setup-beam
+    google-github-actions/setup-gcloud hashicorp/setup-terraform
+    julia-actions/setup-julia maxim-lobanov/setup-xcode mlugg/setup-zig
+    nttld/setup-ndk oven-sh/setup-bun pnpm/action-setup r-lib/actions/setup-pandoc
+    r-lib/actions/setup-r replicate/setup-cog ruby/setup-ruby
+    shivammathur/setup-php supabase/setup-cli swift-actions/setup-swift
+""".split())
+
+
+def is_setup_action(uses: str) -> bool:
+    name, at, _ = uses.lower().partition("@")
+    if not at:
+        return False      # ./local composite or docker://image: may be anything
+    owner, _, action = name.partition("/")
+    if owner == "actions":          # GitHub's own: cache/restore, setup-node
+        return action.split("/")[0] in _FILE_ACTIONS or re.fullmatch(r"setup-[a-z]+", action) is not None
+    return name in _SETUP_ACTIONS
+
+
 # ─── Emulating actions/setup-python ──────────────────────────────────────────
 # A hosted runner's `actions/setup-python` hands the job an ISOLATED Python, so
 # `pip install` in a later step just works. A developer machine usually has a

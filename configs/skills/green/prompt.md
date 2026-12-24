@@ -64,7 +64,7 @@ read; a `runs-on:` or job-level `if:` it cannot evaluate; a step whose `if:` or
 inherited from job or workflow env, or used in `run:` — which never runs here,
 because a tool run without it falls back to this machine's own credentials
 (`~/.aws`, `gh auth`, `~/.npmrc`); an action step other than checkout, cache,
-artifact upload/download or a `setup-*` action, so a job whose only gates are a
+artifact upload/download or a known setup action, so a job whose only gates are a
 lint action or a local composite is unproven, not setup-only. A step whose
 INHERITED env holds a non-secret `${{ }}` value (a workflow-level
 `REPO: ${{ github.repository }}`) runs with that variable unset, and its pass is

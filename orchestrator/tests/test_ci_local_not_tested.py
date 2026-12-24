@@ -78,6 +78,15 @@ def hidden(name: str, on: str) -> Case:
     return Case(name, (GOOD, wf(on)), "fail", failed=("bad",))
 
 
+def acting(uses: str) -> str:
+    """A job that passes here, and an action it also uses."""
+    return f"  half:\n    runs-on: {HERE}\n    steps:\n      - run: echo ready\n      - uses: {uses}\n"
+
+
+NOT_SETUP = ("example/ci/setup-and-test@v1", "example/setup-tests@v1", "example/action-setup@v1",
+             "actions/setup-node/test@v1", "docker/setup-buildx-action/test@v1", "./.github/actions/setup-node",
+             "gradle/actions/setup-gradle@v3")
+SETUP = ("actions/setup-node@v4", "Actions/Cache/Restore@v4", "pnpm/action-setup@v4", "astral-sh/setup-uv@v5")
 INPUT = "workflow_dispatch: {inputs: {a: {description: %s}}}"
 CASES = [
     Case("every job ran", (GOOD,), "pass"),
@@ -170,6 +179,10 @@ CASES = [
          (wf(PR, "  half:\n    runs-on: " + HERE + '\n    steps:\n      - run: "true"\n      - name: upload\n'
                  "        run: exit 1\n        env:\n          K: ${{ secrets.K }}\n"),),
          "partial", missing=("half › upload",)),
+    # An action this runner does not run is a test, unless it is known only to set up.
+    *(Case(f"an action: {uses}", (wf("on: [push, pull_request]", acting(uses)),), "partial",
+           missing=(f"half › {uses}",)) for uses in NOT_SETUP),
+    *(Case(f"setup only: {uses}", (wf("on: [push, pull_request]", acting(uses)),), "pass") for uses in SETUP),
     Case("a job its own if: keeps to the schedule",
          (GOOD, wf("on: [pull_request, schedule]", job(extra="    if: github.event_name == 'schedule'\n"))),
          "pass", noted=("bad",)),
@@ -307,7 +320,7 @@ def test_all_says_beforehand_that_it_runs_the_scheduled_job(tmp_path: Path) -> N
 # (what, file, text, replacement, the rows that must notice). The replacement must
 # turn EACH named row wrong; a text that is no longer there once is a failure too.
 
-CI, READER = "ci-local.py", "ci_local_triggers.py"
+CI, READER, RUNNER = "ci-local.py", "ci_local_triggers.py", "ci_local_runner.py"
 MUTANTS: list[tuple[str, str, str, str, tuple[str, ...]]] = [
     ("a scheduled job is not run here", CI, "if job.scheduled and not include_conditional:", "if False:",
      ("schedule, failing", "schedule, passing", "schedule alone", "schedule and release")),
@@ -326,6 +339,13 @@ MUTANTS: list[tuple[str, str, str, str, tuple[str, ...]]] = [
      ("a workflow that is all comments",)),
     ("a skipped step is listed", CI, 'for s in r.steps if s.status == "skip" and s.reason != _SETUP_ACTION)',
      "for s in [])", ("a step that needs a secret",)),
+    ("only a known action is setup", RUNNER, "return name in _SETUP_ACTIONS",
+     'return any(p.startswith("setup-") or p == "action-setup" for p in name.split("/")[1:])',
+     tuple(f"an action: {uses}" for uses in NOT_SETUP if uses[0] not in ".a")),
+    ("GitHub's own setup action is its whole name", RUNNER, 're.fullmatch(r"setup-[a-z]+", action)',
+     're.match(r"setup-[a-z]+", action)', ("an action: actions/setup-node/test@v1",)),
+    ("a known setup action is not a test", RUNNER, "return name in _SETUP_ACTIONS", "return False",
+     ("setup only: pnpm/action-setup@v4", "setup only: astral-sh/setup-uv@v5")),
     ("a step after the failing one is listed", CI, "if s.run or s.uses][len(r.steps):]:", "if False]:",
      ("steps after the failing one",)),
     ("a job --job leaves out is listed", CI, "missing = not_tested(results) + left_out", "missing = not_tested(results)",

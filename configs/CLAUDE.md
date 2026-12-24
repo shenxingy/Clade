@@ -73,8 +73,8 @@ one such list in this toolkit was wrong twice, covering 4 of 7 gates and later
 7 of 11 plus 0 of 17 suites, both times looking authoritative.
 
 **Reading its output honestly.** Every job and step that did not run is listed
-as `not tested` with its reason (JSON `not_tested`) — "nothing ran" and
-"everything passed" must not look alike. Three classes leave the result intact:
+as `not tested` with its reason (JSON `not_tested`), save actions known only to
+set up. Three classes leave the result intact:
 a workflow triggered by `pull_request_target` and by no push or pull_request,
 one whose push trigger filters on `tags:` alone (a tag tier; it runs on a head
 that carries a tag), and a job whose `if:` is false on every push and
@@ -89,7 +89,7 @@ cannot evaluate; a step whose `if:` or `${{ }}` expression it cannot evaluate;
 a step that needs a repository secret, declared, inherited or used in `run:` —
 never run here, because a tool run without it falls back to this machine's own
 credentials (`~/.aws`, `gh auth`, `~/.npmrc`); and an action step other than
-checkout, cache, artifact upload/download or a `setup-*` action, so a job whose
+checkout, cache, artifact upload/download or a known setup action, so a job whose
 only gates are a lint action or a local composite is unproven, not setup-only.
 A step whose *inherited* env holds a non-secret `${{ }}` value (a
 workflow-level `REPO: ${{ github.repository }}`) runs with that variable unset,

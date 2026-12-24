@@ -72,10 +72,17 @@ tag (`--all` runs it). `/green` drives it to green without weakening a gate.
 
 Every job and step that did not run is listed: `not tested <job>: <reason>`,
 and in the JSON `not_tested` (`job`, `workflow`, `step`, `reason`, `counts`).
+Only an action known to do nothing but set up is left out of the list
+(`actions/checkout`, `actions/setup-*`, and those `_SETUP_ACTIONS` in
+`ci_local_runner.py` names).
 `counts` is false where the hosted push or pull request run does not execute it
 either (a `pull_request_target` workflow, a tag tier, a job whose `if:` is false
-there), and a `pass` may hold such entries. Any other entry makes the run
-`PARTIAL`, or `NOTHING RAN`. That covers a job for another platform and a
+there), and a `pass` may hold such entries. Any other entry keeps a run of the
+whole gate from a pass: it is `PARTIAL`, `NOTHING RAN`, or a failure. A `--job`
+run is not the whole gate. Its verdict is about the jobs it was given, its
+first line reads `NARROWED`, and the jobs it left out are in `not_tested` and in
+`left_out`, which `guard-pr-create.py` refuses and `land-pr.py` takes only with
+`--allow-narrowed`. The rule covers a job for another platform and a
 workflow only a schedule starts, alone or beside `workflow_dispatch` (`--all` or
 `--job` runs it). Until 2026-12 the first left a pass intact, and the second ran
 on every local gate. A workflow only `workflow_dispatch` or `release` starts
@@ -122,7 +129,7 @@ cannot read, a `runs-on:` or job-level `if:` it cannot evaluate, a step whose `i
 evaluate (a `working-directory: ${{ runner.temp }}` among them), a step that needs a repository
 secret (declared, inherited or in `run:` — never run here, since a tool run
 without it falls back to this machine's own credentials), an action step other
-than checkout, cache, artifacts or `setup-*` (a lint action, a local
+than checkout, cache, artifacts or a known setup action (a lint action, a local
 composite), or a step run without a non-secret `${{ }}` env value it inherits —
 is reported **unproven** and the summary reads `PARTIAL`; a run where no job ran
 reads `NOTHING RAN`. A run step starts where GitHub starts it: its own

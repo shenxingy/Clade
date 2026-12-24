@@ -27,7 +27,7 @@ Usage
 -----
     ci-local.py                 run every job runnable on this machine
     ci-local.py --list          what would run, what would be skipped, and why
-    ci-local.py --job pytest    one job
+    ci-local.py --job pytest    one job; NARROWED, not the whole gate
     ci-local.py --all           also run jobs no push or pull request starts
     ci-local.py --json          machine-readable result, for an automatic fixer
     ci-local.py --repo PATH     another repository
@@ -38,7 +38,7 @@ Usage
     ci-local.py --allow-host-mutation   on a throwaway VM: run skipped-unsafe steps
 
 Every job and step that did not run is listed as `not tested` with its reason
-(`not_tested` in the JSON), never dropped: "nothing ran" and "everything
+(`not_tested` in the JSON), save actions known only to set up: "nothing ran" and "everything
 passed" must not look the same, which is the failure mode two instruments in
 this repository have already shipped.
 
@@ -47,7 +47,7 @@ docker image/system prune, rm -rf of a path outside the checkout, apt-get
 remove — is not run: it is skipped-unsafe (ci_local_runner.host_mutation). A
 pure setup or cleanup step leaves the result intact; a gate step is unproven.
 
-They come in two kinds, and only the first leaves the result intact:
+What did not run is of two kinds, and only the first leaves the result intact:
 
   skipped    the hosted push/PR run does not execute it either (`counts` is
              false in the JSON): a workflow triggered by pull_request_target
@@ -70,7 +70,7 @@ They come in two kinds, and only the first leaves the result intact:
              inherited from job or workflow env, or used in run: — which never
              runs here, because a tool run without it falls back to this
              machine's own credentials; an action step other than checkout,
-             cache, artifact upload/download or a setup-* action (a lint
+             cache, artifact upload/download or a known setup action (a lint
              action, a local composite), so a job whose only gates are actions
              is unproven, not setup-only. A step whose INHERITED env holds a
              non-secret `${{ }}` value runs with that variable unset, and its
@@ -711,31 +711,15 @@ class StepPlan:
 _ALLOW_HOST_MUTATION = False
 
 
-# Actions that prepare the runner or move files, and test nothing: skipping
-# one leaves no lane unproven. Every other action — a lint action, a local
-# composite (`./.github/actions/test`), a test-runner action — is a gate the
-# hosted run executes and this runner does not. Until 2026-11 all of them were
-# "action, not a gate", and a job whose only gate was an action read as a
-# setup-only skip, so a lint lane counted toward a pass it never ran in.
+# Why a step that only prepares the runner (runner.is_setup_action) is skipped.
 _SETUP_ACTION = "action, not a gate"
-_SETUP_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})
-
-
-def is_setup_action(uses: str) -> bool:
-    ref, at, _ = uses.partition("@")
-    if not at:
-        return False      # ./local composite or docker://image: may be anything
-    parts = ref.lower().split("/")
-    if parts[0] == "actions" and len(parts) > 1 and parts[1] in _SETUP_ACTIONS:
-        return True
-    return any(p.startswith("setup-") or p == "action-setup" for p in parts[1:])
 
 
 def plan_step(step: Step) -> StepPlan:
     """What this runner does with one step on the success path, and whether a
     skip leaves the lane unproven or is the same thing GitHub would do."""
     if step.uses and not step.run:
-        if is_setup_action(step.uses):
+        if runner.is_setup_action(step.uses):
             return StepPlan(False, _SETUP_ACTION)
         if step.condition and success_path_if(step.condition) is False:
             return StepPlan(False, f"if: {_scalar(step.condition)[:60]} is false on the success path")
@@ -1462,7 +1446,8 @@ def main() -> int:
         summary += f", {len(missing)} not tested"
     if flaky:
         summary += f", {len(flaky)} step(s) flaky"
-    prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: "}.get(verdict, "")
+    prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: ",
+              "pass": "NARROWED: " if left_out else ""}.get(verdict, "")
     print(f"ci-local: {prefix}{summary}")
     print(f"  {saved}")
     if left_out:

@@ -484,7 +484,7 @@ assert_eq "$RC" "2" "with no flag it exits 2 when nothing failed but a lane is u
 assert_contains "$OUT" "ci-local: PARTIAL:" "and it is the PARTIAL verdict that made it 2, not a usage error"
 OUT="$(lanes --job "Unit Tests")"; RC=$?
 assert_eq "$RC" "0" "it exits 0 when every lane that was asked for is proven"
-assert_contains "$OUT" "ci-local: 1/1 job(s) passed" "a fully proven run has no PARTIAL in its summary"
+assert_contains "$OUT" "ci-local: NARROWED: 1/1 job(s) passed" "a fully proven run has no PARTIAL in its summary"
 assert_lacks "$OUT" "PARTIAL" "not even in the explanation line"
 
 # An explicitly named conditional job runs — but it is still planned in full,
@@ -1442,10 +1442,10 @@ mutation red "a gate action being unproven" \
 mutation red "a job whose gates are actions being unproven" \
   '+ ", ".join(actions)[:120], unproven=True)' '+ ", ".join(actions)[:120])'
 mutation red "only setup actions being setup" \
-  'return any(p.startswith("setup-") or p == "action-setup" for p in parts[1:])' 'return True'
+  'return name in _SETUP_ACTIONS' 'return True'
 mutation red "checkout, cache and artifacts being setup" \
-  '_SETUP_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})' \
-  '_SETUP_ACTIONS: frozenset[str] = frozenset()'
+  '_FILE_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})' \
+  '_FILE_ACTIONS: frozenset[str] = frozenset()'
 mutation red "a local composite never being a setup action" \
   'return False      # ./local composite' 'return True      # ./local composite'
 mutation red "an action off the success path being reasoned" \
