@@ -123,6 +123,23 @@ def runs(holder: dict[str, Any]) -> bool | None:
     return None if mark is None else mark == holder["mark"]
 
 
+def session_in(holder: dict[str, Any]) -> str | None:
+    """The session that runs in this process now, in Claude Code's own words; None when it does not say.
+
+    Claude Code keeps one note per process and changes it at `/clear` and `/resume`. The note is not documented, so
+    it counts only when it names this very process, by number and start.
+    """
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        note = json.loads((home / "sessions" / f"{holder['pid']}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(note, dict) or note.get("procStart") != holder["mark"]:
+        return None
+    named = note.get("sessionId")
+    return f"claude-{named}" if isinstance(named, str) and named else None
+
+
 def claim_state(claim: dict[str, Any] | None) -> str:
     """held, late (the lease is over, the holder still runs), or over (somebody else may take the task)."""
     if not claim:
@@ -172,7 +189,7 @@ class LocalLedger:
                 raise LedgerError(f"the local ledger {self.store} is not JSON: {exc}") from exc
             data.setdefault("schema", "clade.fast-run.ledger/v1")
             data.setdefault("project_id", f"local-{self.project}")
-            for part in ("sessions", "tasks", "plans", "limits"):
+            for part in ("sessions", "processes", "tasks", "plans", "limits"):
                 data.setdefault(part, {})
             yield data
             changed = json.dumps(data, indent=1, sort_keys=True)
@@ -247,11 +264,26 @@ class LocalLedger:
             raise LedgerError(f"no task {task_id} in the local ledger")
         return task
 
+    def _speaks(self, data: dict[str, Any], session: str) -> None:
+        """Refuse a command of a session that is no longer in its process. A process has one session at a time, but
+        `/clear` leaves the commands of the one before running, a `next --wait` too, and they must take nothing from
+        the one that came after. Claude Code says which is there; where it does not, it is the last that came."""
+        came = data["processes"].setdefault(" ".join(str(part) for part in self.holder.values()), [])
+        here = session_in(self.holder)
+        if here not in (None, session):
+            raise LedgerError(f"{here} runs in this window now; nothing was changed for {session}")
+        if here is None and session in came[:-1]:
+            raise LedgerError(f"{came[-1]} runs in this window now; nothing was changed for {session}. "
+                              f"If that session came back with /resume, add --session {session}")
+        came[:] = [other for other in came if other != session] + [session]
+
     def _actor(self, data: dict[str, Any], session: str) -> str:
         """The session behind a write. Each one is a sign of life, so it renews what the session holds, and a
         session resumed in a new process holds it from there on."""
         if session not in data["sessions"]:
             raise LedgerError("session belongs to a different project")
+        if self.holder:
+            self._speaks(data, session)
         for task in data["tasks"].values():
             for kind in ("clade_claim", "clade_reviewer"):
                 claim = task["metadata"].get(kind)
@@ -262,7 +294,7 @@ class LocalLedger:
                         record_process(claim, self.holder)
                     claim["expires_at"] = (_utc() + timedelta(minutes=claim["minutes"])).isoformat()
                 elif self.holder and self.holder.items() <= claim.items():
-                    # A process has one session at a time, so this one took the other's place (/clear, /resume).
+                    # The other one was in this process before (/clear, /resume).
                     record_process(claim, {})
                     claim["expires_at"] = _now()
         return session

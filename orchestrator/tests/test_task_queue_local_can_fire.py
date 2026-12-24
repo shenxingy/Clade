@@ -22,6 +22,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 SOURCES = {"queue": REPO / "configs" / "scripts" / "task_ledger.py",
            "command": REPO / "configs" / "skills" / "tasks" / "scripts" / "tasks.py"}
@@ -62,6 +64,23 @@ MUTATIONS: list[tuple[str, str, str, str, str]] = [
     ("a process has one session at a time", "queue", "                elif self.holder and self.holder.items() <= claim.items():\n",
      "                elif False:\n", "same_window"),
     ("another process is another window", "queue", "self.holder.items() <= claim.items()", "True", "same_window"),
+    ("a command left behind is refused, in Claude Code's words", "queue", "        if here not in (None, session):\n",
+     "        if False:\n", "never_used_the_queue"),
+    ("a command left behind is refused, by who came last", "queue", "        if here is None and session in came[:-1]:\n",
+     "        if False:\n", "cleared_session_left_running"),
+    ("Claude Code's word goes before who came last", "queue", "if here is None and session in came[:-1]:",
+     "if session in came[:-1]:", "comes_back_into_its_window"),
+    ("the last that came is kept as the last", "queue",
+     "came[:] = [other for other in came if other != session] + [session]", "came.append(session)", "late_command_of_the_session_before"),
+    ("each command says who speaks", "queue", "            self._speaks(data, session)\n", "            pass\n",
+     "late_command_of_the_session_before"),
+    ("a note about an earlier process is not used", "queue", ' or note.get("procStart") != holder["mark"]', "",
+     "note_about_another_process"),
+    ("a note that names nobody is not used", "queue", ' if isinstance(named, str) and named else None', "",
+     "note_about_another_process"),
+    ("a damaged note is not used", "queue", "    except (OSError, ValueError):\n        return None\n    if not isinstance(note",
+     "    except OSError:\n        return None\n    if not isinstance(note", "unreadable_note"),
+    ("a note of another shape is not used", "queue", "not isinstance(note, dict) or ", "", "unreadable_note"),
     # ─── The next task ───
     ("only a ready or abandoned task can be claimed", "queue",
      '                if not self._ready(task, data["tasks"]):\n', "                if False:\n", "not_ready_cannot_be_claimed"),
@@ -211,7 +230,11 @@ def test_an_unmutated_copy_passes_through_the_override(tmp_path):
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-1000:]
 
 
-def test_removing_a_queue_guard_turns_the_test_that_claims_it_red():
+PARTS = 4      # side by side under pytest -n
+
+
+@pytest.mark.parametrize("part", range(PARTS))
+def test_removing_a_queue_guard_turns_the_test_that_claims_it_red(part):
     texts = {which: source.read_text(encoding="utf-8") for which, source in SOURCES.items()}
     unanchored = [name for name, which, old, _, _ in MUTATIONS if texts[which].count(old) != 1]
     assert not unanchored, (
@@ -223,8 +246,8 @@ def test_removing_a_queue_guard_turns_the_test_that_claims_it_red():
             i, (name, which, old, new, only) = item
             return name, _run(_copy(Path(tmp), f"m{i}", **{which: texts[which].replace(old, new, 1)}), only)
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            results = list(pool.map(one, enumerate(MUTATIONS)))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(one, enumerate(MUTATIONS[part::PARTS])))
 
     # 1 is "a test failed"; 5 is "no test has that name", which must not pass for red.
     nothing_ran = [name for name, result in results if result.returncode not in (0, 1)]

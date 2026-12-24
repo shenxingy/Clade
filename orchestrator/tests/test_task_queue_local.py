@@ -24,7 +24,16 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCRIPT = os.environ.get("CLADE_TASKS_SCRIPT") or str(_REPO / "configs" / "skills" / "tasks" / "scripts" / "tasks.py")
-_OWN = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID")
+_OWN = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID")
+
+
+def started(pid: int) -> str:
+    """When a process started, in the words of the system."""
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        return stat.read_text().rpartition(")")[2].split()[19]
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=True,
+                          env={**os.environ, "LC_ALL": "C"}).stdout.strip()
 
 
 class Session:
@@ -50,7 +59,16 @@ class Session:
         if self.runtime == "codex":
             return {"CODEX_THREAD_ID": self.name}
         assert self.process
-        return {"CLAUDE_CODE_SESSION_ID": self.name, "CLAUDE_PID": str(self.process.pid)}
+        return {"CLAUDE_CODE_SESSION_ID": self.name, "CLAUDE_PID": str(self.process.pid),
+                "CLAUDE_CONFIG_DIR": str(self.queue.claude)}
+
+    def is_in_the_window(self, **changes: object) -> None:
+        """Claude Code writes down which session its process runs now, as it does after /clear and /resume."""
+        assert self.process
+        pid = self.process.pid
+        entry = {"pid": pid, "procStart": started(pid), "sessionId": self.name, **changes}
+        (self.queue.claude / "sessions").mkdir(parents=True, exist_ok=True)
+        (self.queue.claude / "sessions" / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8")
 
     def run(self, *arguments: str) -> subprocess.CompletedProcess:
         return self.queue.run(*arguments, env=self.env())
@@ -78,7 +96,7 @@ class Queue:
     """A clone with a local queue."""
 
     def __init__(self, root: Path):
-        self.repo = root / "clone"
+        self.repo, self.claude = root / "clone", root / "claude"
         self.repo.mkdir()
         self.started: list[subprocess.Popen] = []
         self.git("init", "-q", "-b", "main")
@@ -403,12 +421,102 @@ def test_a_new_session_in_the_same_window_takes_over_from_the_one_before(queue):
     a, b = Session(queue, "a"), Session(queue, "b")
     a.takes()
     b.takes()
-    after = Session(queue, "after-clear")
-    after.process = a.process
-    task = after.does("next")["task"]
+    task = follows(a, "after-clear").does("next")["task"]
     assert (task["title"], task["had_before"]["session"]) == ("one", a.id)
-    assert "stop working on it" in a.refused("heartbeat", queue.id("one"))
+    assert "nothing was changed" in a.refused("heartbeat", queue.id("one"))
     assert queue.tasks()["two"]["claim"] == "held", "b runs in a process of its own"
+
+
+def follows(before: Session, name: str) -> Session:
+    """Another session in the window of this one."""
+    after = Session(before.queue, name)
+    after.process = before.process
+    return after
+
+
+@pytest.mark.parametrize("claude_code_says_so", (True, False))
+def test_what_a_cleared_session_left_running_takes_nothing(queue, claude_code_says_so):
+    """`next --wait` runs on after /clear, under the name of the session that is no longer there."""
+    a = Session(queue, "a")
+    waiting = waits(a, "40")
+    time.sleep(1.5)
+    after = follows(a, "after-clear")
+    if claude_code_says_so:
+        after.is_in_the_window()
+    else:
+        assert after.takes() is None
+    one = queue.add("one")
+    assert after.takes() == "one"
+    out, error = waiting.communicate(timeout=30)
+    assert out == "" and f"{after.id} runs in this window now" in error
+    assert after.does("heartbeat", one)["task"]["claim"] == "held"
+
+
+def test_a_waiting_command_ends_though_the_new_session_never_used_the_queue(queue):
+    a = Session(queue, "a")
+    a.is_in_the_window()
+    waiting = waits(a, "40")
+    time.sleep(1.5)
+    follows(a, "after-clear").is_in_the_window()
+    queue.add("one")
+    assert "runs in this window now" in waiting.communicate(timeout=30)[1]
+    assert queue.tasks()["one"]["state"] == "open"
+
+
+def test_a_late_command_of_the_session_before_changes_nothing(queue):
+    one = queue.add("one")
+    a = Session(queue, "a")
+    a.takes()
+    after = follows(a, "after-clear")
+    assert after.takes() == "one"
+    for late in (("heartbeat", one), ("next",), ("claim", one), ("release", one, "--reason", "done")):
+        assert f"nothing was changed for {a.id}" in a.refused(*late)
+    for _ in range(3):
+        assert after.does("heartbeat", one)["task"]["assignee"] == after.id
+
+
+def test_a_session_that_comes_back_into_its_window_goes_on(queue):
+    """/clear, then /resume: Claude Code names the session that is there."""
+    one = queue.add("one")
+    a = Session(queue, "a")
+    a.takes()
+    after = follows(a, "after-clear")
+    after.is_in_the_window()
+    after.takes()
+    a.is_in_the_window()
+    assert a.takes() == "one"
+    assert "runs in this window now" in after.refused("heartbeat", one)
+    after.is_in_the_window()
+    assert after.takes() == "one", "and back once more"
+
+
+def test_without_claude_codes_word_a_session_that_comes_back_names_itself(queue):
+    one = queue.add("one")
+    a = Session(queue, "a")
+    a.takes()
+    after = follows(a, "after-clear")
+    after.takes()
+    assert f"--session {a.id}" in a.refused("next")
+    assert json.loads(queue.run("release", one, "--session", a.id, "--holder", after.id, "--reason", "I am back").stdout)
+    assert json.loads(queue.run("next", "--session", a.id).stdout)["task"]["title"] == "one"
+
+
+@pytest.mark.parametrize("entry", ({"procStart": "1"}, {"procStart": None}, {"sessionId": None}, {"sessionId": 7}))
+def test_a_note_about_another_process_says_nothing(queue, entry):
+    queue.add("one")
+    a = Session(queue, "a")
+    Session.is_in_the_window(a, **{"sessionId": "somebody", **entry})
+    assert a.takes() == "one"
+
+
+@pytest.mark.parametrize("text", ("", "{", "[]", "7"))
+def test_an_unreadable_note_says_nothing(queue, text):
+    queue.add("one")
+    a = Session(queue, "a")
+    a.is_in_the_window()
+    assert a.process
+    (queue.claude / "sessions" / f"{a.process.pid}.json").write_text(text, encoding="utf-8")
+    assert a.takes() == "one"
 
 
 def test_a_session_named_by_hand_is_not_judged_by_its_old_process(queue):
