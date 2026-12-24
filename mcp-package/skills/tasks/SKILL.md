@@ -1,20 +1,23 @@
 ---
 name: tasks
-description: Coordinate dependency-aware project tasks across independent Codex, Claude Code, Kimi and human sessions using Beads. Use for shared plans, claiming work, task handoffs, acceptance and agent monitoring snapshots.
+description: Coordinate dependency-aware project tasks across independent Codex, Claude Code, Kimi and human sessions, through a queue in this clone or a Beads service. Use for shared plans, claiming work or taking the next task, limits on unfinished work, task handoffs, acceptance and agent monitoring snapshots.
 ---
 
 # Shared tasks
 
 Run the workflow in `prompt.md` using this skill's `scripts/tasks.py`.
-Beads holds task state; Git holds code; Markdown explains decisions and context.
-The helper does not launch agents or models. Each runtime uses it directly.
+The bound queue holds task state; Git holds code; Markdown explains decisions and
+context. The helper does not launch agents or models. Each runtime uses it directly.
 
-- For first setup or moving to a server, read [service setup](references/service.md).
+- All sessions on this machine: [a local queue](references/local-queue.md), one
+  command and no service. It also hands out the next task, waits for one, ends
+  the claim of a session that is gone, and limits unfinished work.
+- Several machines or people: [the Beads service](references/service.md).
 - For planning, use [the plan example](references/plan.json).
 - For Web monitoring integration, read [the observation contract](references/monitoring.md).
 
 Use one live backend per project. Give each independent execution a fresh
-session ID. Readiness and claims come from Beads; a Markdown checkbox, local
+session ID. Readiness and claims come from the queue; a Markdown checkbox, local
 Git branch or old handoff is not a current ownership grant.
 
 Task acceptance and Git publication are separate. Preserve existing repository

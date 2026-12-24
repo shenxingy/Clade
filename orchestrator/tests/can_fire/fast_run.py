@@ -25,6 +25,9 @@ by the dispatcher (scope, a clean tree, the task's own verify command, the
 repository gate) rather than by the worker's word, a stalled or rate-limited
 worker is moved on without a human, and a BLOCKED report stops for one.
 
+The local ledger's own guards (a claim, an acceptance) are in task_ledger.py,
+which `/tasks` shares; test_task_queue_local_can_fire.py removes them.
+
 Not mutated, and why: the systemd scope and MemoryMax fuse (the self-test runs
 without systemd so it can run anywhere; job_lifecycle checks a scope only where
 a user manager answers), the SIGKILL ten seconds after SIGTERM (timing; every
@@ -461,16 +464,6 @@ MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
          "False and any("),
     ],
     LEDGER: [
-        ("a held or unready task cannot be claimed",
-         '                if not self._ready(task, data["tasks"]):\n'
-         '                    raise LedgerError("task is not ready or another session holds it; no claim granted")',
-         '                if False:\n'
-         '                    raise LedgerError("task is not ready or another session holds it; no claim granted")'),
-        ("acceptance comes from a session other than the worker's",
-         '            if actor == holder:\n'
-         '                raise LedgerError("accept from a separate reviewing session or human session")',
-         '            if False:\n'
-         '                raise LedgerError("accept from a separate reviewing session or human session")'),
         ("abandoning a run twice keeps the first record",
          "    existing = run_abandoned(run_dir)\n    if existing is not None:\n        return existing, False",
          "    existing = run_abandoned(run_dir)\n    if False:\n        return existing, False"),
@@ -692,8 +685,6 @@ ONLY: dict[str, dict[str, tuple[str, ...]]] = {
         'an owns entry is a literal relative path, never one outside the repository': ('unblock_adds_a_file_to_a_task',),
     },
     LEDGER: {
-        'a held or unready task cannot be claimed': ('ledger_guards',),
-        "acceptance comes from a session other than the worker's": ('ledger_guards',),
         'abandoning a run twice keeps the first record': ('abandon_releases_a_stopped_runs_files',),
     },
     CLI: {

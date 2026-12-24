@@ -172,6 +172,12 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     ("nonsense is not health", "    if not (cores and load and disk):\n        raise NotMeasured",
      "    if not (cores and load and disk):\n        return Host(name, 0, None, 0, [])\n        raise NotMeasured",
      "answers_nonsense"),
+    # ─── The task queue ───
+    ("a queue in Beads is not read", 'if binding.get("backend") != "local" or not', "if not", "local_task_queue"),
+    ("a task of a session that is gone is counted", 'if t["claim"] == "over"', 'if t["claim"] == "never"', "local_task_queue"),
+    ("a task somebody reads is not without a reader", '(not t["reviewer"] or', "(True or", "local_task_queue"),
+    ("a reader that is gone is no reader", ' or t["reviewer"]["state"] == "over"', "", "local_task_queue"),
+    ("a full stage is said", "'  FULL: ' + row.full if row.full else ''", "''", "local_task_queue"),
     # ─── Config ───
     ("an unknown key is refused", "        if key not in known:\n", "        if False:\n", "cannot_be_followed"),
     ("true is not a number", "if isinstance(value, bool) or not", "if not", "cannot_be_followed"),
@@ -190,7 +196,8 @@ def _run(script: Path, only: str) -> subprocess.CompletedProcess:
 def _copy(tmp: Path, name: str, text: str) -> Path:
     directory = tmp / name
     directory.mkdir()
-    (directory / "transcripts.py").write_bytes((SOURCE.parent / "transcripts.py").read_bytes())
+    for beside in ("transcripts.py", "task_ledger.py"):
+        (directory / beside).write_bytes((SOURCE.parent / beside).read_bytes())
     script = directory / "agent-patrol.py"
     script.write_text(text, encoding="utf-8")
     return script

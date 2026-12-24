@@ -1,6 +1,6 @@
 ---
 name: tasks
-description: "Coordinate dependency-aware project tasks across independent Codex, Claude Code, Kimi and human sessions using Beads. Use for shared plans, claiming work, task handoffs, acceptance and agent monitoring snapshots."
+description: "Coordinate dependency-aware project tasks across independent Codex, Claude Code, Kimi and human sessions, through a queue in this clone or a Beads service. Use for shared plans, claiming work or taking the next task, limits on unfinished work, task handoffs, acceptance and agent monitoring snapshots."
 ---
 
 # Clade for Codex
@@ -37,12 +37,18 @@ completion-status: DONE | DONE_WITH_CONCERNS | BLOCKED
 Resolve this skill's `scripts/tasks.py` as TASKS_PY. Use the current Python
 interpreter; no nested model CLI or MCP execution bridge is needed.
 Global `--repo` and `--timeout` arguments go before the subcommand. All output
-is JSON. Exit 2 means failure, not an empty queue.
+but `board`'s is JSON. Exit 2 means failure, not an empty queue.
 
 ## Connect and identify
 
-First run `snapshot`. If this repository has no binding, follow
-`references/service.md`. A binding is private and lives in the Git common
+First run `snapshot`. If this repository has no binding, start a local queue
+(`bind --local`) when all sessions run on this machine, or follow
+`references/service.md` when they do not. **`"source": "local"` in the snapshot:
+read `references/local-queue.md` and work by it. It replaces the parts on
+identity, claiming, heartbeat and crashed holders below; the rest holds for
+both.** The other sections describe a Beads binding.
+
+A binding is private and lives in the Git common
 directory: every worktree shares it. Each separate clone must bind explicitly
 to a workspace targeting the same live project database. The operator supplies
 the expected project ID. Credentials and service addresses stay outside Git.
@@ -146,7 +152,7 @@ If acceptance requires merged code, verify that through delivery before acceptin
 ## Observe
 
 `snapshot`, `ready`, `show TASK_ID` and `history TASK_ID` use strict read-only
-Beads calls. `snapshot` carries project/task/session/parent identity, progress
+Beads calls (a local queue has `board` too, the same on one screen). `snapshot` carries project/task/session/parent identity, progress
 states, heartbeat observations and commit/delivery links. It omits private
 workspace and connection configuration. Report unavailable/stale observations
 honestly; do not equate missing heartbeat with a dead agent.
@@ -159,15 +165,18 @@ Finish with the actual task IDs, state and verification evidence. Follow
 # Shared tasks
 
 Run the workflow in `prompt.md` using this skill's `scripts/tasks.py`.
-Beads holds task state; Git holds code; Markdown explains decisions and context.
-The helper does not launch agents or models. Each runtime uses it directly.
+The bound queue holds task state; Git holds code; Markdown explains decisions and
+context. The helper does not launch agents or models. Each runtime uses it directly.
 
-- For first setup or moving to a server, read [service setup](references/service.md).
+- All sessions on this machine: [a local queue](references/local-queue.md), one
+  command and no service. It also hands out the next task, waits for one, ends
+  the claim of a session that is gone, and limits unfinished work.
+- Several machines or people: [the Beads service](references/service.md).
 - For planning, use [the plan example](references/plan.json).
 - For Web monitoring integration, read [the observation contract](references/monitoring.md).
 
 Use one live backend per project. Give each independent execution a fresh
-session ID. Readiness and claims come from Beads; a Markdown checkbox, local
+session ID. Readiness and claims come from the queue; a Markdown checkbox, local
 Git branch or old handoff is not a current ownership grant.
 
 Task acceptance and Git publication are separate. Preserve existing repository

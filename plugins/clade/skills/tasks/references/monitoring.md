@@ -2,7 +2,8 @@
 
 The existing Web Orchestrator remains dormant and preserved. The next intended
 role is a monitor of work performed by native sessions and their child agents.
-Beads remains authoritative for task ownership and dependencies; delivery
+The bound queue (Beads, or the local file) remains authoritative for task
+ownership and dependencies; delivery
 remains authoritative for Git evidence. Do not copy tasks into the old SQLite
 queue or revive automatic dispatch merely to display status.
 
@@ -15,8 +16,12 @@ queue or revive automatic dispatch merely to display status.
 - session metadata: `session_id`, runtime, `parent_session_id`, started time;
 - submitted commit SHA and optional delivery ID, plus handoff context.
 
+A local queue adds `counts` per stage, `limits`, `full` (why nothing new is
+handed out) and, per task, `claim` (`held`, `late`, `over`), `since`, `reviewer`,
+`landed` and `had_before`.
+
 States are `open`, `in_progress`, `submitted`, `accepted`, or another explicit
-Beads status. A task with stored `open` status is runnable only if its ID is in
+status (Beads' own; `dropped` in a local queue). A task with stored `open` status is runnable only if its ID is in
 `ready_task_ids`. Readiness and the task list are sequential database reads, not
 an atomic snapshot: a monitor should tolerate brief differences and refresh.
 Claim always rechecks readiness in a transaction, irrespective of this view.

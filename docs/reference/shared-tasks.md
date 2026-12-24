@@ -1,18 +1,30 @@
 # Shared project tasks
 
 `/tasks` (Codex: `$clade:tasks`) coordinates native Codex, Claude Code, Kimi and
-human work through one Beads project database. It adds dependency-aware plans,
-atomic ready-task claims, explicit session handoffs, and review before downstream
-tasks become ready. It does not start model sessions or replace Git delivery.
+human work through one queue. It adds dependency-aware plans, atomic ready-task
+claims, explicit session handoffs, and review before downstream tasks become
+ready. It does not start model sessions or replace Git delivery.
+
+A clone is bound to one of two:
+
+| | Local queue | Beads |
+|---|---|---|
+| For | all sessions on one machine | several machines or people |
+| Start | `tasks.py bind --local` | a Beads and Dolt service, then `bind --workspace` |
+| Kept in | one file in the Git common directory | a database with backups |
+| Next task handed out, with waiting | yes | no: `ready`, then `claim` |
+| Claim of a session that is gone | ends by itself | an operator reassigns it |
+| Limits on unfinished work, `board` | yes | no |
 
 The canonical implementation and workflow are in
 [`configs/skills/tasks`](../../configs/skills/tasks/SKILL.md). Use the
+[local queue guide](../../configs/skills/tasks/references/local-queue.md) or the
 [service guide](../../configs/skills/tasks/references/service.md) for setup and
 the [plan example](../../configs/skills/tasks/references/plan.json) for decomposition.
 
 ## Decisions
 
-- Task truth is Beads; Git stores code and delivery evidence. Markdown stores
+- Task truth is the bound queue; Git stores code and delivery evidence. Markdown stores
   explanations and handoff context, not distributed ownership locks.
 - Pin Beads 1.3.1 / Dolt 2.2.0 and explicit external server mode. The released
   proxied default rejects strict read-only calls, so it is not used for monitoring.
@@ -22,8 +34,15 @@ the [plan example](../../configs/skills/tasks/references/plan.json) for decompos
   revisions of one plan ID cannot both commit, even with disjoint task keys.
 - Submission remains blocked pending review. A unique review holder per
   submission fences stale reviews, including return/resubmit races by one worker.
-- No automatic reclaim in this version. Humans and interrupted agents require
+- No automatic reclaim in Beads. Humans and interrupted agents require
   deliberate handoff/recovery with preserved code.
+- The local queue does reclaim, because it can see more: a claim records the
+  session's process, so it ends when that process has ended and never while it
+  runs. Where no process is known, the lease decides (120 minutes). In one fleet
+  of 106 sessions, 6 of 4,714 quiet stretches in which a session's own work still
+  ran lasted that long. The former holder's submission is then refused.
+- The local queue is the same state machine as fast-run's own ledger
+  (`configs/scripts/task_ledger.py`), not a second one.
 - Plans validate file/directory overlap within their own dependency graph.
   Cross-plan ownership and real CPU/GPU admission remain separate coordination
   responsibilities. There is no claim of a global filesystem/resource lock.

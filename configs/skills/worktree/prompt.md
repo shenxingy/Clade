@@ -9,7 +9,7 @@ and the current runtime surface overlay.
   snapshots and non-overlapping delivery units.
 - Do not write tracked `TASK.md` or other Clade bookkeeping into an arbitrary
   repository. Delivery ownership lives in Git-common state; shared task
-  ownership and dependencies live in the bound Beads service when `/tasks` is used.
+  ownership and dependencies live in the queue `/tasks` is bound to.
 - Completion publishes/reviews through repository policy; it does not locally
   merge every worktree into whichever branch happens to be active.
 - Remove only a worktree and branch owned by the selected terminal delivery.

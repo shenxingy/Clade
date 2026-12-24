@@ -305,6 +305,7 @@ DECLARED_RESOURCES = {
             "fast_run_selftest.py",
             "fast_run_selftest_base.py",
             "fast_run_selftest_runs.py",
+            "task_ledger.py",
             "ci-local.py",
             "ci_local_runner.py",
             "ci_local_triggers.py",
@@ -341,6 +342,18 @@ DECLARED_RESOURCES = {
         (
             REPO_ROOT / "configs" / "scripts" / "transcripts.py",
             Path("scripts/transcripts.py"),
+        ),
+        # It counts a repository's local task queue through this module.
+        (
+            REPO_ROOT / "configs" / "scripts" / "task_ledger.py",
+            Path("scripts/task_ledger.py"),
+        ),
+    ),
+    # The local queue behind `bind --local`; tasks.py looks for it beside itself first.
+    "tasks": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "task_ledger.py",
+            Path("scripts/task_ledger.py"),
         ),
     ),
     "retro": (

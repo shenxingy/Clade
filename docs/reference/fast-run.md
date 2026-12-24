@@ -321,7 +321,9 @@ worktree of the repository:
 
 With `--ledger auto` a repository bound to Beads through `/tasks` gets its
 tasks, claims, handoffs and acceptances there, so other sessions see them; any
-other repository gets the local ledger, which applies the same guards.
+other repository gets the local ledger, which applies the same guards. That
+includes a repository with a local `/tasks` queue (`bind --local`): the queue
+hands any ready task to whoever asks, and a run's tasks belong to its dispatcher.
 
 ## Giving a run up
 
