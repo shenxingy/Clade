@@ -4,7 +4,7 @@ date: 2026-12-24
 review_date: 2027-03-24
 status: integrated
 summary: >
-  One leader ran about a hundred agent sessions for two days, by hand, with
+  One leader ran about a hundred agent sessions for 30 hours, by hand, with
   Clade's tools. Measured from transcripts and Git: the sessions did not lack
   work or diligence. Finished work waited, and stopped sessions stood unseen.
   Published systems that run many agents put the hand-out, the limits and the
@@ -35,7 +35,7 @@ came last.
 
 ## What we measured
 
-One fleet, two days in December 2026: 96 Claude Code sessions, 526 session hours,
+One fleet, 30 hours in December 2026: 96 Claude Code sessions, 526 session hours,
 one leading session, one machine, several repositories. States were derived from
 transcripts; Codex sessions are not in the shares. A second reader recomputed
 eight of the numbers from the raw sources and corrected five of them.
@@ -89,7 +89,7 @@ last column is our inference.
 
 | Source | What it says | Kind | What we take from it |
 |---|---|---|---|
-| [Anthropic, Scaling agents](https://www.anthropic.com/institute/scaling-agents) | 14 internal tests: the return on a larger team ran from 0.38 to 0.91, by task | published | the shared resource sets the speed |
+| [Anthropic, Scaling agents](https://www.anthropic.com/institute/scaling-agents) | 14 internal tests: a team scaling factor of 0.38 to 0.91, by task. By the page's formula twice the agents then work 1.3 to 1.9 times as fast | published | the shared resource sets the speed |
 | same | a team invented its own paperwork: 61,435 permission requests in a day and 11 more agents to handle them | published, one incident | take rules away as well |
 | same | the median employee of its research team peaked at about 10 agents at once, the top tenth at 50 or more | published | a hundred under one leader is far outside |
 | [Anthropic, code review](https://claude.dev/blog/solving-code-review-at-anthropic/) | mean reviews to pass fell from 2.08 to 1.32 after several changes together, among them a cap of three rounds, after which the author is asked to reconsider | published; the share of each change is not | the rounds rule in `/review-pr` |
