@@ -95,7 +95,8 @@ and answers nothing. Report its blocks in its order, and say what each asks for:
   `FULL` names the stage to clear before anything new is started.
 - Repeat every **NOT MEASURED** line. A source that failed is not a zero.
 
-This view may be longer than 20 lines. Answer a dialog, resume a session or
+What to do about it, for whoever leads: `docs/reference/leading-many-sessions.md`
+in the Clade repository. This view may be longer than 20 lines. Answer a dialog, resume a session or
 hand out work only when the user asked for that, not as part of the patrol.
 
 ## Completion

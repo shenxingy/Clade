@@ -1541,6 +1541,14 @@ and the reviews of the units the sweep closed. Each item names its evidence.
   58: `Max iterations` was missing from the output while
   `logs/loop-empty/last-progress` recorded `Exit: max_iterations`. Green on rerun;
   the first failure is unexplained. Seen gating #292.
+- [ ] **Evidence** 🔵 **`parallel: the second task's merge conflicts and is re-run`
+  failed once, then passed (FLAKY).** `tests/test-loop.sh`, 2026-12-24, gating #493
+  with all jobs at once: neither `Re-running 1 conflicting tasks serially` nor a
+  worker in the main checkout. It did not come back in 57 runs of the `parallel`
+  group (12 at once, load 25) or in 1,603 runs of that one case (16 at once, 0.7 s
+  each, so its 60 s limit is far). Unexplained. The check does not print what
+  `run-tasks-parallel.sh` said, and the runner sends the errors of its own `git add`
+  and `git commit` to `/dev/null`; print both on failure before changing anything else.
 
 **Worktrees and branches** (left open by #306-#308, 2026-11-27)
 
@@ -1598,6 +1606,11 @@ Left out of it on purpose:
   parity.** Both start workers from inside a chat. Retire them only after a
   real run (the end-to-end item below) has done what each one does, and move
   their routing phrases to fast-run in the same change.
+  **2026-12-24, one operator's session files of about a month:** `batch-tasks` was
+  not called once, `codex-orchestrate` a few times, `/fast-run` several times as
+  often. That is one machine and says nothing about other users. Still to show:
+  a run that starts from a TODO.md, and a place in fast-run for the one thing only
+  `codex-orchestrate` has, telling a running Codex worker something new.
 - [ ] **Owner** 🟡 **An end-to-end run on a real GitHub repository.** The 2026-11-28 run
   used the real claude, codex and kimi CLIs and the real `ci-local.py`, but the
   self-test's fakes for `gh` and `land-pr.py`, against a bare local remote. Run
