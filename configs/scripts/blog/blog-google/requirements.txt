@@ -15,4 +15,6 @@ requests>=2.32.4,<3.0.0
 
 # Report generation (optional - graceful fallback if unavailable)
 matplotlib>=3.8.0,<4.0.0
-weasyprint>=61.0,<70.0
+# WeasyPrint also accepts older Pillow releases. Require Python 3.11+.
+Pillow>=13.0.0,<14.0.0
+weasyprint>=70.0,<71.0
