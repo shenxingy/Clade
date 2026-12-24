@@ -143,6 +143,7 @@ class Tail:
     wakes_at: float | None = None                       # when it planned to go on by itself
     name: str = ""                                      # the session's own name, when it has one
     scripted: bool = False                              # started by a program, not in a window
+    damaged: bool = False                               # a line in the part that was read is no record
 
 
 def epoch(stamp: object) -> float | None:
@@ -246,6 +247,9 @@ def read_tail(records: Iterable[dict[str, Any]]) -> Tail:
         tail.scripted = tail.scripted or str(record.get("entrypoint") or "").startswith("sdk")
         if record.get("isSidechain") or record.get("isCompactSummary") or record.get("isMeta"):
             continue
+        if record is DAMAGED:
+            tail.damaged = True
+            continue
         if kind == "api-request":
             tail.retries += 1
             continue
@@ -315,6 +319,11 @@ def _fold_assistant(record: dict[str, Any], at: float | None, tail: Tail, calls:
     tail.turn_open, tail.turn_ended = (False, at) if over else (True, None)
 
 
+# Stands in the place of a line that is no record. It can have been anything, also the start of a turn or of a job, so
+# nothing that comes later makes up for it: the state stays unknown for as long as the line is in the part that is read.
+DAMAGED: dict[str, Any] = {"type": "damaged"}
+
+
 def tail_records(path: Path, max_bytes: int) -> Iterable[dict[str, Any]]:
     """The JSON records in the last ``max_bytes`` of a transcript, the first cut line left out."""
 
@@ -322,20 +331,22 @@ def tail_records(path: Path, max_bytes: int) -> Iterable[dict[str, Any]]:
         size = handle.seek(0, os.SEEK_END)
         handle.seek(max(0, size - max_bytes))
         data = handle.read()
-    lines = data.split(b"\n")
-    for line in lines[1:] if size > max_bytes else lines:
+    cut, *lines = data.split(b"\n") if size > max_bytes else [b"", *data.split(b"\n")]
+    if cut and not any(lines):
+        yield DAMAGED                               # one line longer than the part that is read
+    for line in filter(None, lines):
         try:
             record = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(record, dict):
-            yield record
+            record = None
+        yield record if isinstance(record, dict) else DAMAGED
 
 
 # ─── From a tail to a state ─────────────────────────────────────────────────
 
 
 STOPPED = "stopped in the middle of its turn"
+UNREADABLE = "a line of its transcript cannot be read"
 
 
 def says_finished(finished: re.Pattern[str] | None, message: str) -> bool:
@@ -343,10 +354,9 @@ def says_finished(finished: re.Pattern[str] | None, message: str) -> bool:
 
 
 def idle_doubt(tail: Tail) -> str:
-    """What the transcript of an idle session shows that does not go with a finished turn, or ""."""
+    """What in the transcript contradicts that the session is idle, or "". The list is read before the transcripts,
+    so a turn can have begun in between; and a session that may be at work is not one to give work or to close."""
 
-    if tail.stopped:
-        return STOPPED
     if tail.turn_open:
         return "Claude Code says idle, its transcript shows a turn without an end"
     if tail.jobs:
@@ -362,6 +372,8 @@ def classify(status: str, waiting_for: str, tail: Tail | None, now: float, quiet
         return ASKS, tail.last_event if tail else None, waiting_for or "an answer"
     if tail is None:
         return UNKNOWN, None, f"Claude Code says {status or 'nothing'}; its transcript was not found"
+    if tail.damaged:
+        return UNKNOWN, tail.last_event, f"Claude Code says {status or 'nothing'}; {UNREADABLE}"
     if status == "idle":
         since = tail.turn_ended or tail.last_event
         if tail.api_error:
@@ -369,8 +381,11 @@ def classify(status: str, waiting_for: str, tail: Tail | None, now: float, quiet
             return (LIMIT if limit else CUT_OFF), since, first_line(tail.api_error, 70)
         if tail.wakes_at and tail.wakes_at > now:
             return OWN_JOB, since, f"wakes by itself at {datetime.datetime.fromtimestamp(tail.wakes_at):%H:%M}"
-        doubt = idle_doubt(tail)
-        return (FINISHED if not doubt and says_finished(finished, tail.closing) else FREE), since, doubt
+        if doubt := idle_doubt(tail):
+            return UNKNOWN, tail.last_event, doubt
+        if tail.stopped:
+            return FREE, since, STOPPED
+        return (FINISHED if says_finished(finished, tail.closing) else FREE), since, ""
     if not tail.turn_open:
         names = [what for what, _ in tail.jobs or []]
         more = f" and {len(names) - 1} more" if len(names) > 1 else ""
@@ -422,7 +437,7 @@ def config_dirs() -> list[Path]:
     return list(seen.values())
 
 
-def parse_agents(output: str) -> list[dict[str, Any]]:
+def parse_agents(output: str) -> list[Any]:
     """The array `claude agents --json` prints. A wrapper around `claude` may print lines before it."""
 
     start = re.search(r"^\[", output, re.M)
@@ -432,7 +447,7 @@ def parse_agents(output: str) -> list[dict[str, Any]]:
         listed = None
     if not isinstance(listed, list):
         raise NotMeasured("claude agents --json printed no JSON array")
-    return [entry for entry in listed if isinstance(entry, dict)]
+    return listed
 
 
 def tmux_windows() -> dict[int, str]:
@@ -456,9 +471,19 @@ def tmux_windows() -> dict[int, str]:
     return where
 
 
+def names_session(session_id: object) -> bool:
+    """Whether this can be the name of a transcript, by which a live session is told from one that ended."""
+
+    return isinstance(session_id, str) and re.fullmatch(r"[\w-]+", session_id) is not None
+
+
 def claude_sessions(config: Path, options: argparse.Namespace, windows: dict[int, str], now: float) -> list[Session]:
     entries = parse_agents(run(["claude", "agents", "--json"], 30, {"CLAUDE_CONFIG_DIR": str(config)}))
-    return [read_claude(entry, config, options, windows, now) for entry in entries]
+    named = [entry for entry in entries if isinstance(entry, dict) and names_session(entry.get("sessionId"))]
+    rows = [read_claude(entry, config, options, windows, now) for entry in named]
+    if len(named) < len(entries):
+        raise NotMeasured(f"{len(entries) - len(named)} of {len(entries)} entries name no session", rows)
+    return rows
 
 
 def read_claude(entry: dict[str, Any], config: Path, options: argparse.Namespace, windows: dict[int, str],
@@ -485,7 +510,7 @@ def read_claude(entry: dict[str, Any], config: Path, options: argparse.Namespace
 
 
 def ended_sessions(live: set[str], options: argparse.Namespace, now: float) -> list[Session]:
-    """Sessions with no process whose transcript stops in the middle of a turn.
+    """Sessions with no process whose transcript stops in the middle of a turn, or cannot be read to its end.
 
     ``live`` must be complete: a session missing from it by mistake would be reported as ended.
     """
@@ -497,10 +522,10 @@ def ended_sessions(live: set[str], options: argparse.Namespace, now: float) -> l
             if path.stem in live or not 0 <= now - path.stat().st_mtime <= options.ended_hours * 3600:
                 continue
             tail = read_tail(tail_records(path, int(options.tail_mb * 1024 * 1024)))
-            if tail.turn_open and not tail.scripted:
-                rows.append(Session("claude", config.name.lstrip("."), tail.name or path.stem[:8], path.stem, ENDED,
-                                    tail.last_event, f"no process, in the middle of a turn; claude --resume {path.stem}",
-                                    tail.last_words))
+            if (tail.turn_open or tail.damaged) and not tail.scripted:
+                state, why = (UNKNOWN, UNREADABLE) if tail.damaged else (ENDED, "in the middle of a turn")
+                rows.append(Session("claude", config.name.lstrip("."), tail.name or path.stem[:8], path.stem, state,
+                                    tail.last_event, f"no process, {why}; claude --resume {path.stem}", tail.last_words))
     return rows
 
 
@@ -550,8 +575,9 @@ def read_codex(records: Iterable[dict[str, Any]], now: float, options: argparse.
 
     opened: bool | None = None
     since = last = None
-    stopped, closing, words = False, "", ""
+    stopped, damaged, closing, words = False, False, "", ""
     for record in records:
+        damaged = damaged or record is DAMAGED
         found = record.get("payload")
         payload = found if isinstance(found, dict) else {}
         kind, last = payload.get("type"), epoch(record.get("timestamp")) or last
@@ -562,7 +588,9 @@ def read_codex(records: Iterable[dict[str, Any]], now: float, options: argparse.
             closing = str(payload.get("last_agent_message") or "")
             words = first_line(closing) or words
     row = Session("codex", "", "", "", WORKING, since=last, last_words=words)
-    if opened is False:
+    if damaged:
+        row.state, row.detail = UNKNOWN, UNREADABLE
+    elif opened is False:
         row.state, row.since = (FINISHED if says_finished(options.finished_re, closing) else FREE), since
         row.detail = (STOPPED + "; " if stopped else "") + "last seen; Codex does not say whether the window is open"
     elif last and (now - last) / 60 >= options.quiet_min:
