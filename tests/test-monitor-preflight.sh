@@ -341,13 +341,14 @@ PY
 }
 # run_mutant I — all_cases against mutant I in its own TMP and runtime dir;
 # it writes the failure count, and a run that dies writes none (a failure).
+# The output stays in m<I>/log: a control that turns red names its failed case.
 run_mutant() {
   local dir="$MUT_ROOT/m$1"
   (
     TMP="$dir/tmp"; HOOK="$dir/monitor-preflight.sh"
     export CLADE_RUNTIME_DIR="$TMP/rt"
     TESTS_RUN=0; TESTS_PASSED=0; TESTS_FAILED=0
-    all_cases >/dev/null 2>&1
+    all_cases >"$dir/log" 2>&1
     echo "$TESTS_FAILED" > "$dir/failed"
   )
 }
@@ -406,6 +407,7 @@ while [[ "$MP_I" -lt "$NMUT" ]]; do
     pass "no-op control stays green: $MP_NAME"
   else
     fail "mutation '$MP_NAME' (want ${MUT_WANT[$MP_I]})" "$MP_FAILED case(s) failed"
+    grep -A1 -F '✗' "$MUT_ROOT/m$MP_I/log" | sed 's/^/    /'
   fi
   MP_I=$((MP_I + 1))
 done
