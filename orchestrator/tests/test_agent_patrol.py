@@ -369,16 +369,16 @@ def test_the_whole_last_message_is_searched_line_by_line(fleet):
 FINISHED_BEFORE = [asked(90, "go"), said(80, "Ready to close."), turn_over(80)]
 
 
-@pytest.mark.parametrize("what, later", [
-    ("stopped by hand", [asked(40, "now this"), asked(30, "[Request interrupted by user]")]),
-    ("ended without a word", [asked(40, "now this"), called(35, "c1", "Bash"), returned(30, "c1"), turn_over(30)]),
-    ("only just begun", [asked(0, "now this")]),
-    ("said so, then went on", [asked(40, "now this"), said(35, "Ready to close.", stop=None)]),
+@pytest.mark.parametrize("state, what, later", [
+    ("free", "stopped by hand", [asked(40, "now this"), asked(30, "[Request interrupted by user]")]),
+    ("free", "ended without a word", [asked(40, "now this"), called(35, "c1", "Bash"), returned(30, "c1"), turn_over(30)]),
+    ("unknown", "only just begun", [asked(0, "now this")]),
+    ("unknown", "said so, then went on", [asked(40, "now this"), said(35, "Ready to close.", stop=None)]),
 ])
-def test_an_older_turn_does_not_make_a_session_finished(fleet, what, later):
+def test_an_older_turn_does_not_make_a_session_finished(fleet, state, what, later):
     fleet.config(finished="ready to close")
     fleet.session("lane", "idle", [*FINISHED_BEFORE, *later])
-    assert fleet.one("lane")["state"] == "free", what
+    assert fleet.one("lane")["state"] == state, what
 
 
 def test_a_turn_stopped_by_hand_is_free_and_said_to_be_stopped(fleet):
@@ -391,12 +391,58 @@ def test_a_turn_stopped_by_hand_is_free_and_said_to_be_stopped(fleet):
     assert fleet.one("went-on")["detail"] == ""
 
 
-def test_an_idle_session_whose_transcript_disagrees_says_so(fleet):
+def test_an_idle_session_whose_transcript_disagrees_is_unknown_not_free(fleet):
+    """The list is read first: a session can have been given work before its transcript is read."""
+
     fleet.session("open", "idle", [asked(50, "go"), called(40, "c1", "Bash")])
     fleet.session("job", "idle", [*in_background(60, "c1", "b1", "Run the long suite"), said(30, "I wait."), turn_over(30)])
     says = "Claude Code says idle, its transcript shows "
-    assert (fleet.one("open")["state"], fleet.one("open")["detail"]) == ("free", says + "a turn without an end")
-    assert (fleet.one("job")["state"], fleet.one("job")["detail"]) == ("free", says + "a job without an end: Run the long suite")
+    assert (fleet.one("open")["state"], fleet.one("open")["detail"]) == ("unknown", says + "a turn without an end")
+    assert (fleet.one("job")["state"], fleet.one("job")["detail"]) == ("unknown", says + "a job without an end: Run the long suite")
+    assert "FREE" not in fleet.text()
+
+
+# A record cut off while it was written, another kind of value, and bytes that are no text.
+DAMAGE = [b'{"type": "user", "timest', b'"user"', b"\xff\xfe\x00"]
+
+
+def damage(path: Path, *lines: bytes) -> None:
+    before = path.stat().st_mtime
+    with open(path, "ab") as transcript:
+        transcript.write(b"".join(line + b"\n" for line in lines))
+    os.utime(path, (before, before))
+
+
+@pytest.mark.parametrize("lost", DAMAGE)
+@pytest.mark.parametrize("status", ["idle", "busy"])
+def test_a_transcript_that_cannot_be_read_to_its_end_gives_no_answer(fleet, status, lost):
+    fleet.config(finished="ready to close")
+    fleet.session("lane", status, FINISHED_BEFORE)
+    transcript = fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl"
+    damage(transcript, lost)
+    row = fleet.one("lane")
+    assert (row["state"], row["minutes"]) == ("unknown", 80), row
+    assert row["detail"] == f"Claude Code says {status}; a line after the last event in its transcript cannot be read"
+    damage(transcript, *(json.dumps(r).encode() for r in (asked(20, "go"), said(10, "Done."))))
+    assert fleet.one("lane")["state"] == ("free" if status == "idle" else "own-job"), "what came later is known again"
+
+
+def test_the_end_of_the_turn_is_enough_after_a_damaged_line(fleet):
+    fleet.session("lane", "idle", [asked(50, "go"), said(40, "Done.")])
+    damage(fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl", b"{", json.dumps(turn_over(40)).encode())
+    assert fleet.one("lane")["state"] == "free"
+
+
+def test_a_last_line_longer_than_the_part_read_is_not_an_empty_transcript(fleet):
+    fleet.session("lane", "idle", [said(50, "Done."), asked(40, "x" * 100_000)])
+    assert fleet.one("lane", "--tail-mb", "0.05")["state"] == "unknown"
+
+
+def test_an_ended_session_whose_transcript_is_damaged_is_not_said_to_have_been_at_work(fleet):
+    damage(fleet.left("lane", [asked(50, "go"), said(40, "Done.")]), DAMAGE[0])
+    row = fleet.one("id-lane")
+    assert (row["state"], row["minutes"]) == ("unknown", 40)
+    assert row["detail"].startswith("no process, a line after the last event in its transcript cannot be read")
 
 
 def planned(ago: float, wakes_in: float) -> list[dict]:
@@ -463,6 +509,18 @@ def test_output_that_is_no_list_is_not_an_empty_fleet(fleet):
     assert "sessions of one: claude agents --json printed no JSON array" in fleet.text()
 
 
+@pytest.mark.parametrize("strange", [None, "id-lane", {"pid": 7, "status": "idle"}])
+def test_an_entry_that_names_no_session_makes_the_list_incomplete(fleet, strange):
+    fleet.left("lane", [asked(40, "go")])
+    fleet.session("other", "idle", [said(60, "Done.")])
+    fleet.listed["one"].append(strange)
+    fleet.account("one")
+    facts = fleet.facts()
+    assert [(s["name"], s["state"]) for s in facts["sessions"]] == [("other", "free")]
+    assert facts["not_measured"][0] == "Claude Code sessions of one: 1 of 2 entries name no session"
+    assert "sessions that ended at work: the list of live sessions is not complete" in facts["not_measured"]
+
+
 def test_one_account_reached_by_two_paths_is_counted_once(fleet):
     fleet.session("lane", "idle", [said(60, "Done.")])
     (fleet.home / ".claude").symlink_to(fleet.home / ".claude-profiles" / "one")
@@ -488,6 +546,21 @@ def test_codex_threads(fleet):
     assert rows["stopped"]["detail"].startswith("stopped in the middle of its turn")
     assert "stopped" not in rows["done"]["detail"]
     assert not [line for line in found["not_measured"] if "Codex" in line]
+
+
+@pytest.mark.parametrize("lost", DAMAGE)
+def test_a_codex_thread_that_cannot_be_read_to_its_end_gives_no_answer(fleet, lost):
+    fleet.config(finished="ready to close")
+    path = fleet.thread("lane", [(40, "task_started", {}), (30, "task_complete", {"last_agent_message": "Ready to close."})])
+    assert fleet.one("lane")["state"] == "finished"
+    said_after = {"timestamp": stamp(20), "type": "event_msg", "payload": {"type": "agent_message"}}
+    damage(path, lost, json.dumps(said_after).encode())
+    row = fleet.one("lane")
+    assert (row["state"], row["detail"]) == ("unknown", "a line after the last event in its transcript cannot be read")
+    damage(path, json.dumps({**said_after, "payload": {"type": "task_started"}}).encode())
+    assert fleet.one("lane", "--quiet-min", "60")["state"] == "working"
+    damage(path, lost, json.dumps({**said_after, "payload": {"type": "task_complete"}}).encode())
+    assert fleet.one("lane")["state"] == "free"
 
 
 def test_codex_threads_that_cannot_be_read_are_counted_and_hide_no_other(fleet):

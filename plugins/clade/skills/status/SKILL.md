@@ -106,6 +106,8 @@ and answers nothing. Report its blocks in its order, and say what each asks for:
 - **FINISHED** is what the session says of itself, found by the pattern in the
   config. Check its result before closing it.
 - **SILENT** is a question: read that session before calling it hung.
+- **UNKNOWN** has sources that contradict each other or cannot be read. Run the
+  patrol once more; if it stays, look at the session. Never close it on this.
 - **WAITS FOR ITS OWN JOB** wakes by itself. Leave it alone.
 - Repeat every **NOT MEASURED** line. A source that failed is not a zero.
 
