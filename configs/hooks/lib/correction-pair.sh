@@ -164,9 +164,18 @@ cp_bound_prompt() {
 # the hook's cwd (`cd /other/repo && sed -i …`, a file under /tmp); a re-write of
 # an already-dirty file over CP_BASH_HASH_MAX_BLOCKS (fingerprinted "big", so two
 # states compare equal); and a write that ends with the file back at its index
-# content (that is a revert, which revert-detector.sh owns). It can also credit
+# content (that is a revert, which revert-detector.sh owns). It also skips a main
+# checkout with linked worktrees (cp_shared_checkout). It can also credit
 # the command with a change another process made to the same repository while
 # the command ran, or that the next tool call made before this async hook ran.
+
+# cp_shared_checkout <repo_top> — true for a main checkout that has linked
+# worktrees. Sessions start there and work in the worktrees, so a git status diff
+# would credit one with another's writes, at two git status runs per Bash call.
+# A linked worktree has a .git file, not a directory, so it is recorded. So is a
+# submodule or --separate-git-dir checkout, whose .git is a file as well. An
+# entry left by a worktree folder deleted by hand counts until `git worktree prune`.
+cp_shared_checkout() { [[ -d "$1/.git/worktrees" ]]; }
 
 # cp_snapshot_file <session_key> <tool_use_id> — where a Bash call's pre-state goes.
 cp_snapshot_file() {
