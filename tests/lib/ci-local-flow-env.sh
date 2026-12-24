@@ -314,16 +314,14 @@ ci_local_flow_env_mutations() {
     'if section == "on" and (raw.startswith("- ") or raw[0] in "]}"):' 'if False:'
   mutation red "a list at column 0 naming the triggers" \
     're.match(r"[]#}]|-(\s|$)", lines[i])' 're.match(r"[]#}]", lines[i])'
-  mutation red "a list at its key's own indent naming no event" \
-    ' or item.startswith("-") != listed:' ':'
   mutation red "an on: list that closes elsewhere being unread" \
-    'if flow and not lines[-1].endswith(("]", "}")):' 'if False:'
-  mutation red "an on: block read in part deciding nothing" \
-    'on_block = ""                       #' 'pass  #'
+    'except (_Unreadable, IndexError):' 'except _Unreadable:'
+  mutation red "an on: block that cannot be read deciding nothing" \
+    'events = {}                         #' 'events = {"pull_request_target": {}}  #'
   mutation red "a comment after if: not being its condition" \
     'current.condition = "" if bare else value' 'current.condition = value'
   mutation red "an on: list over several lines naming the triggers" \
-    'return " ".join(lines) if flow else on_block' 'return on_block'
+    'if depth <= 0:' 'if True:'
   mutation red "an on: block that names no event being unproven" \
     'workflow_unmodelled.append("an on: block it could not read")' 'pass'
   mutation red "a BOM not being part of the first key" \

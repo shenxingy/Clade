@@ -77,11 +77,11 @@ ci_local_record_mutations() {
   mutation red "the dirty flag on the record" \
     'return head.stdout.strip(), bool(status.stdout.strip())' 'return head.stdout.strip(), False'
   mutation red "a --job record naming the jobs it left out" \
-    '"left_out": left_out,' '"left_out": [],'
+    '"left_out": [ln.job.display for ln in left_out],' '"left_out": [],'
   mutation red "a --job record naming an unproven job it left out" \
     'if (r is None or r.unproven) and' 'if r is None and'
   mutation red "the text summary naming the jobs --job left out" \
     '    if left_out:
-        print(f"  left out by --job:' '    if False:
-        print(f"  left out by --job:'
+        print(f"  not tested, left out by --job:' '    if False:
+        print(f"  not tested, left out by --job:'
 }

@@ -440,7 +440,7 @@ assert_eq "$(wc -l < "$PAR_MARKS/b-attempts" 2>/dev/null | tr -d ' ')" "1" \
 assert_eq "$(leftovers)" "0" "the copies are removed after a SIGTERM too"
 
 # ─── Mutations ───────────────────────────────────────────────────────
-# Each guard above is removed from a copy of ci-local.py and ci_local_runner.py,
+# Each guard above is removed from a copy of ci-local.py and its modules,
 # and this file must then go red; a no-op control must stay green. An anchor
 # that no longer matches either file exactly once is a failure, not a skip.
 if [[ -z "$CI_LOCAL_MUTANT" ]]; then
@@ -450,8 +450,8 @@ NMUT=0; MUT_NAMES=(); MUT_EXPECT=()
 mutation() {  # EXPECT NAME ANCHOR REPLACEMENT — literal text, no regex
   local out="$MUT_DIR/m$NMUT"
   mkdir -p "$out"
-  cp "$RUNNER" "$out/ci-local.py"; cp "$(dirname "$RUNNER")/ci_local_runner.py" "$out/ci_local_runner.py"
-  if ! CL_A="$3" CL_R="$4" python3 - "$out/ci-local.py" "$out/ci_local_runner.py" <<'PY'
+  cp "$RUNNER" "$out/ci-local.py"; cp "$(dirname "$RUNNER")"/ci_local_*.py "$out/"
+  if ! CL_A="$3" CL_R="$4" python3 - "$out"/ci*.py <<'PY'
 import os, sys
 a, r = os.environ["CL_A"], os.environ["CL_R"]
 texts = {p: open(p, encoding="utf-8").read() for p in sys.argv[1:]}
@@ -462,7 +462,7 @@ for path, text in texts.items():
         open(path, "w", encoding="utf-8").write(text.replace(a, r))
 PY
   then
-    fail "mutation '$2': its anchor no longer matches ci-local.py and ci_local_runner.py exactly once"
+    fail "mutation '$2': its anchor no longer matches ci-local.py and its modules exactly once"
     return 0
   fi
   MUT_NAMES[NMUT]="$2"; MUT_EXPECT[NMUT]="$1"; NMUT=$((NMUT + 1))

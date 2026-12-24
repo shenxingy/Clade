@@ -61,7 +61,7 @@ rm -f "$TRIG"/.*-ran
 OUT="$(python3 "$RUNNER" --repo "$TRIG" 2>&1)"
 assert_contains "$OUT" "ci-local: 1/1 job(s) passed" "only the workflow that also runs on push ran"
 for j in "Target Only" "Flow Target" "Quoted Target"; do
-  assert_contains "$OUT" "skipped $j: runs on GitHub's side only" "$j is GitHub-side only"
+  assert_contains "$OUT" "not tested $j: runs on GitHub's side only" "$j is GitHub-side only"
 done
 if [[ -e "$TRIG/.both-ran" ]]; then pass "push + pull_request_target runs here: the push run executes it"
 else fail "push + pull_request_target runs here: the push run executes it" "marker missing"; fi

@@ -248,10 +248,14 @@ DECLARED_RESOURCES = {
             REPO_ROOT / "configs" / "scripts" / "ci-local.py",
             Path("scripts/ci-local.py"),
         ),
-        # ci-local.py imports it from beside it.
+        # ci-local.py imports both from beside it.
         (
             REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
             Path("scripts/ci_local_runner.py"),
+        ),
+        (
+            REPO_ROOT / "configs" / "scripts" / "ci_local_triggers.py",
+            Path("scripts/ci_local_triggers.py"),
         ),
         # ci-local.py saves its gate record through it, from beside it.
         (
@@ -297,6 +301,7 @@ DECLARED_RESOURCES = {
             "fast_run_selftest_runs.py",
             "ci-local.py",
             "ci_local_runner.py",
+            "ci_local_triggers.py",
             "gate_record.py",
             "land-pr.py",
         )

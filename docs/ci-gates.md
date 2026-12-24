@@ -65,10 +65,29 @@ runs on whatever node is left. A step that loads nvm where its text does not
 show it (`run: ./ci/build.sh`, which sources `nvm.sh`) and is not safe to run
 twice fails here and passes on a runner: what its first attempt did before
 nvm refused (`mkdir out`) is still there, so the second run fails on it, and
-so does the flake rerun. Runner labels compare case-insensitively, so `[self-hosted, macOS]` or an `ARM64` label is a
-platform skip on another machine, and a workflow whose push trigger filters on
+so does the flake rerun. Runner labels compare case-insensitively, so a job with `[self-hosted, macOS]` or an `ARM64`
+label does not run on another machine, and a workflow whose push trigger filters on
 `tags:` alone is a tag tier, skipped with its reason on a head that carries no
 tag (`--all` runs it). `/green` drives it to green without weakening a gate.
+
+Every job and step that did not run is listed: `not tested <job>: <reason>`,
+and in the JSON `not_tested` (`job`, `workflow`, `step`, `reason`, `counts`).
+`counts` is false where the hosted push or pull request run does not execute it
+either (a `pull_request_target` workflow, a tag tier, a job whose `if:` is false
+there), and a `pass` may hold such entries. Any other entry makes the run
+`PARTIAL`, or `NOTHING RAN`. That covers a job for another platform and a
+workflow only a schedule starts, alone or beside `workflow_dispatch` (`--all` or
+`--job` runs it). Until 2026-12 the first left a pass intact, and the second ran
+on every local gate. A workflow only `workflow_dispatch` or `release` starts
+still runs: some repositories keep every change's tests in one.
+
+What starts a workflow is read by `configs/scripts/ci_local_triggers.py`. It
+answers the whole `on:` or that it cannot read it, and such a workflow's jobs
+are unproven. The reader before it could lose a trigger: brackets inside quotes
+counted as YAML's own, so a failing pull request job beside
+`push: {tags: ["v}"]}` was skipped and the run read `pass`.
+`orchestrator/tests/test_ci_local_not_tested.py` runs each such case through the
+PR guard, removes each guard in turn, and compares the reader with PyYAML.
 
 Jobs run at once, as on a hosted run, which starts each on a machine of its
 own: up to `--jobs N` of them (default: every job, up to half the CPUs), each

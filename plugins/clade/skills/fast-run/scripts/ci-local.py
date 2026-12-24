@@ -28,7 +28,7 @@ Usage
     ci-local.py                 run every job runnable on this machine
     ci-local.py --list          what would run, what would be skipped, and why
     ci-local.py --job pytest    one job
-    ci-local.py --all           also run jobs whose `if:` keeps them off this run
+    ci-local.py --all           also run jobs no push or pull request starts
     ci-local.py --json          machine-readable result, for an automatic fixer
     ci-local.py --repo PATH     another repository
     ci-local.py --no-strict     exit 0, not 2, when nothing failed but the run is
@@ -37,26 +37,29 @@ Usage
     ci-local.py --jobs 1        one job at a time, in the checkout itself (see below)
     ci-local.py --allow-host-mutation   on a throwaway VM: run skipped-unsafe steps
 
-A skipped job is reported, never silently dropped: "nothing ran" and
-"everything passed" must not look the same, which is the failure mode two
-instruments in this repository have already shipped.
+Every job and step that did not run is listed as `not tested` with its reason
+(`not_tested` in the JSON), never dropped: "nothing ran" and "everything
+passed" must not look the same, which is the failure mode two instruments in
+this repository have already shipped.
 
 A step that changes the host the way only a throwaway runner may — sudo,
 docker image/system prune, rm -rf of a path outside the checkout, apt-get
 remove — is not run: it is skipped-unsafe (ci_local_runner.host_mutation). A
 pure setup or cleanup step leaves the result intact; a gate step is unproven.
 
-Skips come in two kinds, and only one of them leaves the result intact:
+They come in two kinds, and only the first leaves the result intact:
 
-  skipped    a workflow triggered by pull_request_target and by no push or
-             pull_request, a workflow whose push trigger filters on tags alone
-             (a tag tier, run on a head that carries a tag), or a job whose
-             `if:` is false on every push and pull_request — a
-             schedule/dispatch tier, failure() (the hosted push/PR run does not
-             execute it either); a job whose runner labels name another OS or
+  skipped    the hosted push/PR run does not execute it either (`counts` is
+             false in the JSON): a workflow triggered by pull_request_target
+             and by no push or pull_request, one whose push trigger filters on
+             tags alone (a tag tier, run on a head that carries a tag), a job
+             whose `if:` is false on every push and pull_request.
+  unproven   the run is PARTIAL, never a pass: a workflow only a schedule (or
+             a schedule and a manual run) starts, since its tests run nowhere
+             else before a merge; a job whose runner labels name another OS or
              architecture, compared case-insensitively as GitHub does
-             (`[self-hosted, macOS]`; proven on the machine that has it).
-  unproven   a lane this runner cannot reproduce: a job using services:,
+             (`[self-hosted, macOS]`); triggers, or a workflow, it cannot read;
+             a lane this runner cannot reproduce: a job using services:,
              container:, strategy:, a reusable workflow, a defaults: setting
              anything but `run:` `shell: bash` and `working-directory`, an env
              block scalar, an env or a line in steps: it cannot read whole, a
@@ -71,8 +74,7 @@ Skips come in two kinds, and only one of them leaves the result intact:
              action, a local composite), so a job whose only gates are actions
              is unproven, not setup-only. A step whose INHERITED env holds a
              non-secret `${{ }}` value runs with that variable unset, and its
-             pass is unproven too. The hosted run executes these lanes; this
-             run did not prove them, so a green here says nothing.
+             pass is unproven too.
 
 A run step starts in its working-directory: its own, else the job's
 `defaults: run: working-directory`, else the workflow's, relative to the
@@ -179,6 +181,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_local_runner as runner  # noqa: E402
+import ci_local_triggers as triggers  # noqa: E402
 try:  # the record store; an install that predates it still gates
     import gate_record  # noqa: E402
 except ImportError:
@@ -198,10 +201,6 @@ _JOB_HEADER = re.compile(r"""("[^"]*"|'[^']*'|[^\s"'#][^:]*?)\s*:(?:\s(.*))?""")
 # A key may be quoted (`"env":`). Missed, its value was dropped without a word.
 _KEY = re.compile(r"""^    ["']?([a-z-]+)["']?\s*:\s*(.*)$""")
 _STEP_KEY = re.compile(r"""["']?([a-z-]+)["']?\s*:\s*(.*)$""")
-# `on:`, or `"on":` — quoted by projects whose yamllint flags a bare `on` as
-# a truthy value. Missed, a pull_request_target workflow had no triggers and
-# its job ran here, against the GitHub API it exists to call.
-_ON_KEY = re.compile(r"""^(on|"on"|'on')\s*:""")
 # The first `- ` under a job's `steps:` fixes the column its steps sit at: 6
 # in most workflows, 4 in GitHub's own starter templates, which put the dash
 # level with `steps:`. A fixed 6 read every step of that shape as nothing, and
@@ -287,6 +286,8 @@ class Job:
     # Its workflow's tag filter when only a tag push starts it (tags: ["v*"]):
     # a tier the hosted run of a branch push or PR never executes.
     tag_tier: str | None = None
+    # A schedule starts its workflow, and no push or pull request does.
+    scheduled: bool = False
 
     @property
     def display(self) -> str:
@@ -310,53 +311,11 @@ def _job_header(raw: str) -> tuple[str, str]:
     return _scalar(m.group(1)), _scalar(m.group(2) or "")
 
 
-# Top-level names of a flow value: `push`, `[push, pull_request]`, or
-# `{push: {branches: [main]}, pull_request: {}}`.
-_flow_names = runner.flow_names
-
-
-def workflow_triggers(on_block: str) -> set[str]:
-    """The event names an `on:` block lists, comments ignored: a comment
-    reading `pull_request:` once ran a pull_request_target job here."""
-    lines = [re.sub(r"(^|\s)#.*$", "", ln).rstrip() for ln in on_block.splitlines()]
-    lines = [ln for ln in lines if ln.strip()]
-    if not lines:
-        return set()
-    head = lines[0].split(":", 1)[1].strip() if ":" in lines[0] else ""
-    if head:
-        return set(_flow_names(head))
-    body = lines[1:]
-    if not body:
-        return set()
-    pad = min(len(ln) - len(ln.lstrip()) for ln in body)
-    listed = body[0].lstrip().startswith("-")
-    names: set[str] = set()
-    for ln in body:
-        item = ln.strip()
-        # `- cron: …` may sit at its key's own indent: no event of a mapping.
-        if len(ln) - len(ln.lstrip()) != pad or item.startswith("-") != listed:
-            continue
-        item = item[2:] if item.startswith("- ") else item.split(":", 1)[0]
-        names.add(item.strip().strip("'\""))
-    return names
-
-
-def parse_workflow(path: Path) -> tuple[list[Job], str]:
-    """Return (jobs, on-block text). Tolerant by design: anything it cannot read
+def parse_workflow(path: Path) -> tuple[list[Job], set[str]]:
+    """Return (jobs, the events that start them). Tolerant by design: anything it cannot read
     becomes a skip with a reason, never a silent omission."""
     text = path.read_text(encoding="utf-8-sig", errors="replace")    # a BOM is not a key
     lines = text.splitlines()
-
-    on_block = ""
-    start = next((i for i, ln in enumerate(lines) if _ON_KEY.match(ln)), None)
-    if start is not None:
-        # At column 0 a comment, `- push` or `]` does not end the block; a key does.
-        end = next(
-            (i for i in range(start + 1, len(lines))
-             if lines[i] and not lines[i][0].isspace() and not re.match(r"[]#}]|-(\s|$)", lines[i])),
-            len(lines),
-        )
-        on_block = runner.join_flow("\n".join(lines[start:end]))
 
     jobs: list[Job] = []
     current: Job | None = None
@@ -587,13 +546,17 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             workflow_unmodelled.append("workflow-level defaults")
         else:
             workflow_run = parsed
-    events = workflow_triggers(on_block)
-    if on_block and not (events and all(re.fullmatch("[a-z_]+", e) for e in events)):
+    events = triggers.read(lines)
+    if events is None:
         workflow_unmodelled.append("an on: block it could not read")
-        on_block = ""                       # half an answer must not decide a skip
-    tier = runner.tag_tier(on_block, events)
+        events = {}                         # half an answer must not decide a skip
+    if not jobs and any(ln.strip() and ln.lstrip()[0] != "#" for ln in lines):
+        # `jobs: {…}` on one line left no job at all, and so no trace in the report.
+        jobs.append(Job(id=path.name, name="", workflow=path.name, keys={"runs-on"},
+                        unmodelled=["a workflow with no job it could read"]))
     for job in jobs:
-        job.tag_tier = tier
+        job.tag_tier = triggers.tag_tier(events)
+        job.scheduled = triggers.scheduled_tier(events)
         job_run: dict[str, str] = {}
         if job.defaults is not None:
             parsed = _run_defaults(job.defaults)
@@ -616,7 +579,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             # A step's own working-directory beats every default.
             if st.working_directory is None:
                 st.working_directory = default_dir
-    return jobs, on_block
+    return jobs, set(events)
 
 
 # ─── What can run here ───────────────────────────────────────────────────────
@@ -754,6 +717,7 @@ _ALLOW_HOST_MUTATION = False
 # hosted run executes and this runner does not. Until 2026-11 all of them were
 # "action, not a gate", and a job whose only gate was an action read as a
 # setup-only skip, so a lint lane counted toward a pass it never ran in.
+_SETUP_ACTION = "action, not a gate"
 _SETUP_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})
 
 
@@ -772,7 +736,7 @@ def plan_step(step: Step) -> StepPlan:
     skip leaves the lane unproven or is the same thing GitHub would do."""
     if step.uses and not step.run:
         if is_setup_action(step.uses):
-            return StepPlan(False, "action, not a gate")
+            return StepPlan(False, _SETUP_ACTION)
         if step.condition and success_path_if(step.condition) is False:
             return StepPlan(False, f"if: {_scalar(step.condition)[:60]} is false on the success path")
         return StepPlan(False, f"action {step.uses[:60]}: this runner executes only run: steps",
@@ -831,12 +795,12 @@ def plan_step(step: Step) -> StepPlan:
 @dataclass(frozen=True)
 class Skip:
     reason: str
-    # True for the fifth class: the hosted push/PR run executes this lane and
-    # this run could not, so a local green says nothing about it.
+    # True when the run is no pass without this job: a push or pull request
+    # starts it on GitHub, or a schedule does and nothing says so elsewhere.
     unproven: bool = False
 
 
-def skip_reason(job: Job, on_block: str, include_conditional: bool,
+def skip_reason(job: Job, events: set[str], include_conditional: bool,
                 head_tags: list[str] | None = None) -> Skip | None:
     """Why this job will not run here, or None if it will.
 
@@ -846,14 +810,16 @@ def skip_reason(job: Job, on_block: str, include_conditional: bool,
     runner cannot model — this repository's own honeypot-check and vouch-gate
     were, until 2026-11, because the unmodelled test came first.
     """
-    triggers = workflow_triggers(on_block)
-    if "pull_request_target" in triggers and not triggers & _PUSH_PR_EVENTS:
+    if "pull_request_target" in events and not events & _PUSH_PR_EVENTS:
         return Skip("runs on GitHub's side only (pull_request_target)")
     # A tag tier, like a schedule tier: only a tag push starts it. On a head
     # that carries a tag it runs (the filter's patterns are not matched).
     if job.tag_tier and not head_tags and not include_conditional:
         return Skip(f"tag-only tier — push fires on {job.tag_tier[:40]} alone and this "
                     "head carries no tag (use --all)")
+    if job.scheduled and not include_conditional:
+        return Skip("only a schedule or a manual run starts its workflow, and this run is "
+                    "neither (use --all, or --job)", unproven=True)
     cond = job_condition(job.condition) if job.condition else "run"
     if cond == "off" and not include_conditional:
         if success_path_if(job.condition) is False:
@@ -864,7 +830,7 @@ def skip_reason(job: Job, on_block: str, include_conditional: bool,
     if "${{" not in job.runs_on:
         need = runner.platform_need(job.runs_on, local_platform(), platform.machine())
         if need:
-            return Skip(need)
+            return Skip(need, unproven=True)
     # The fifth class: the hosted run executes these, this runner cannot.
     if job.unmodelled:
         what = ", ".join(sorted(set(job.unmodelled)))
@@ -1122,9 +1088,9 @@ def collect_jobs(repo: Path, include_conditional: bool,
         return []
     out: list[tuple[Job, Skip | None]] = []
     for path in sorted(workflow_dir.glob("*.y*ml")):
-        jobs, on_block = parse_workflow(path)
+        jobs, events = parse_workflow(path)
         for job in jobs:
-            out.append((job, skip_reason(job, on_block, include_conditional, head_tags)))
+            out.append((job, skip_reason(job, events, include_conditional, head_tags)))
     return out
 
 
@@ -1135,6 +1101,8 @@ class Lane:
     job: Job
     step: str
     reason: str
+    ran: bool = False        # it ran, without part of its env
+    counts: bool = True      # False: no push or pull request starts it either
 
     @property
     def label(self) -> str:
@@ -1148,8 +1116,27 @@ def unproven_lanes(results: list[JobResult]) -> list[Lane]:
             if r.unproven:
                 lanes.append(Lane(r.job, "", r.reason))
             continue
-        lanes.extend(Lane(r.job, s.name, s.reason) for s in r.unproven_steps)
+        lanes.extend(Lane(r.job, s.name, s.reason, ran=s.status != "skip") for s in r.unproven_steps)
     return lanes
+
+
+def not_tested(results: list[JobResult]) -> list[Lane]:
+    """Every job and step that did not run, whatever kept it from running. A step that
+    prepares the runner tests nothing and is not one of them."""
+    out: list[Lane] = []
+    for r in results:
+        if r.status == "skip":
+            out.append(Lane(r.job, "", r.reason, counts=r.unproven))
+            continue
+        out.extend(Lane(r.job, s.name, s.reason, counts=s.unproven)
+                   for s in r.steps if s.status == "skip" and s.reason != _SETUP_ACTION)
+        # A job ends at its first failed step: what stands after it never started.
+        for step in [s for s in r.job.steps if s.run or s.uses][len(r.steps):]:
+            plan = plan_step(step)
+            if plan.reason != _SETUP_ACTION:
+                out.append(Lane(r.job, step.display, "its job failed before it" if plan.run else plan.reason,
+                                counts=plan.run or plan.unproven))
+    return out
 
 
 def print_plan(repo: Path, plan: list[tuple[Job, Skip | None]]) -> None:
@@ -1176,6 +1163,9 @@ def print_plan(repo: Path, plan: list[tuple[Job, Skip | None]]) -> None:
     if lanes:
         print(f"\n  {len(lanes)} lane(s) would be UNPROVEN — a run here cannot speak for: "
               + ", ".join(lanes))
+    missing = [job.display for job, skip in plan if skip is not None]
+    if missing:
+        print(f"\n  {len(missing)} job(s) would not be tested: " + ", ".join(missing))
 
 
 def main() -> int:
@@ -1246,12 +1236,12 @@ def main() -> int:
     # classes are tested first and the unproven one was never reached.
     plan = collect_jobs(repo, include_conditional=args.all or bool(args.job), head_tags=tags)
 
-    left_out: list[str] = []
+    left_out: list[Lane] = []
     if args.job:
         wanted = {w.lower() for w in args.job}
         # The jobs a plain run would run, or report unproven, that this filter
         # drops. Their absence made a run of 1 job of 10 read as the whole gate.
-        left_out = [j.display for j, r in collect_jobs(repo, include_conditional=args.all, head_tags=tags)
+        left_out = [Lane(j, "", r.reason if r else "left out by --job") for j, r in collect_jobs(repo, include_conditional=args.all, head_tags=tags)
                     if (r is None or r.unproven) and j.id.lower() not in wanted and j.name.lower() not in wanted]
         plan = [
             (j, r) for j, r in plan
@@ -1271,7 +1261,7 @@ def main() -> int:
         conditional = [j for j, r in plan
                        if j.condition and r is None and job_condition(j.condition) != "run"]
         conditional += [j for j, r in plan
-                        if r is None and j.tag_tier and not tags and j not in conditional]
+                        if r is None and (j.scheduled or j.tag_tier and not tags) and j not in conditional]
         if conditional:
             # stderr: under --json, stdout is the record and nothing else.
             print("--all also runs these normally-skipped jobs:", file=sys.stderr)
@@ -1319,6 +1309,7 @@ def main() -> int:
     failed = [r for r in ran if r.status == "fail"]
     skipped = [r for r in results if r.status == "skip"]
     lanes = unproven_lanes(results)
+    missing = not_tested(results) + left_out
     # Steps that failed and then passed on their one rerun, in any job that ran
     # — a failed job's earlier steps included, so the list is never partial.
     flaky = [(r, s) for r in ran for s in r.flaky_steps]
@@ -1352,7 +1343,7 @@ def main() -> int:
         "head": head,
         "dirty": dirty,
         # Jobs a plain run covers that --job left out: not a gate.
-        "left_out": left_out,
+        "left_out": [ln.job.display for ln in left_out],
         "exit": exit_code,
         "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         # /green's report contract asks how long the whole thing took.
@@ -1378,6 +1369,10 @@ def main() -> int:
              "step": ln.step, "reason": ln.reason}
             for ln in lanes
         ],
+        # Everything that did not run, and why. `counts`: a push or pull request
+        # (or a schedule) starts it, so the run is no pass without it.
+        "not_tested": [{"job": ln.job.display, "workflow": ln.job.workflow, "step": ln.step,
+                        "reason": ln.reason, "counts": ln.counts} for ln in missing],
         "skipped": [{"job": r.job.display, "reason": r.reason, "unproven": r.unproven}
                     for r in skipped],
         # Steps not run because they change the host; a gate among them
@@ -1463,28 +1458,29 @@ def main() -> int:
     )
     if lanes:
         summary += f", {len(lanes)} lane(s) unproven: " + ", ".join(ln.label for ln in lanes)
+    if missing:
+        summary += f", {len(missing)} not tested"
     if flaky:
         summary += f", {len(flaky)} step(s) flaky"
     prefix = {"partial": "PARTIAL: ", "flaky": "FLAKY: ", "none": "NOTHING RAN: "}.get(verdict, "")
     print(f"ci-local: {prefix}{summary}")
     print(f"  {saved}")
     if left_out:
-        print(f"  left out by --job: {len(left_out)} job(s) a plain run covers ({', '.join(left_out)}). Not the "
+        print(f"  not tested, left out by --job: {len(left_out)} job(s) a plain run covers "
+              f"({', '.join(ln.label for ln in left_out)}). Not the "
               "gate: land-pr.py refuses this record unless --allow-narrowed finds main fresh green")
     if flaky:
         print("  flaky: " + ", ".join(f"{r.job.display} › {s.name} (first exit {s.first_exit})"
                                       for r, s in flaky))
     for ln in lanes:
-        print(f"  unproven {ln.label}: {ln.reason}")
-    for job_r, s in ((r, s) for r in ran for s in r.steps if s.unsafe and not s.unproven):
-        print(f"  {job_r.job.display} › {s.name}: {s.reason}")
-    for r in skipped:
-        if not r.unproven:
-            print(f"  skipped {r.job.display}: {r.reason}")
+        if ln.ran:
+            print(f"  unproven {ln.label}: {ln.reason}")
+    for ln in missing[:len(missing) - len(left_out)]:
+        print(f"  not tested {ln.label}: {ln.reason}")
     strict_note = " — exit 2 (--no-strict: 0)." if args.strict else " — exit 0 under --no-strict."
     if verdict == "partial":
-        print("  PARTIAL is not green: the hosted run executes the lanes above and this one "
-              "did not prove them. Prove them hosted (or where their services exist)"
+        print("  PARTIAL is not green: this run did not prove the unproven lanes above. Prove "
+              "them hosted, or on a machine that has what they need"
               + strict_note)
     elif verdict == "none":
         print("  NOTHING RAN is not green: every job was skipped (reasons above)" + strict_note)

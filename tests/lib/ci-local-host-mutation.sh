@@ -88,9 +88,9 @@ if hm_ran tests && hm_ran after; then pass "every safe step ran, the one after a
 else fail "every safe step ran, the one after an unsafe gate included" "a marker is missing"; fi
 if hm_ran gate; then fail "the gate step holding docker builder prune did not run" "it ran"
 else pass "the gate step holding docker builder prune did not run"; fi
-assert_contains "$OUT" "  Test › Free up disk space: skipped-unsafe: host setup or cleanup" \
+assert_contains "$OUT" "  not tested Test › Free up disk space: skipped-unsafe: host setup or cleanup" \
   "the summary names the cleanup skip"
-assert_contains "$OUT" "  unproven Gate With Prune › Tests that prune first: skipped-unsafe: a gate step that changes the host" \
+assert_contains "$OUT" "  not tested Gate With Prune › Tests that prune first: skipped-unsafe: a gate step that changes the host" \
   "a gate step with a host mutation is an unproven lane, with its reason"
 assert_contains "$OUT" "ci-local: PARTIAL: 2/2 job(s) passed" "the run reads PARTIAL, not green"
 assert_contains "$OUT" "1 lane(s) unproven: Gate With Prune › Tests that prune first" \
@@ -169,7 +169,7 @@ assert_eq "$CHECK" "ok" "22 scripts classify as setup, gate or none"
 
 # ─── Mutations ───────────────────────────────────────────────────────
 # Called from the suite's mutation table, where `mutation` is defined. Each
-# anchor matches ci-local.py or ci_local_runner.py exactly once.
+# anchor matches ci-local.py or one of its modules exactly once.
 ci_local_host_mutation_mutations() {
   mutation red "the host-mutation check at its call site in plan_step" \
     'mutation = None if _ALLOW_HOST_MUTATION else runner.host_mutation(step.run)' 'mutation = None'
@@ -182,7 +182,8 @@ ci_local_host_mutation_mutations() {
   mutation red "skipped_unsafe in the JSON" \
     'for r in ran for s in r.steps if s.unsafe],' 'for r in ran for s in r.steps if False],'
   mutation red "the summary naming a setup skip" \
-    'for r in ran for s in r.steps if s.unsafe and not s.unproven):' 'for r in ran for s in r.steps if False):'
+    'if s.status == "skip" and s.reason != _SETUP_ACTION)' \
+    'if s.status == "skip" and s.reason != _SETUP_ACTION and not s.unsafe)'
   mutation red "--list naming a setup skip" \
     '            elif p.unsafe:' '            elif False:'
   mutation red "sudo being found" 'by_sudo |= tool == "sudo"' 'by_sudo |= False'
