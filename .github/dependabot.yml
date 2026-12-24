@@ -1,0 +1,44 @@
+version: 2
+
+# One version PR per ecosystem keeps the total at two. Dependabot manages
+# security PRs separately and does not apply a cooldown to those fixes.
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /adapters/openclaw
+      - /orchestrator/web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 1
+    groups:
+      npm-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directories:
+      - /configs/scripts/ads
+      - /configs/scripts/blog/*
+      - /configs/scripts/seo
+      - /configs/skills/blog-*/scripts
+      - /mcp-package
+      - /orchestrator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 1
+    groups:
+      pip-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+      pip-security:
+        applies-to: security-updates
+        patterns: ["*"]

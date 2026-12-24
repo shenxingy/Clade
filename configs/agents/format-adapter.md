@@ -152,7 +152,7 @@ If Pillow is not installed, use the `file` command as fallback:
 file [filepath]
 ```
 This provides format info but not exact dimensions. Note in the report:
-"Dimension validation skipped. Pillow not installed. Install with: pip install Pillow>=11.0.0"
+"Dimension validation skipped. Pillow not installed. With Python 3.11 or newer, run: python -m pip install 'Pillow>=13.0.0,<14.0.0'"
 
 ## Safe Zone Check
 
