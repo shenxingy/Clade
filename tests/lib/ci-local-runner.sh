@@ -602,7 +602,7 @@ git -C "$TAGS" init -q && git -C "$TAGS" add -A \
 
 if cl_cases runner-labels; then
 # ─── Runner labels ───────────────────────────────────────────────────
-section "runner labels match case-insensitively: a foreign self-hosted job is a platform skip"
+section "runner labels match case-insensitively: a foreign self-hosted job is not tested here"
 OUT="$(python3 "$RUNNER" --repo "$LABELS" --list 2>&1)"
 lafter() { grep -A1 -F -- "] $1 " <<< "$OUT"; }
 assert_contains "$(lafter 'Self-hosted Other')" "needs $CI_TEST_OTHER; this machine is $CI_TEST_HOST" \
@@ -616,18 +616,18 @@ assert_contains "$(lafter 'Other Arch')" "needs $RL_OTHER_ARCH; this machine is 
 for j in 'Self-hosted Here' 'Same Arch' 'Commented'; do
   assert_contains "$(lafter "$j")" "[run ] $j" "$j runs here"
 done
-assert_lacks "$OUT" "UNPROVEN" "a platform skip is reasoned, never an unproven lane"
+assert_eq "$(grep -c "UNPROVEN — needs" <<< "$OUT")" "6" "a push or pull request starts those six jobs: unproven here"
 rm -f "$LABELS"/.*-ran
 OUT="$(python3 "$RUNNER" --repo "$LABELS" 2>&1)"; RC=$?
-assert_eq "$RC" "0" "the label fixture passes"
-assert_contains "$OUT" "ci-local: 3/3 job(s) passed" "exactly the three jobs for this platform ran, and the verdict is green"
+assert_eq "$RC" "2" "a run without them is not green"
+assert_contains "$OUT" "ci-local: PARTIAL: 3/3 job(s) passed" "exactly the three jobs for this platform ran"
 for m in self-other block-list group-labels flow-group hosted-upper other-arch; do
   if [[ -e "$LABELS/.$m-ran" ]]; then fail "the .$m-ran job did not execute on the wrong platform" "it ran"
   else pass "the .$m-ran job did not execute on the wrong platform"; fi
 done
 # Round 1 ran `--job "Release-script tests"`: a named job is still planned in full.
 OUT="$(python3 "$RUNNER" --repo "$LABELS" --job "Self-hosted Other" 2>&1)"
-assert_contains "$OUT" "skipped Self-hosted Other: needs $CI_TEST_OTHER" "--job on a foreign self-hosted job skips it here"
+assert_contains "$OUT" "not tested Self-hosted Other: needs $CI_TEST_OTHER" "--job on a foreign self-hosted job skips it here"
 if [[ -e "$LABELS/.self-other-ran" ]]; then fail "--job did not run the foreign job's steps here" "it ran"
 else pass "--job did not run the foreign job's steps here"; fi
 fi
@@ -663,7 +663,7 @@ for f in outer-env outer-path outer-output outer-state; do
   if [[ -s "$SANDBOX/$f" ]]; then fail "a step did not write the outer job's $f" "$(head -3 "$SANDBOX/$f")"
   else pass "a step did not write the outer job's $f"; fi
 done
-assert_contains "$OUT" "unproven Runner Files › Reads an output" \
+assert_contains "$OUT" "not tested Runner Files › Reads an output" \
   "steps.<id>.outputs is still unproven: the output is written, never read"
 if [[ -e "$FILES/.output-read-ran" ]]; then fail "the output-reading step did not run" "it ran"
 else pass "the output-reading step did not run"; fi
@@ -943,7 +943,7 @@ fi
 
 # ─── Mutations ───────────────────────────────────────────────────────
 # Called from the suite's mutation table, where `mutation` is defined. Each
-# anchor matches ci-local.py or ci_local_runner.py exactly once.
+# anchor matches ci-local.py or one of its modules exactly once.
 ci_local_runner_mutations() {
   # Runner labels.
   mutation_group runner-labels
@@ -1120,11 +1120,11 @@ ci_local_runner_mutations() {
   mutation red "a branches: filter keeping a workflow off the tag tier" \
     'or filters.keys() & {"branches", "branches-ignore"}:' ':'
   mutation red "another push/PR trigger keeping a workflow off the tag tier" \
-    'if not triggers - {"push"} <= _OFF_PUSH_PR:' 'if False:'
+    'if not events.keys() - {"push"} <= _OFF_PUSH_PR:' 'if False:'
   mutation red "a tag at HEAD running the tag tier" \
     'tags = runner.head_tags(repo)' 'tags: list[str] = []'
   mutation red "--all announcing a tag tier" \
-    'if r is None and j.tag_tier and not tags and j not in conditional]' 'if False]'
+    'if r is None and (j.scheduled or j.tag_tier and not tags) and j not in conditional]' 'if False]'
   mutation red "a block-style push: being read" \
-    'kid_pad = min(_indent(k) for k in kids)' 'return {}'
+    'for pad, dash, key, text in rows:' 'for pad, dash, key, text in []:'
 }

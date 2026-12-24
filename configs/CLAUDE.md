@@ -72,25 +72,24 @@ hand-maintained "run these before committing" list is the thing that drifts:
 one such list in this toolkit was wrong twice, covering 4 of 7 gates and later
 7 of 11 plus 0 of 17 suites, both times looking authoritative.
 
-**Reading its output honestly.** A skipped job is reported with its reason and
-never dropped — "nothing ran" and "everything passed" must not look alike. It
-skips six classes. Four leave the result intact: a workflow
-triggered by `pull_request_target` and by no push or pull_request (it acts on
-the GitHub API, not the tree), a workflow whose push trigger filters on
-`tags:` alone (a tag tier; it runs on a head that carries a tag), a job whose
-`if:` is false on every push and pull_request — a `schedule`/`workflow_dispatch`
-tier or `failure()` (`--all` includes these and the tag tier) — and jobs whose
-runner labels name a platform this machine is not, compared case-insensitively
-as GitHub does (`[self-hosted, macOS]`, an `ARM64` label; proven only on that
-machine). The fifth is a lane the hosted run executes and
-this runner cannot reproduce: a job using `services:`, `container:`,
+**Reading its output honestly.** Every job and step that did not run is listed
+as `not tested` with its reason (JSON `not_tested`), save actions known only to
+set up. Three classes leave the result intact:
+a workflow triggered by `pull_request_target` and by no push or pull_request,
+one whose push trigger filters on `tags:` alone (a tag tier; it runs on a head
+that carries a tag), and a job whose `if:` is false on every push and
+pull_request (`--all` includes these and the tag tier). Every other one is
+**unproven**: a workflow only a schedule starts (`--all` or `--job` runs it); a
+job whose runner labels name a platform this machine is not, compared
+case-insensitively as GitHub does (`[self-hosted, macOS]`; proven only on that
+machine); and a lane this runner cannot reproduce: a job using `services:`, `container:`,
 `strategy:`, a reusable workflow or a `defaults:` beyond bash and
 `working-directory`, or a body it cannot read; a `runs-on:` or job-level `if:` it
 cannot evaluate; a step whose `if:` or `${{ }}` expression it cannot evaluate;
 a step that needs a repository secret, declared, inherited or used in `run:` —
 never run here, because a tool run without it falls back to this machine's own
 credentials (`~/.aws`, `gh auth`, `~/.npmrc`); and an action step other than
-checkout, cache, artifact upload/download or a `setup-*` action, so a job whose
+checkout, cache, artifact upload/download or a known setup action, so a job whose
 only gates are a lint action or a local composite is unproven, not setup-only.
 A step whose *inherited* env holds a non-secret `${{ }}` value (a
 workflow-level `REPO: ${{ github.repository }}`) runs with that variable unset,
@@ -102,7 +101,7 @@ prefix the workflow names, under `sudo` (run only with `--allow-host-mutation`,
 below), and in a step whose text or output shows nvm, which refuses the
 prefix: that step runs without it and says so (`docs/ci-gates.md` names the
 two nvm shapes this misses). `npm config set prefix` still writes
-`~/.npmrc`.) The sixth is a step written
+`~/.npmrc`.) The last class is a step written
 for a throwaway runner that would change this host: `sudo` in any form,
 `docker system/image/builder/volume prune`, a `docker rmi` of every image,
 `rm` of a path outside the checkout and `$RUNNER_TEMP`, `apt-get
@@ -112,8 +111,8 @@ host with passwordless sudo, deleted 316 GB of its Docker images. A step that
 is only host setup or cleanup leaves the result intact (a gate that needed its
 install fails visibly); a gate step holding such a command is unproven. The
 summary and the JSON `skipped_unsafe` name each one; `--allow-host-mutation`
-runs them, on a throwaway VM only. The fifth class and the sixth's gate steps
-are **unproven**: the summary line reads `PARTIAL`, names each one, and the JSON lists them under
+runs them, on a throwaway VM only. With anything unproven the summary line reads
+`PARTIAL`, names each one, and the JSON lists them under
 `unproven`. A run in which no job ran at all reads `NOTHING RAN` (JSON
 `verdict: none`). **Neither is green** — prove those lanes hosted (or where
 their services exist) before reading a local run as a merge signal. Either

@@ -326,9 +326,9 @@ def test_fast_run_dispatcher_runs_from_the_plugin_without_a_clade_install(tmp_pa
     needed = set()
     for source in scripts.glob("*.py"):
         code = source.read_text(encoding="utf-8")
-        needed |= {f"{name}.py" for name in re.findall(r"^\s*import (fast_run_\w+|ci_local_runner)\b", code, re.M)}
+        needed |= {f"{name}.py" for name in re.findall(r"^\s*import (fast_run_\w+|ci_local_\w+)\b", code, re.M)}
         needed |= set(re.findall(r'here / "([\w.-]+\.py)"', code))
-    assert {"fast_run_engine.py", "land-pr.py", "ci-local.py", "ci_local_runner.py"} <= needed
+    assert {"fast_run_engine.py", "land-pr.py", "ci-local.py", "ci_local_runner.py", "ci_local_triggers.py"} <= needed
     missing = sorted(name for name in needed if not (scripts / name).is_file())
     assert not missing, f"the bundled dispatcher loads files the plugin does not ship: {missing}"
     for helper in scripts.glob("*.py"):

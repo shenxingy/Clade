@@ -23,10 +23,10 @@ lanes --strict >/dev/null; RC=$?
 assert_eq "$RC" "2" "an explicit --strict is still accepted and still exits 2"
 # The explanation line tells the reader what the exit code was and how to get the old one.
 OUT="$(lanes)"
-assert_contains "$OUT" "did not prove them. Prove them hosted (or where their services exist) — exit 2 (--no-strict: 0)." \
+assert_contains "$OUT" "Prove them hosted, or on a machine that has what they need — exit 2 (--no-strict: 0)." \
   "the PARTIAL line names the exit 2 and the flag that turns it off"
 OUT="$(lanes --no-strict)"
-assert_contains "$OUT" "where their services exist) — exit 0 under --no-strict." \
+assert_contains "$OUT" "has what they need — exit 0 under --no-strict." \
   "under --no-strict it says the exit was 0 because of the flag"
 assert_lacks "$OUT" "exit 2" "and does not claim an exit 2 it did not make"
 

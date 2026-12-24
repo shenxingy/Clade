@@ -22,7 +22,7 @@
 # the record's head, dirty flag and clean stdout in ci-local-record.sh, the
 # default exit 2 and --no-strict in ci-local-strict.sh.
 # The last suite removes each guard from a copy of ci-local.py and
-# ci_local_runner.py and requires this suite to go red (a stale anchor fails).
+# its ci_local_*.py modules and requires this suite to go red (a stale anchor fails).
 #
 # Usage:
 #   bash tests/test-ci-local.sh        # Run all tests
@@ -222,7 +222,7 @@ assert_contains "$OUT" "1/1 job(s) passed" "the count reflects what actually ran
 section "nothing-ran must not look like everything-passed"
 OUT="$(run_it --job "Other Platform")"; RC=$?
 assert_eq "$RC" "2" "a job that cannot run here is not a failure (1) and not green: exit 2"
-assert_contains "$OUT" "skipped Other Platform" "the skip is reported in the summary"
+assert_contains "$OUT" "not tested Other Platform: needs" "the skip is reported in the summary"
 assert_contains "$OUT" "0/0 job(s) passed" "zero jobs ran, and the summary says zero"
 # And zero jobs is not a pass. The verdict read "pass" here when it was first
 # added, and /green reads "pass" as green.
@@ -258,7 +258,7 @@ else
 fi
 OUT="$(run_it --job "Matrix Job")"
 assert_contains "$OUT" "0/0 job(s) passed" "a matrix job is never counted as passed"
-assert_contains "$OUT" "unproven Matrix Job" "and it is named as an unproven lane"
+assert_contains "$OUT" "not tested Matrix Job: uses strategy" "and it is named, with its reason"
 
 # A failure outranks everything: the exit 2 is for "nothing failed, but".
 OUT="$(run_it)"; RC=$?
@@ -464,9 +464,9 @@ assert_eq "$RC" "0" "--no-strict keeps the report-only week's exit 0 on PARTIAL"
 assert_contains "$OUT" "ci-local: PARTIAL: 3/3 job(s) passed" "the summary line says PARTIAL"
 assert_contains "$OUT" "4 lane(s) unproven: Defaults Build, Backend Tests, E2E › Run E2E, E2E › Changed-only step" \
   "and names every unproven lane on that line"
-assert_contains "$OUT" "unproven Backend Tests: uses services" "each unproven lane carries its reason"
-assert_contains "$OUT" "skipped triage: runs on GitHub's side only" "a reasoned skip is still listed as skipped"
-assert_lacks "$OUT" "unproven Nightly DB" "a conditional tier is not an unproven lane"
+assert_contains "$OUT" "not tested Backend Tests: uses services" "each lane that did not run carries its reason"
+assert_contains "$OUT" "not tested triage: runs on GitHub's side only" "a reasoned skip is listed as not tested too"
+assert_contains "$OUT" "not tested Nightly DB: conditional" "and so is a conditional tier"
 assert_contains "$OUT" "PARTIAL is not green" "the output says what PARTIAL means"
 assert_lacks "$OUT" "FAILED" "nothing failed: env reached the step and failure() stayed off the success path"
 assert_ran cleanup "an if: \${{ always() }} step runs on the success path"
@@ -484,7 +484,7 @@ assert_eq "$RC" "2" "with no flag it exits 2 when nothing failed but a lane is u
 assert_contains "$OUT" "ci-local: PARTIAL:" "and it is the PARTIAL verdict that made it 2, not a usage error"
 OUT="$(lanes --job "Unit Tests")"; RC=$?
 assert_eq "$RC" "0" "it exits 0 when every lane that was asked for is proven"
-assert_contains "$OUT" "ci-local: 1/1 job(s) passed" "a fully proven run has no PARTIAL in its summary"
+assert_contains "$OUT" "ci-local: NARROWED: 1/1 job(s) passed" "a fully proven run has no PARTIAL in its summary"
 assert_lacks "$OUT" "PARTIAL" "not even in the explanation line"
 
 # An explicitly named conditional job runs — but it is still planned in full,
@@ -493,7 +493,7 @@ clear_markers
 OUT="$(lanes --job "Nightly DB")"; RC=$?
 assert_not_ran nightly "--job on a conditional services job does not run it on the host"
 assert_eq "$RC" "2" "and its exit 2 reports it as unproven"
-assert_contains "$OUT" "unproven Nightly DB: uses services" "naming services as the reason"
+assert_contains "$OUT" "not tested Nightly DB: uses services" "naming services as the reason"
 OUT="$(lanes --all --list)"
 assert_contains "$(after 'Nightly DB')" "UNPROVEN — uses services" "with --all the nightly services job is an unproven lane"
 
@@ -1206,8 +1206,8 @@ NMUT=0; MUT_NAMES=(); MUT_EXPECT=(); MUT_GROUPS=(); CL_GROUP=
 
 # mutation EXPECT NAME ANCHOR REPLACEMENT [ANCHOR REPLACEMENT ...] — literal
 # text, no regex; each anchor must match the current copies exactly once,
-# across ci-local.py and the ci_local_runner.py it imports, and is applied to
-# the file that holds it. Each mutant is a directory holding both. Builds the
+# across ci-local.py and the ci_local_*.py it imports, and is applied to
+# the file that holds it. Each mutant is a directory holding them all. Builds the
 # mutant only; they all run, bounded-parallel, after the list.
 mutation() {
   local expect="$1" name="$2" out
@@ -1215,9 +1215,9 @@ mutation() {
   shift 2
   mkdir -p "$out"
   cp "$RUNNER" "$out/ci-local.py"
-  cp "$(dirname "$RUNNER")/ci_local_runner.py" "$out/ci_local_runner.py"
+  cp "$(dirname "$RUNNER")"/ci_local_*.py "$out/"
   while [[ "$#" -ge 2 ]]; do
-    if ! CL_A="$1" CL_R="$2" python3 - "$out/ci-local.py" "$out/ci_local_runner.py" <<'PY'
+    if ! CL_A="$1" CL_R="$2" python3 - "$out"/ci*.py <<'PY'
 import os, sys
 a, r = os.environ["CL_A"], os.environ["CL_R"]
 texts = {p: open(p, encoding="utf-8").read() for p in sys.argv[1:]}
@@ -1228,7 +1228,7 @@ for path, text in texts.items():
         open(path, "w", encoding="utf-8").write(text.replace(a, r))
 PY
     then
-      fail "mutation '$name': its anchor no longer matches ci-local.py and ci_local_runner.py exactly once"
+      fail "mutation '$name': its anchor no longer matches ci-local.py and its modules exactly once"
       return 0
     fi
     shift 2
@@ -1254,12 +1254,12 @@ mutation red "the real user base under --clean-home" \
   'env["PYTHONUSERBASE"] = site.getuserbase()' 'pass'
 mutation_group lanes
 mutation red "the reasoned-first order (unmodelled tested before pull_request_target)" \
-  '    triggers = workflow_triggers(on_block)
+  '    if "pull_request_target" in events and not events & _PUSH_PR_EVENTS:
 ' '    if job.unmodelled:
         what = ", ".join(sorted(set(job.unmodelled)))
         return Skip(f"uses {what}, which this runner does not model — run it hosted, "
                     "or split the job", unproven=True)
-    triggers = workflow_triggers(on_block)
+    if "pull_request_target" in events and not events & _PUSH_PR_EVENTS:
 '
 mutation red "unproven on an unmodelled job (services:)" \
   '"or split the job", unproven=True)' '"or split the job")'
@@ -1295,7 +1295,7 @@ mutation red "planning a --job conditional in full" \
         plan = [(j, None if r and r.reason.startswith("conditional") else r) for j, r in plan]
 '
 mutation red "unproven steps reaching the lane list" \
-  'lanes.extend(Lane(r.job, s.name, s.reason) for s in r.unproven_steps)' 'pass'
+  'lanes.extend(Lane(r.job, s.name, s.reason, ran=s.status != "skip") for s in r.unproven_steps)' 'pass'
 mutation red "the PARTIAL prefix on the summary line" \
   'prefix = {"partial": "PARTIAL: ", "flaky"' 'prefix = {"flaky"'
 mutation_group core
@@ -1422,17 +1422,19 @@ mutation red "a negated event test not reading as one" \
   'm = _EVENT_EQ.fullmatch(e)' 'm = _EVENT_EQ.search(e)'
 # pull_request_target triggers.
 mutation red "a push trigger beside pull_request_target keeping the workflow local" \
-  'if "pull_request_target" in triggers and not triggers & _PUSH_PR_EVENTS:' \
-  'if "pull_request_target" in triggers:'
-mutation red "comments stripped from the on: block" \
-  'lines = [re.sub(r"(^|\s)#.*$", "", ln).rstrip() for ln in on_block.splitlines()]' \
-  'lines = [ln.rstrip() for ln in on_block.splitlines()]'
+  'if "pull_request_target" in events and not events & _PUSH_PR_EVENTS:' \
+  'if "pull_request_target" in events:'
+mutation red "comments skipped in the on: block" \
+  "        if not text or text[0] == \"#\":
+            i += 1
+            continue
+" ''
 mutation red "a column-0 comment not ending the on: block" \
   're.match(r"[]#}]|-(\s|$)", lines[i])' 're.match(r"[]}]|-(\s|$)", lines[i])'
 mutation red "flow-style triggers" \
-  'return set(_flow_names(head))' 'return {head}'
+  'events = {name: _filters(v, []) for name, v in _entries(value).items()}' 'events = {value: {}}'
 mutation red "a quoted on: key" \
-  '_ON_KEY = re.compile(r"""^(on|"on"|'"'"'on'"'"')\s*:""")' '_ON_KEY = re.compile(r"^on\s*:")'
+  '^(?:on|"on"|'"'"'on'"'"')\s*:' '^on\s*:'
 # Gates that are actions.
 mutation red "a gate action being unproven" \
   ': this runner executes only run: steps",
@@ -1440,12 +1442,11 @@ mutation red "a gate action being unproven" \
 mutation red "a job whose gates are actions being unproven" \
   '+ ", ".join(actions)[:120], unproven=True)' '+ ", ".join(actions)[:120])'
 mutation red "only setup actions being setup" \
-  'return any(p.startswith("setup-") or p == "action-setup" for p in parts[1:])' 'return True'
+  'return bool(at) and name in _SETUP_ACTIONS' 'return bool(at)'
 mutation red "checkout, cache and artifacts being setup" \
-  '_SETUP_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})' \
-  '_SETUP_ACTIONS: frozenset[str] = frozenset()'
+  'return bool(at) and name in _SETUP_ACTIONS' 'return False'
 mutation red "a local composite never being a setup action" \
-  'return False      # ./local composite' 'return True      # ./local composite'
+  'return bool(at) and name' 'return not at or name'
 mutation red "an action off the success path being reasoned" \
   'if step.condition and success_path_if(step.condition) is False:
             return StepPlan(False, f"if: {_scalar(step.condition)[:60]} is false on the success path")' \

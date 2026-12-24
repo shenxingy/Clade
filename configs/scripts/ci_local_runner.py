@@ -12,11 +12,11 @@ repositories that moved their CI to owned hardware (scamai, 2026-11-21):
    ci-local.py matched lower-case substrings of the raw value, so
    `[self-hosted, macOS, macserver-public]` named no platform at all: it RAN
    on Linux, and a witty macOS job's steps executed on a Linux host.
-2. **Which pushes start a workflow.** A push trigger whose only filters are
-   `tags:`/`tags-ignore:` fires for tags and never for a branch. Run on a
-   branch head, such a workflow's "tag matches version" check failed by
-   construction (email-town-labeler's release.yml read `GITHUB_REF_NAME` as
-   empty), so every non-tag gate of that repository read `fail`.
+2. **Whether the head carries a tag.** A push trigger whose only filters are
+   `tags:`/`tags-ignore:` fires for tags and never for a branch (which events
+   start a workflow is read in ci_local_triggers.py). Run on a branch head,
+   such a workflow's "tag matches version" check read `GITHUB_REF_NAME` as
+   empty, so every non-tag gate of that repository read `fail`.
 3. **The files and variables every step gets.** `$GITHUB_ENV`, `$GITHUB_PATH`,
    `$GITHUB_OUTPUT`, `$GITHUB_STEP_SUMMARY`, `$RUNNER_TEMP` and
    `$GITHUB_WORKSPACE` were unset, so `echo dir >> "$GITHUB_PATH"` failed
@@ -97,17 +97,6 @@ def flow_items(text: str) -> list[tuple[str, str]]:
             name, _, value = it.partition(":")
             out.append((name.strip().strip("'\""), value.strip()))
     return out
-
-
-def join_flow(on_block: str) -> str:
-    """An `on:` whose `[…]` or `{…}` goes on over the next lines, put on one.
-    Read by its first line alone, `on: [` had no triggers, and a workflow that
-    lists only pull_request_target there ran on this machine."""
-    lines = [ln.strip() for ln in map(_uncomment, on_block.splitlines()) if ln.strip()]
-    flow = lines and lines[0].partition(":")[2].strip().startswith(("[", "{"))
-    if flow and not lines[-1].endswith(("]", "}")):
-        return "on:"                        # its end is somewhere this file does not look
-    return " ".join(lines) if flow else on_block
 
 
 def flow_names(text: str) -> list[str]:
@@ -337,71 +326,7 @@ def platform_need(runs_on: str, system: str, machine: str) -> str | None:
     return None
 
 
-# ─── 2. Tag-only push tiers ──────────────────────────────────────────────────
-# Events that never start a run for a branch push or a pull request. A workflow
-# whose push trigger filters on tags alone, and whose every other trigger is in
-# this list, is a tag tier: the hosted run of a branch push or PR never
-# executes it, exactly as it never executes a schedule tier. Any other trigger
-# (pull_request, workflow_call, workflow_run, merge_group, create …) may start
-# it on that path, so the workflow stays a push/PR workflow, as it was read
-# before this tier existed.
-_OFF_PUSH_PR = frozenset({"workflow_dispatch", "schedule", "release", "repository_dispatch"})
-
-
-def push_filters(on_block: str) -> dict[str, str] | None:
-    """The filters under an `on:` block's push trigger, name -> value text
-    ({"tags": '["v*"]'}; {} for a bare push), or None when push is not a
-    trigger. Flow and block styles, comments ignored."""
-    lines = [ln for ln in (_uncomment(x) for x in on_block.splitlines()) if ln.strip()]
-    if not lines:
-        return None
-    head = lines[0].split(":", 1)[1].strip() if ":" in lines[0] else ""
-    if head:                                   # on: push | [push, …] | {push: {…}}
-        value = dict(flow_items(head)).get("push")
-        return None if value is None else dict(flow_items(value)) if value.startswith("{") else {}
-    body = lines[1:]
-    if not body:
-        return None
-    pad = min(_indent(ln) for ln in body)
-    for i, ln in enumerate(body):
-        if _indent(ln) != pad:
-            continue
-        item = ln.strip()
-        if item.startswith("- "):              # on:\n  - push
-            if item[2:].strip().strip("'\"") == "push":
-                return {}
-            continue
-        name, _, rest = item.partition(":")
-        if name.strip().strip("'\"") != "push":
-            continue
-        if rest.strip():
-            return dict(flow_items(rest)) if rest.strip().startswith("{") else {}
-        kids = []
-        for nxt in body[i + 1:]:
-            if _indent(nxt) <= pad:
-                break
-            kids.append(nxt)
-        if not kids:
-            return {}
-        kid_pad = min(_indent(k) for k in kids)
-        return {k.strip().partition(":")[0].strip().strip("'\""): k.strip().partition(":")[2].strip()
-                for k in kids if _indent(k) == kid_pad}
-    return None
-
-
-def tag_tier(on_block: str, triggers: set[str]) -> str | None:
-    """The tag filter of a workflow that only a tag push starts — e.g.
-    `tags: ["v*"]` — or None. `triggers` is the workflow's event names."""
-    filters = push_filters(on_block)
-    if filters is None or "push" not in triggers:
-        return None
-    if not filters.keys() & {"tags", "tags-ignore"} or filters.keys() & {"branches", "branches-ignore"}:
-        return None
-    if not triggers - {"push"} <= _OFF_PUSH_PR:
-        return None
-    key = "tags" if "tags" in filters else "tags-ignore"
-    return f"{key}: {filters[key]}" if filters[key] else key   # a block list shows its key
-
+# ─── 2. Tags at the checkout's HEAD ──────────────────────────────────────────
 
 def head_tags(repo: Path) -> list[str]:
     """The tags pointing at the checkout's HEAD; [] outside git."""
@@ -1092,6 +1017,38 @@ class StepLimit:
     def recheck(self) -> None:
         if self.follows_load:
             self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])
+
+
+# ─── Actions that only prepare the runner ────────────────────────────────────
+# Skipping one leaves nothing untested. Every other action — a lint action, a
+# local composite (`./.github/actions/test`), a test-runner action — is a gate
+# the hosted run executes and this runner does not. Known by its whole name: any
+# path with `setup-` in it counted before, so `example/ci/setup-and-test` was
+# left out of a pass without a word. One missing here makes a run PARTIAL and is
+# named there. gradle/actions/setup-gradle is missing on purpose: up to v3 it
+# also ran a build, `with: arguments: test`.
+_SETUP_ACTIONS = frozenset("""
+    actions/checkout actions/cache actions/cache/restore actions/cache/save
+    actions/upload-artifact actions/download-artifact
+    actions/setup-dotnet actions/setup-elixir actions/setup-go
+    actions/setup-haskell actions/setup-java actions/setup-node
+    actions/setup-python actions/setup-ruby
+    android-actions/setup-android astral-sh/setup-uv aws-actions/setup-sam
+    azure/setup-helm azure/setup-kubectl denoland/setup-deno
+    docker/setup-buildx-action docker/setup-compose-action
+    docker/setup-docker-action docker/setup-qemu-action erlef/setup-beam
+    google-github-actions/setup-gcloud hashicorp/setup-terraform
+    julia-actions/setup-julia maxim-lobanov/setup-xcode mlugg/setup-zig
+    nttld/setup-ndk oven-sh/setup-bun pnpm/action-setup r-lib/actions/setup-pandoc
+    r-lib/actions/setup-r replicate/setup-cog ruby/setup-ruby
+    shivammathur/setup-php supabase/setup-cli swift-actions/setup-swift
+""".split())
+
+
+def is_setup_action(uses: str) -> bool:
+    name, at, _ = uses.lower().partition("@")
+    # No @: a ./local composite or a docker://image, which may be anything.
+    return bool(at) and name in _SETUP_ACTIONS
 
 
 # ─── Emulating actions/setup-python ──────────────────────────────────────────

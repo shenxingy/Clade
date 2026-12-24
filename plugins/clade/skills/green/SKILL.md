@@ -73,18 +73,20 @@ say so, then fall back to the gates the project documents itself (its
 `AGENTS.md`, `AGENTS.md`, or `Makefile`) and report which of those you ran.
 Never report a build green on the strength of a runner that found no gates.
 
-Read what will be skipped and why. A job needing a platform this machine is not
-belongs on the machine that has it, not on a hosted runner at 2x or 10x; the
-runner labels are compared case-insensitively, as GitHub does, so
-`[self-hosted, macOS]` and an `ARM64` label name a platform. A workflow
-triggered by `pull_request_target` and by no push or pull_request, a workflow
-whose push trigger filters on `tags:` alone (a tag tier, run on a head that
-carries a tag), and a job whose `if:` is false on every push and pull_request
-(a schedule or dispatch tier) genuinely do not run here; say so rather than
-reporting a clean run that covered less than it looks.
+Read what will not be tested and why. A workflow triggered by
+`pull_request_target` and by no push or pull_request, a workflow whose push
+trigger filters on `tags:` alone (a tag tier, run on a head that carries a
+tag), and a job whose `if:` is false on every push and pull_request do not run
+on the hosted push either; say so rather than reporting a clean run that
+covered less than it looks.
 
-A `↳ UNPROVEN` line is different in kind: a lane the hosted run executes on
-every push that this runner cannot reproduce — a job using `services:`,
+A `↳ UNPROVEN` line is different in kind: the run is no pass without it. A job
+needing a platform this machine is not belongs on the machine that has it, not
+on a hosted runner at 2x or 10x; the runner labels are compared
+case-insensitively, as GitHub does, so `[self-hosted, macOS]` and an `ARM64`
+label name a platform. A workflow only a schedule starts is not run here
+(`--job <id>` runs one of its jobs). The rest are lanes this runner cannot
+reproduce — triggers or a workflow it cannot read; a job using `services:`,
 `container:`, `strategy:`, a reusable workflow or a `defaults:` setting more
 than `run:` `shell: bash` and `working-directory`, or one whose body it cannot
 read; a `runs-on:` or job-level `if:` it cannot evaluate; a step whose `if:` or
@@ -92,7 +94,7 @@ read; a `runs-on:` or job-level `if:` it cannot evaluate; a step whose `if:` or
 inherited from job or workflow env, or used in `run:` — which never runs here,
 because a tool run without it falls back to this machine's own credentials
 (`~/.aws`, `gh auth`, `~/.npmrc`); an action step other than checkout, cache,
-artifact upload/download or a `setup-*` action, so a job whose only gates are a
+artifact upload/download or a known setup action, so a job whose only gates are a
 lint action or a local composite is unproven, not setup-only. A step whose
 INHERITED env holds a non-secret `${{ }}` value (a workflow-level
 `REPO: ${{ github.repository }}`) runs with that variable unset, and its pass is
@@ -252,7 +254,8 @@ State plainly:
 - every **unproven** lane with its reason, and what would prove it
 - every **flaky** step with its first exit code, the failing case its first
   output names, and the cause, or that none was found
-- every skipped job with its reason, including the platform it needs
+- every job and step that was **not tested** (`not_tested` in the JSON) with
+  its reason, including the platform it needs
 - for each fix: the root cause in one sentence, and the file changed
 - anything you chose **not** to fix and why
 - if you touched a gate at all, say exactly what and why, at the top
