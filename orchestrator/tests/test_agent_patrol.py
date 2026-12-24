@@ -422,15 +422,18 @@ def test_a_transcript_that_cannot_be_read_to_its_end_gives_no_answer(fleet, stat
     damage(transcript, lost)
     row = fleet.one("lane")
     assert (row["state"], row["minutes"]) == ("unknown", 80), row
-    assert row["detail"] == f"Claude Code says {status}; a line after the last event in its transcript cannot be read"
-    damage(transcript, *(json.dumps(r).encode() for r in (asked(20, "go"), said(10, "Done."))))
-    assert fleet.one("lane")["state"] == ("free" if status == "idle" else "own-job"), "what came later is known again"
+    assert row["detail"] == f"Claude Code says {status}; a line of its transcript cannot be read"
 
 
-def test_the_end_of_the_turn_is_enough_after_a_damaged_line(fleet):
-    fleet.session("lane", "idle", [asked(50, "go"), said(40, "Done.")])
-    damage(fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl", b"{", json.dumps(turn_over(40)).encode())
-    assert fleet.one("lane")["state"] == "free"
+@pytest.mark.parametrize("after", [[turn_over(10)], [asked(20, "go"), said(10, "Ready to close."), turn_over(10)]])
+def test_nothing_that_comes_later_makes_up_for_a_line_that_is_lost(fleet, after):
+    """It can have been the next input, so that the answer before it is an old one, or the start of a job."""
+
+    fleet.config(finished="ready to close")
+    fleet.session("lane", "idle", FINISHED_BEFORE)
+    damage(fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl", DAMAGE[0],
+           *(json.dumps(record).encode() for record in after))
+    assert fleet.one("lane")["state"] == "unknown"
 
 
 def test_a_last_line_longer_than_the_part_read_is_not_an_empty_transcript(fleet):
@@ -442,7 +445,7 @@ def test_an_ended_session_whose_transcript_is_damaged_is_not_said_to_have_been_a
     damage(fleet.left("lane", [asked(50, "go"), said(40, "Done.")]), DAMAGE[0])
     row = fleet.one("id-lane")
     assert (row["state"], row["minutes"]) == ("unknown", 40)
-    assert row["detail"].startswith("no process, a line after the last event in its transcript cannot be read")
+    assert row["detail"].startswith("no process, a line of its transcript cannot be read")
 
 
 def planned(ago: float, wakes_in: float) -> list[dict]:
@@ -509,7 +512,8 @@ def test_output_that_is_no_list_is_not_an_empty_fleet(fleet):
     assert "sessions of one: claude agents --json printed no JSON array" in fleet.text()
 
 
-@pytest.mark.parametrize("strange", [None, "id-lane", {"pid": 7, "status": "idle"}])
+@pytest.mark.parametrize("strange", [None, "id-lane", {"pid": 7}, {"sessionId": " "}, {"sessionId": 7},
+                                     {"sessionId": " id-lane"}])
 def test_an_entry_that_names_no_session_makes_the_list_incomplete(fleet, strange):
     fleet.left("lane", [asked(40, "go")])
     fleet.session("other", "idle", [said(60, "Done.")])
@@ -556,11 +560,9 @@ def test_a_codex_thread_that_cannot_be_read_to_its_end_gives_no_answer(fleet, lo
     said_after = {"timestamp": stamp(20), "type": "event_msg", "payload": {"type": "agent_message"}}
     damage(path, lost, json.dumps(said_after).encode())
     row = fleet.one("lane")
-    assert (row["state"], row["detail"]) == ("unknown", "a line after the last event in its transcript cannot be read")
-    damage(path, json.dumps({**said_after, "payload": {"type": "task_started"}}).encode())
-    assert fleet.one("lane", "--quiet-min", "60")["state"] == "working"
-    damage(path, lost, json.dumps({**said_after, "payload": {"type": "task_complete"}}).encode())
-    assert fleet.one("lane")["state"] == "free"
+    assert (row["state"], row["detail"]) == ("unknown", "a line of its transcript cannot be read")
+    damage(path, *(json.dumps({**said_after, "payload": {"type": kind}}).encode() for kind in ("task_started", "task_complete")))
+    assert fleet.one("lane")["state"] == "unknown"
 
 
 def test_codex_threads_that_cannot_be_read_are_counted_and_hide_no_other(fleet):

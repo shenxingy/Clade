@@ -140,7 +140,7 @@ class Tail:
     wakes_at: float | None = None                       # when it planned to go on by itself
     name: str = ""                                      # the session's own name, when it has one
     scripted: bool = False                              # started by a program, not in a window
-    damaged: bool = False                               # something after the last event could not be read
+    damaged: bool = False                               # a line in the part that was read is no record
 
 
 def epoch(stamp: object) -> float | None:
@@ -251,14 +251,14 @@ def read_tail(records: Iterable[dict[str, Any]]) -> Tail:
             tail.retries += 1
             continue
         if kind == "system" and record.get("subtype") == "turn_duration":
-            tail.turn_open, tail.turn_ended, tail.damaged = False, tail.turn_ended or at, False
+            tail.turn_open, tail.turn_ended = False, tail.turn_ended or at
             calls.clear()                           # what has no result now never gets one
             continue
         if kind not in ("user", "assistant"):
             continue
         if at:
             tail.last_event = max(at, tail.last_event or at)
-        tail.retries, tail.damaged = 0, False
+        tail.retries = 0
         if kind == "user":
             _fold_user(record, at, tail, calls, jobs, ended)
         else:
@@ -316,7 +316,8 @@ def _fold_assistant(record: dict[str, Any], at: float | None, tail: Tail, calls:
     tail.turn_open, tail.turn_ended = (False, at) if over else (True, None)
 
 
-# Stands in the place of a line that is no record, so that the readers know that something is missing there.
+# Stands in the place of a line that is no record. It can have been anything, also the start of a turn or of a job, so
+# nothing that comes later makes up for it: the state stays unknown for as long as the line is in the part that is read.
 DAMAGED: dict[str, Any] = {"type": "damaged"}
 
 
@@ -342,7 +343,7 @@ def tail_records(path: Path, max_bytes: int) -> Iterable[dict[str, Any]]:
 
 
 STOPPED = "stopped in the middle of its turn"
-UNREADABLE = "a line after the last event in its transcript cannot be read"
+UNREADABLE = "a line of its transcript cannot be read"
 
 
 def says_finished(finished: re.Pattern[str] | None, message: str) -> bool:
@@ -467,9 +468,15 @@ def tmux_windows() -> dict[int, str]:
     return where
 
 
+def names_session(session_id: object) -> bool:
+    """Whether this can be the name of a transcript, by which a live session is told from one that ended."""
+
+    return isinstance(session_id, str) and re.fullmatch(r"[\w-]+", session_id) is not None
+
+
 def claude_sessions(config: Path, options: argparse.Namespace, windows: dict[int, str], now: float) -> list[Session]:
     entries = parse_agents(run(["claude", "agents", "--json"], 30, {"CLAUDE_CONFIG_DIR": str(config)}))
-    named = [entry for entry in entries if isinstance(entry, dict) and entry.get("sessionId")]
+    named = [entry for entry in entries if isinstance(entry, dict) and names_session(entry.get("sessionId"))]
     rows = [read_claude(entry, config, options, windows, now) for entry in named]
     if len(named) < len(entries):
         raise NotMeasured(f"{len(entries) - len(named)} of {len(entries)} entries name no session", rows)
@@ -572,9 +579,8 @@ def read_codex(records: Iterable[dict[str, Any]], now: float, options: argparse.
         payload = found if isinstance(found, dict) else {}
         kind, last = payload.get("type"), epoch(record.get("timestamp")) or last
         if kind == "task_started":
-            opened, since, damaged = True, last, False
+            opened, since = True, last
         elif kind in ("task_complete", "turn_aborted"):
-            damaged = False
             opened, since, stopped = False, last, kind == "turn_aborted"
             closing = str(payload.get("last_agent_message") or "")
             words = first_line(closing) or words
