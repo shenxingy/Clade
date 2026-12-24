@@ -105,6 +105,8 @@ def join_flow(on_block: str) -> str:
     lists only pull_request_target there ran on this machine."""
     lines = [ln.strip() for ln in map(_uncomment, on_block.splitlines()) if ln.strip()]
     flow = lines and lines[0].partition(":")[2].strip().startswith(("[", "{"))
+    if flow and not lines[-1].endswith(("]", "}")):
+        return "on:"                        # its end is somewhere this file does not look
     return " ".join(lines) if flow else on_block
 
 

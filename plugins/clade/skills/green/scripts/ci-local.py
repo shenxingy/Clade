@@ -316,10 +316,8 @@ _flow_names = runner.flow_names
 
 
 def workflow_triggers(on_block: str) -> set[str]:
-    """The event names an `on:` block lists, comments ignored. Until 2026-11
-    the classification was a substring test over the raw block: a comment
-    reading `pull_request:` ran a pull_request_target job here, and
-    `[push, pull_request_target]` was labelled GitHub-side only."""
+    """The event names an `on:` block lists, comments ignored: a comment
+    reading `pull_request:` once ran a pull_request_target job here."""
     lines = [re.sub(r"(^|\s)#.*$", "", ln).rstrip() for ln in on_block.splitlines()]
     lines = [ln for ln in lines if ln.strip()]
     if not lines:
@@ -331,11 +329,13 @@ def workflow_triggers(on_block: str) -> set[str]:
     if not body:
         return set()
     pad = min(len(ln) - len(ln.lstrip()) for ln in body)
+    listed = body[0].lstrip().startswith("-")
     names: set[str] = set()
     for ln in body:
-        if len(ln) - len(ln.lstrip()) != pad:
-            continue
         item = ln.strip()
+        # `- cron: …` may sit at its key's own indent: no event of a mapping.
+        if len(ln) - len(ln.lstrip()) != pad or item.startswith("-") != listed:
+            continue
         item = item[2:] if item.startswith("- ") else item.split(":", 1)[0]
         names.add(item.strip().strip("'\""))
     return names
@@ -353,7 +353,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
         # At column 0 a comment, `- push` or `]` does not end the block; a key does.
         end = next(
             (i for i in range(start + 1, len(lines))
-             if lines[i] and not lines[i][0].isspace() and not lines[i].startswith(("#", "- ", "]", "}"))),
+             if lines[i] and not lines[i][0].isspace() and not re.match(r"[]#}]|-(\s|$)", lines[i])),
             len(lines),
         )
         on_block = runner.join_flow("\n".join(lines[start:end]))
@@ -408,8 +408,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             else:
                 step.run = value
         elif key == "uses":
-            # Pinned actions carry `# v4.3.1` after the SHA, and the name of
-            # an unnamed action step is what a lane is reported as.
+            # Without the `# v4.3.1` after a SHA: an unnamed step shows this.
             step.uses = _scalar(value)
         elif key == "name":
             step.name = _scalar(value)
@@ -576,7 +575,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             elif key == "runs-on":
                 current.runs_on = "" if bare else value
             elif key == "if":
-                current.condition = value
+                current.condition = "" if bare else value
         elif indent == 4 and raw[4] != "-":     # not a key's list: `? env`, `!!str env: …`
             current.unmodelled.append("a job line it could not read")
 
@@ -591,6 +590,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
     events = workflow_triggers(on_block)
     if on_block and not (events and all(re.fullmatch("[a-z_]+", e) for e in events)):
         workflow_unmodelled.append("an on: block it could not read")
+        on_block = ""                       # half an answer must not decide a skip
     tier = runner.tag_tier(on_block, events)
     for job in jobs:
         job.tag_tier = tier
