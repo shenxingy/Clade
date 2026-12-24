@@ -12,4 +12,5 @@
   each scope with no merge, so do not report a shadowed `AGENTS.md` as in
   effect; trusted legacy `CLAUDE.md` is Clade's own fallback rather than a
   filename Codex resolves.
-- Do not launch a nested Codex CLI to discover status.
+- Do not launch a nested Codex CLI to discover status. For the fleet view, a
+  Codex thread is "last seen": Codex publishes no list of open windows.

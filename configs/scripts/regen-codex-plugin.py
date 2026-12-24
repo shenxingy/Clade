@@ -210,6 +210,12 @@ SKILL_TEXT_REPLACEMENTS = {
             " It walks",
         ),
     ),
+    "status": (
+        (
+            "~/.claude/scripts/agent-patrol.py",
+            "<plugin-root>/skills/status/scripts/agent-patrol.py",
+        ),
+    ),
     "retro": (
         (
             "~/.claude/scripts/outcome-scorecard.py",
@@ -324,6 +330,17 @@ DECLARED_RESOURCES = {
         (
             REPO_ROOT / "configs" / "scripts" / "branch-sweep.py",
             Path("scripts/branch-sweep.py"),
+        ),
+    ),
+    # `/status fleet`; it reads transcripts through the module beside it.
+    "status": (
+        (
+            REPO_ROOT / "configs" / "scripts" / "agent-patrol.py",
+            Path("scripts/agent-patrol.py"),
+        ),
+        (
+            REPO_ROOT / "configs" / "scripts" / "transcripts.py",
+            Path("scripts/transcripts.py"),
         ),
     ),
     "retro": (
