@@ -1,6 +1,6 @@
 ---
 name: status
-description: Show a provider-neutral, freshness-aware snapshot of active Agent work, Git delivery, execution identity, and usage limits. Use for “what's going on right now”, what is running, progress updates, active runtime/provider/model, or stuck-work checks. `/status fleet` covers every agent session on the machine: who stands still, who is free, who waits for an answer, 巡查所有会话.
+description: Show a provider-neutral, freshness-aware snapshot of active Agent work, Git delivery, execution identity, and usage limits. Use for “what's going on right now”, what is running, progress updates, active runtime/provider/model, or stuck-work checks. `/status fleet` covers every agent session on the machine (who stands still, who is free, who waits for an answer, 巡查所有会话).
 ---
 
 # Status
