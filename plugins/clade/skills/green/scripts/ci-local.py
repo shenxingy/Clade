@@ -344,16 +344,16 @@ def workflow_triggers(on_block: str) -> set[str]:
 def parse_workflow(path: Path) -> tuple[list[Job], str]:
     """Return (jobs, on-block text). Tolerant by design: anything it cannot read
     becomes a skip with a reason, never a silent omission."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = path.read_text(encoding="utf-8-sig", errors="replace")    # a BOM is not a key
     lines = text.splitlines()
 
     on_block = ""
     start = next((i for i, ln in enumerate(lines) if _ON_KEY.match(ln)), None)
     if start is not None:
-        # A column-0 comment does not end the block; the next key does.
+        # A column-0 comment or `- push` does not end the block; the next key does.
         end = next(
             (i for i in range(start + 1, len(lines))
-             if lines[i] and not lines[i][0].isspace() and not lines[i].startswith("#")),
+             if lines[i] and not lines[i][0].isspace() and not lines[i].startswith(("#", "- "))),
             len(lines),
         )
         on_block = "\n".join(lines[start:end])
@@ -443,10 +443,11 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
         if not raw.strip():
             continue
 
+        if section == "on" and (raw.startswith("- ") or raw[0] in "]}"):
+            continue                            # the `on:` block's own list, or its end
         if not raw[0].isspace():
             close_step()
-            section = raw.split(":", 1)[0].strip().strip("'\"")
-            # `env: # note` is still an empty key with a mapping below it.
+            section = _scalar(raw.split(":", 1)[0])
             rest = runner.unanchored(raw.split(":", 1)[1]) if ":" in raw else ""
             current = None
             job_block = ""
@@ -553,12 +554,11 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
             close_step()
             key, value = jk.group(1), jk.group(2).strip()
             current.keys.add(key)
-            # `env: # note` is a mapping like `env:` — a comment is not a value.
             bare = not runner.unanchored(value)
-            # A job's own `env:` — every step inherits it. Dropped until
-            # 2026-11, so a job declaring DATABASE_URL=sqlite ran against
-            # whatever DATABASE_URL the developer's shell happened to export.
+            # A job's own `env:`: every step inherits it (dropped until 2026-11).
             job_block = key if key in ("env", "defaults", "runs-on") and bare else ""
+            if key == "if" and not _is_block_scalar(value):    # `if: >-` is unproven already
+                job_block = "if"
             in_steps = key == "steps"
             if key == "steps":
                 current.declares_steps = True
@@ -578,7 +578,7 @@ def parse_workflow(path: Path) -> tuple[list[Job], str]:
                 current.runs_on = "" if bare else value
             elif key == "if":
                 current.condition = value
-        elif indent == 4 and raw[4] != "-":     # not a key's list: `? env`, `!!str env: …`
+        elif job_block == "if" or indent == 4 and raw[4] != "-":   # `if: a` going on, `? env`
             current.unmodelled.append("a job line it could not read")
 
     close_step()

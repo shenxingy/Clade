@@ -1396,8 +1396,7 @@ mutation red "jobs at another indent being flagged" \
 mutation red "a job body with no runs-on: being unproven" \
   'if not job.keys & {"runs-on", "uses"}:' 'if False:'
 mutation red "a quoted top-level key (\"jobs\":)" \
-  'section = raw.split(":", 1)[0].strip().strip("'"'"'\"")' 'section = raw.split(":", 1)[0].strip()'
-# Compound job-level if:.
+  'section = _scalar(raw.split(":", 1)[0])' 'section = raw.split(":", 1)[0].strip()'
 mutation red "|| being false only when every side is" \
   'return all(_off_push_pr(d) for d in disjuncts)' 'return any(_off_push_pr(d) for d in disjuncts)'
 mutation red "&& being false when any side is" \
@@ -1429,7 +1428,7 @@ mutation red "comments stripped from the on: block" \
   'lines = [re.sub(r"(^|\s)#.*$", "", ln).rstrip() for ln in on_block.splitlines()]' \
   'lines = [ln.rstrip() for ln in on_block.splitlines()]'
 mutation red "a column-0 comment not ending the on: block" \
-  'if lines[i] and not lines[i][0].isspace() and not lines[i].startswith("#")),' \
+  'if lines[i] and not lines[i][0].isspace() and not lines[i].startswith(("#", "- "))),' \
   'if lines[i] and not lines[i][0].isspace()),'
 mutation red "flow-style triggers" \
   'return set(_flow_names(head))' 'return {head}'
