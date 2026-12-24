@@ -17,7 +17,8 @@ It answers, in the order a leader acts on them:
                   or the session is gone: its process ended in the middle of a turn
     FREE          the turn is over and nothing of the session's own still runs
     OWN JOB       the turn is over, a job it started (tests, a watcher, agents)
-                  has not ended, and it wakes by itself when that job does
+                  has not ended, and it wakes by itself when that job does, or
+                  at the time it set for itself
     SILENT        in the middle of a turn with no event for --quiet-min minutes
     WORKING       counted, not listed
 
@@ -39,8 +40,9 @@ Claude Code   `claude agents --json`, once per config dir: the documented list
               turn ended at work. A turn that was over or was stopped by hand,
               and a session run by a script, are not reported.
 Codex         the last task_started / task_complete event of each thread a
-              person started. Codex publishes no list of open windows, so a
-              thread is "last seen", never "open".
+              person started in a window; not those another thread or a script
+              (`codex exec`) started. Codex publishes no list of open windows,
+              so a thread is "last seen", never "open".
 git, gh, ssh  the repositories and hosts named by --repo and --host.
 Accounts      the cache claude-usage-watch.py keeps; nothing is fetched, and
               the age of the reading is printed with it.
@@ -53,14 +55,21 @@ Config: ~/.clade/patrol.json (or --config), all keys optional:
     {"repos": ["~/src/app"], "hosts": ["build-box"],
      "idle_min": 10, "quiet_min": 15, "finished": "ready to close"}
 
-`finished` is a regular expression: a free session whose last message matches
-is listed as finished, to be closed, instead of free, to be given work.
+`finished` is a regular expression, searched without regard to case in the whole
+last message of a free session, line by line (^ and $ are a line's ends) and
+without its ** and ` marks. A session that matches is listed as finished instead
+of free. That is the session's own claim and no more: agree on one exact closing
+line and match all of it, "^finished: ready to close$", because "ready to close"
+alone also matches "not ready to close: the tests are red".
 
 Limits, so a clean patrol is not over-read:
 - Only the last --tail-mb of a transcript are read. A job started before that
   is still counted (Claude Code reports the session busy) but not named.
 - SILENT is a question, not a verdict: a long thought and a dead line look the
   same from outside. The number of tries to reach the model is shown with it.
+- A session with a timer of its own from CronCreate is listed as free: what such
+  a session looks like from outside has not been measured. One that planned its
+  own wake-up with ScheduleWakeup is told apart.
 - The last words of a session are printed as they are, on this terminal only.
 
 Exit 0 when the patrol ran, whatever it found; 2 for a bad argument or config.
@@ -126,6 +135,9 @@ class Tail:
     api_error: str = ""
     retries: int = 0
     last_words: str = ""
+    closing: str = ""                                   # the whole last answer of the turn, not of an earlier one
+    stopped: bool = False                               # a person stopped the turn
+    wakes_at: float | None = None                       # when it planned to go on by itself
     name: str = ""                                      # the session's own name, when it has one
     scripted: bool = False                              # started by a program, not in a window
 
@@ -257,11 +269,13 @@ def read_tail(records: Iterable[dict[str, Any]]) -> Tail:
 
 def _fold_user(record: dict[str, Any], at: float | None, tail: Tail, calls: dict[str, Any],
                jobs: dict[str, tuple[str, float | None]], ended: set[str]) -> None:
-    tail.turn_open, tail.turn_ended, tail.api_error = True, None, ""
+    tail.turn_open, tail.turn_ended, tail.api_error, tail.stopped = True, None, "", False
     label = ""
+    if not any(block.get("type") == "tool_result" for block in _blocks(record)):
+        tail.closing = ""                           # a new turn: what the last one said is not its result
     for block in _blocks(record):
         if str(block.get("text") or "").startswith("[Request interrupted by user"):
-            tail.turn_open, tail.turn_ended = False, at
+            tail.turn_open, tail.turn_ended, tail.stopped = False, at, True
         if block.get("type") == "tool_result":
             name, label, _ = calls.pop(str(block.get("tool_use_id")), ("", "", None))
             label = label or name
@@ -273,12 +287,14 @@ def _fold_user(record: dict[str, Any], at: float | None, tail: Tail, calls: dict
             jobs[job[0]] = (job[1], at)
         if isinstance(result.get("task_id"), str) and "task_type" in result:
             jobs.pop(result["task_id"], None)       # TaskStop
+        if isinstance(result.get("scheduledFor"), (int, float)):
+            tail.wakes_at = result["scheduledFor"] / 1000   # ScheduleWakeup
 
 
 def _fold_assistant(record: dict[str, Any], at: float | None, tail: Tail, calls: dict[str, Any]) -> None:
     text = "\n".join(str(b.get("text") or "") for b in _blocks(record) if b.get("type") == "text")
     if text.strip():
-        tail.last_words = first_line(text)
+        tail.last_words, tail.closing = first_line(text), text
     if record.get("isApiErrorMessage") is True:
         tail.api_error, tail.turn_open, tail.turn_ended = text.strip() or "API error", False, at
         return
@@ -287,6 +303,8 @@ def _fold_assistant(record: dict[str, Any], at: float | None, tail: Tail, calls:
             given = block.get("input")
             payload = given if isinstance(given, dict) else {}
             label = str(payload.get("description") or payload.get("summary") or "")
+            if block.get("name") == "ScheduleWakeup":
+                tail.wakes_at = None                # each call replaces or calls off the plan before it
             calls[str(block.get("id"))] = (str(block.get("name") or "?"), first_line(label, 60), at)
     message = record.get("message")
     over = isinstance(message, dict) and message.get("stop_reason") in ("end_turn", "stop_sequence")
@@ -314,6 +332,25 @@ def tail_records(path: Path, max_bytes: int) -> Iterable[dict[str, Any]]:
 # ─── From a tail to a state ─────────────────────────────────────────────────
 
 
+STOPPED = "stopped in the middle of its turn"
+
+
+def says_finished(finished: re.Pattern[str] | None, message: str) -> bool:
+    return finished is not None and finished.search(re.sub(r"\*\*|`", "", message)) is not None
+
+
+def idle_doubt(tail: Tail) -> str:
+    """What the transcript of an idle session shows that does not go with a finished turn, or ""."""
+
+    if tail.stopped:
+        return STOPPED
+    if tail.turn_open:
+        return "Claude Code says idle, its transcript shows a turn without an end"
+    if tail.jobs:
+        return f"Claude Code says idle, its transcript shows a job without an end: {tail.jobs[-1][0]}"
+    return ""
+
+
 def classify(status: str, waiting_for: str, tail: Tail | None, now: float, quiet_min: float,
              finished: re.Pattern[str] | None) -> tuple[str, float | None, str]:
     """(state, since, detail) of one live Claude Code session."""
@@ -323,11 +360,14 @@ def classify(status: str, waiting_for: str, tail: Tail | None, now: float, quiet
     if tail is None:
         return UNKNOWN, None, f"Claude Code says {status or 'nothing'}; its transcript was not found"
     if status == "idle":
+        since = tail.turn_ended or tail.last_event
         if tail.api_error:
             limit = re.search(r"hit your .*limit|usage limit", tail.api_error, re.I)
-            return (LIMIT if limit else CUT_OFF), tail.turn_ended or tail.last_event, first_line(tail.api_error, 70)
-        done = finished is not None and finished.search(tail.last_words)
-        return (FINISHED if done else FREE), tail.turn_ended or tail.last_event, ""
+            return (LIMIT if limit else CUT_OFF), since, first_line(tail.api_error, 70)
+        if tail.wakes_at and tail.wakes_at > now:
+            return OWN_JOB, since, f"wakes by itself at {datetime.datetime.fromtimestamp(tail.wakes_at):%H:%M}"
+        doubt = idle_doubt(tail)
+        return (FINISHED if not doubt and says_finished(finished, tail.closing) else FREE), since, doubt
     if not tail.turn_open:
         names = [what for what, _ in tail.jobs or []]
         more = f" and {len(names) - 1} more" if len(names) > 1 else ""
@@ -349,7 +389,11 @@ def classify(status: str, waiting_for: str, tail: Tail | None, now: float, quiet
 
 
 class NotMeasured(Exception):
-    """A source that could not be read, with the reason to print."""
+    """A source that could not be read, with the reason to print. ``found`` is the part that could."""
+
+    def __init__(self, why: str, found: Iterable[Any] = ()):
+        super().__init__(why)
+        self.found = list(found)
 
 
 def run(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> str:
@@ -474,30 +518,36 @@ def codex_threads(home: Path, options: argparse.Namespace, now: float) -> list[S
     index = home / "session_index.jsonl"
     if index.is_file():
         names = {str(r.get("id")): str(r.get("thread_name") or "") for r in transcripts.iter_records(index)}
-    rows = []
+    rows: list[Session] = []
+    unread = unsaid = 0
     for path in home.glob("sessions/*/*/*/rollout-*.jsonl"):
         try:
             if now - path.stat().st_mtime > options.codex_hours * 3600:
                 continue
             with open(path, "rb") as handle:
                 meta = json.loads(handle.readline()).get("payload") or {}
-            if meta.get("thread_source") != "user":
-                continue            # a thread another thread started
-            row = read_codex(tail_records(path, int(options.tail_mb * 1024 * 1024)), now, options.quiet_min)
+            unsaid += meta.get("thread_source") is None
+            if meta.get("thread_source") != "user" or meta.get("source") == "exec":
+                continue            # another thread started it, or a script: nobody can give it work
+            row = read_codex(tail_records(path, int(options.tail_mb * 1024 * 1024)), now, options)
         except (OSError, ValueError, AttributeError):
+            unread += 1
             continue
         row.id, row.account = str(meta.get("id") or path.stem), home.name.lstrip(".")
         row.name = names.get(row.id) or row.id[-8:]
         rows.append(row)
+    if unread or unsaid:
+        said = [f"{unread} cannot be read"] * (unread > 0) + [f"who started it is not recorded for {unsaid}"] * (unsaid > 0)
+        raise NotMeasured(", ".join(said), rows)
     return rows
 
 
-def read_codex(records: Iterable[dict[str, Any]], now: float, quiet_min: float) -> Session:
+def read_codex(records: Iterable[dict[str, Any]], now: float, options: argparse.Namespace) -> Session:
     """State of a Codex thread from its last task event."""
 
     opened: bool | None = None
     since = last = None
-    words = ""
+    stopped, closing, words = False, "", ""
     for record in records:
         found = record.get("payload")
         payload = found if isinstance(found, dict) else {}
@@ -505,12 +555,14 @@ def read_codex(records: Iterable[dict[str, Any]], now: float, quiet_min: float) 
         if kind == "task_started":
             opened, since = True, last
         elif kind in ("task_complete", "turn_aborted"):
-            opened, since = False, last
-            words = first_line(str(payload.get("last_agent_message") or "")) or words
+            opened, since, stopped = False, last, kind == "turn_aborted"
+            closing = str(payload.get("last_agent_message") or "")
+            words = first_line(closing) or words
     row = Session("codex", "", "", "", WORKING, since=last, last_words=words)
     if opened is False:
-        row.state, row.since, row.detail = FREE, since, "last seen; Codex does not say whether the window is open"
-    elif last and (now - last) / 60 >= quiet_min:
+        row.state, row.since = (FINISHED if says_finished(options.finished_re, closing) else FREE), since
+        row.detail = (STOPPED + "; " if stopped else "") + "last seen; Codex does not say whether the window is open"
+    elif last and (now - last) / 60 >= options.quiet_min:
         row.state, row.detail = SILENT, "in a task; the window may be closed"
     return row
 
@@ -694,6 +746,7 @@ def patrol(options: argparse.Namespace, now: float) -> dict[str, Any]:
             found[key].extend(read())
         except NotMeasured as why:
             failed.add(key)
+            found[key].extend(why.found)
             found["not_measured"].append(f"{label}: {why}")
         except Exception as why:                        # one broken source never hides the others
             failed.add(key)
@@ -829,7 +882,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     options = parser.parse_args(argv)
     try:
         config = read_config(options.config or Path.home() / ".clade" / "patrol.json", options.config is not None)
-        options.finished_re = re.compile(config["finished"], re.I) if config.get("finished") else None
+        options.finished_re = re.compile(config["finished"], re.I | re.M) if config.get("finished") else None
     except (ValueError, re.error) as why:
         parser.error(str(why))
     options.repo = [p.expanduser().resolve() for p in options.repo or map(Path, config.get("repos", []))]

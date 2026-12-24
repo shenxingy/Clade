@@ -101,7 +101,10 @@ and answers nothing. Report its blocks in its order, and say what each asks for:
   means the process is gone in the middle of its work: resume it with the
   command shown, or say that nobody has it now.
 - **FREE** sessions get new work, or are closed. Do not find them work only to
-  keep them busy while the stage after them is full.
+  keep them busy while the stage after them is full. One marked `stopped in the
+  middle of its turn` holds half-done work: read it before giving it anything.
+- **FINISHED** is what the session says of itself, found by the pattern in the
+  config. Check its result before closing it.
 - **SILENT** is a question: read that session before calling it hung.
 - **WAITS FOR ITS OWN JOB** wakes by itself. Leave it alone.
 - Repeat every **NOT MEASURED** line. A source that failed is not a zero.

@@ -109,15 +109,21 @@ class Fleet:
         os.utime(path, (last, last))
         return path
 
-    def thread(self, name: str, events: list[tuple[float, str, dict]], source: str = "user") -> None:
+    def thread(self, name: str, events: list[tuple[float, str, dict]], by: str | None = "user", **meta) -> Path:
         home = self.home / ".codex"
         day = home / "sessions" / "2026" / "12" / "24"
         day.mkdir(parents=True, exist_ok=True)
-        records = [{"timestamp": stamp(90), "type": "session_meta", "payload": {"id": f"id-{name}", "thread_source": source}}]
+        records = [{"timestamp": stamp(90), "type": "session_meta", "payload": {"id": f"id-{name}", "thread_source": by, "source": "vscode", **meta}}]
         records += [{"timestamp": stamp(ago), "type": "event_msg", "payload": {"type": kind, **more}} for ago, kind, more in events]
-        (day / f"rollout-{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        path = day / f"rollout-{name}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
         with open(home / "session_index.jsonl", "a", encoding="utf-8") as index:
             index.write(json.dumps({"id": f"id-{name}", "thread_name": name}) + "\n")
+        return path
+
+    def config(self, **settings) -> None:
+        (self.home / ".clade").mkdir(exist_ok=True)
+        (self.home / ".clade" / "patrol.json").write_text(json.dumps(settings), encoding="utf-8")
 
     def run(self, *arguments: str) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
@@ -346,13 +352,71 @@ def test_a_blocked_background_session_needs_the_leader(fleet):
 
 
 def test_a_session_that_calls_itself_finished_is_listed_apart(fleet):
-    config = fleet.home / ".clade"
-    config.mkdir()
-    (config / "patrol.json").write_text(json.dumps({"finished": "ready to close"}), encoding="utf-8")
+    fleet.config(finished="ready to close")
     fleet.session("done", "idle", [said(2, "Finished: Ready to close.")])
     fleet.session("free", "idle", [said(60, "Merged.")])
     assert (fleet.one("done")["state"], fleet.one("free")["state"]) == ("finished", "free")
     assert "FINISHED by its own word" in fleet.text()
+
+
+def test_the_whole_last_message_is_searched_line_by_line(fleet):
+    fleet.config(finished="^finished: ready to close$")
+    fleet.session("done", "idle", [said(20, "Merged as 1a2b.\n\n**FINISHED: ready to close**")])
+    fleet.session("not", "idle", [said(20, "Not finished: ready to close only when the tests are green.")])
+    assert (fleet.one("done")["state"], fleet.one("not")["state"]) == ("finished", "free")
+
+
+FINISHED_BEFORE = [asked(90, "go"), said(80, "Ready to close."), turn_over(80)]
+
+
+@pytest.mark.parametrize("what, later", [
+    ("stopped by hand", [asked(40, "now this"), asked(30, "[Request interrupted by user]")]),
+    ("ended without a word", [asked(40, "now this"), called(35, "c1", "Bash"), returned(30, "c1"), turn_over(30)]),
+    ("only just begun", [asked(0, "now this")]),
+    ("said so, then went on", [asked(40, "now this"), said(35, "Ready to close.", stop=None)]),
+])
+def test_an_older_turn_does_not_make_a_session_finished(fleet, what, later):
+    fleet.config(finished="ready to close")
+    fleet.session("lane", "idle", [*FINISHED_BEFORE, *later])
+    assert fleet.one("lane")["state"] == "free", what
+
+
+def test_a_turn_stopped_by_hand_is_free_and_said_to_be_stopped(fleet):
+    fleet.session("lane", "idle", [asked(50, "go"), called(45, "c1", "Bash"), asked(40, "[Request interrupted by user]")])
+    fleet.session("went-on", "idle", [asked(50, "go"), asked(40, "[Request interrupted by user]"), asked(39, "on"),
+                                      said(38, "Done.")])
+    row = fleet.one("lane")
+    assert (row["state"], row["minutes"], row["detail"]) == ("free", 40, "stopped in the middle of its turn")
+    assert "one/lane  40 min  stopped in the middle of its turn" in fleet.text()
+    assert fleet.one("went-on")["detail"] == ""
+
+
+def test_an_idle_session_whose_transcript_disagrees_says_so(fleet):
+    fleet.session("open", "idle", [asked(50, "go"), called(40, "c1", "Bash")])
+    fleet.session("job", "idle", [*in_background(60, "c1", "b1", "Run the long suite"), said(30, "I wait."), turn_over(30)])
+    says = "Claude Code says idle, its transcript shows "
+    assert (fleet.one("open")["state"], fleet.one("open")["detail"]) == ("free", says + "a turn without an end")
+    assert (fleet.one("job")["state"], fleet.one("job")["detail"]) == ("free", says + "a job without an end: Run the long suite")
+
+
+def planned(ago: float, wakes_in: float) -> list[dict]:
+    """Record shapes of ScheduleWakeup, by key and type."""
+
+    return [called(ago, "w1", "ScheduleWakeup", delaySeconds=1800, reason="r", prompt="p"),
+            returned(ago, "w1", {"scheduledFor": int((time.time() + wakes_in * 60) * 1000), "clampedDelaySeconds": 1800,
+                                 "wasClamped": False})]
+
+
+def test_a_session_that_wakes_by_itself_later_is_not_free(fleet):
+    fleet.config(finished="ready to close")
+    called_off = [called(25, "w2", "ScheduleWakeup", stop=True), returned(25, "w2")]
+    fleet.session("sleeps", "idle", [asked(50, "go"), *planned(40, 20), said(40, "Ready to close.")])
+    fleet.session("awake", "idle", [asked(50, "go"), *planned(40, -10), said(40, "Done.")])
+    fleet.session("called-off", "idle", [asked(50, "go"), *planned(40, 20), *called_off, said(24, "Done.")])
+    at = datetime.datetime.fromtimestamp(time.time() + 20 * 60).strftime("%H:")
+    row = fleet.one("sleeps")
+    assert row["state"] == "own-job" and row["detail"].startswith("wakes by itself at " + at), row
+    assert (fleet.one("awake")["state"], fleet.one("called-off")["state"]) == ("free", "free")
 
 
 def test_a_session_without_a_transcript_is_unknown_not_free(fleet):
@@ -406,16 +470,34 @@ def test_one_account_reached_by_two_paths_is_counted_once(fleet):
 
 
 def test_codex_threads(fleet):
+    fleet.config(finished="ready to close")
     fleet.thread("works", [(5, "task_started", {})])
     fleet.thread("done", [(40, "task_started", {}), (30, "task_complete", {"last_agent_message": "OK for 1a2b."})])
-    fleet.thread("stopped", [(40, "task_started", {}), (20, "turn_aborted", {})])
+    fleet.thread("over", [(40, "task_started", {}), (30, "task_complete", {"last_agent_message": "Read.\nReady to close."})])
+    fleet.thread("stopped", [(50, "task_complete", {"last_agent_message": "Ready to close."}), (40, "task_started", {}),
+                             (20, "turn_aborted", {})])
     fleet.thread("quiet", [(80, "task_started", {}), (70, "agent_message", {})])
-    fleet.thread("child", [(5, "task_started", {})], source="subagent")
-    rows = {s["name"]: s for s in fleet.facts()["sessions"]}
+    fleet.thread("child", [(5, "task_started", {})], by="subagent")
+    fleet.thread("script", [(5, "task_complete", {})], source="exec")
+    found = fleet.facts()
+    rows = {s["name"]: s for s in found["sessions"]}
     assert {name: row["state"] for name, row in rows.items()} == {
-        "works": "working", "done": "free", "stopped": "free", "quiet": "silent"}
+        "works": "working", "done": "free", "over": "finished", "stopped": "free", "quiet": "silent"}
     assert rows["done"]["last_words"] == "OK for 1a2b."
     assert round((time.time() - rows["done"]["since"]) / 60) == 30
+    assert rows["stopped"]["detail"].startswith("stopped in the middle of its turn")
+    assert "stopped" not in rows["done"]["detail"]
+    assert not [line for line in found["not_measured"] if "Codex" in line]
+
+
+def test_codex_threads_that_cannot_be_read_are_counted_and_hide_no_other(fleet):
+    fleet.thread("fine", [(30, "task_complete", {})])
+    fleet.thread("broken", []).write_text("no json\n", encoding="utf-8")
+    fleet.thread("shapeless", []).write_text("[]\n", encoding="utf-8")
+    fleet.thread("nameless", [(30, "task_complete", {})], by=None)
+    found = fleet.facts()
+    assert [s["name"] for s in found["sessions"]] == ["fine"]
+    assert "Codex threads of .codex: 2 cannot be read, who started it is not recorded for 1" in found["not_measured"]
 
 
 def test_a_codex_thread_nobody_touched_for_hours_is_left_out(fleet):
