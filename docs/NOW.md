@@ -15,6 +15,7 @@ neighbouring lines: keep both.
 
 | Workstream | Where it lives | Owner | State |
 |---|---|---|---|
+| Blog lock audit | [Weekly dependency audit](ci-gates.md) | Maintainers | Review the unfixed Pillow notice by 2027-01-24 or when a fix appears, whichever comes first. |
 | Harness friction and the execution queue | [Goal](goals/2026-12-13-harness-friction.md) · [Queue](../TODO.md#execution-queue) | Owner and agent sessions | Private compaction reminders and the current-work rollout landed. Review quality evidence before changing the context window or moving global rules. The queue tracks guardian parity and independent verification. |
 | Leading many sessions at once | `/status fleet` ([`agent-patrol.py`](../configs/scripts/agent-patrol.py)) | Agent sessions | The patrol is built, and `/tasks` has a [local queue](reference/shared-tasks.md) that needs no Beads service, with claims that end by themselves. A guide for whoever leads comes next. |
 

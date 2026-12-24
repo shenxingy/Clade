@@ -632,6 +632,16 @@ On push/PR to `main`, four workflow files fire:
   compliance token verbatim. An informational comment, never a block.
 - `vouch-gate.yml` — closes issues and PRs opened by untrusted authors.
 
+The weekly and manual `dependency-audit` job also checks every
+`configs/skills/blog-*/scripts/requirements.lock` even if another audit fails.
+With `pip-audit==2.10.1` installed, run `python3 configs/scripts/blog/audit_locks.py`
+from the repository root. The locks already pin transitive dependencies.
+The check reads those versions directly and reports each lock. Missing all locks,
+skipped pins, incomplete reports, audit errors and new advisories fail the job.
+Only CVE-2026-137940 on blog-google's Pillow 13.0.0 has a temporary exception
+because no fixed release is available. It fails as soon as a fix is reported
+or on 2027-01-24, whichever comes first.
+
 Three `ci.yml` jobs are key-gated and skip cleanly without credentials:
 `real-api-loop` (workflow_dispatch or the weekly schedule — one live claude CLI
 loop scenario, roughly $0.05, via `bash tests/test-loop.sh --real`),
