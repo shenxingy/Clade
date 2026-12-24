@@ -65,6 +65,10 @@ answer it.
   the queue renews everything it holds. **Looking renews nothing** (`board`,
   `show`, `snapshot`, `ready`, `history`, `limits`): on a job longer than the
   lease, send `heartbeat TASK_ID` well before it ends.
+- What a session left running before a `/clear`, a `next --wait` for one, is
+  refused as soon as another session is in its window. Claude Code names the
+  session that is there. Where it does not, the last one that came counts, and a
+  session that comes back with `/resume` adds `--session ITS_ID`.
 - A session that lost its task is refused at its next `heartbeat` or `submit`.
   It stops, and leaves its branch for the new holder.
 - `release TASK_ID --reason '…'` gives a task back, or a reading. `--holder
