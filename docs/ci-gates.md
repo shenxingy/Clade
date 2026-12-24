@@ -73,15 +73,15 @@ tag (`--all` runs it). `/green` drives it to green without weakening a gate.
 Every job and step that did not run is listed: `not tested <job>: <reason>`,
 and in the JSON `not_tested` (`job`, `workflow`, `step`, `reason`, `counts`).
 Only an action known to do nothing but set up is left out of the list
-(`actions/checkout`, `actions/setup-*`, and those `_SETUP_ACTIONS` in
-`ci_local_runner.py` names).
+(`_SETUP_ACTIONS` in `ci_local_runner.py` names each one).
 `counts` is false where the hosted push or pull request run does not execute it
 either (a `pull_request_target` workflow, a tag tier, a job whose `if:` is false
 there), and a `pass` may hold such entries. Any other entry keeps a run of the
 whole gate from a pass: it is `PARTIAL`, `NOTHING RAN`, or a failure. A `--job`
-run is not the whole gate. Its verdict is about the jobs it was given, its
-first line reads `NARROWED`, and the jobs it left out are in `not_tested` and in
-`left_out`, which `guard-pr-create.py` refuses and `land-pr.py` takes only with
+run that leaves out a job a plain run covers is not the whole gate. Its verdict
+is about the jobs it was given; where that is a pass, the first line of the text
+reads `NARROWED` and the JSON still says `pass`. The jobs it left out are in
+`not_tested` and in `left_out`, which `guard-pr-create.py` refuses and `land-pr.py` takes only with
 `--allow-narrowed`. The rule covers a job for another platform and a
 workflow only a schedule starts, alone or beside `workflow_dispatch` (`--all` or
 `--job` runs it). Until 2026-12 the first left a pass intact, and the second ran

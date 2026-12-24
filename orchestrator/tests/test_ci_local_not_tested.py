@@ -84,9 +84,9 @@ def acting(uses: str) -> str:
 
 
 NOT_SETUP = ("example/ci/setup-and-test@v1", "example/setup-tests@v1", "example/action-setup@v1",
-             "actions/setup-node/test@v1", "docker/setup-buildx-action/test@v1", "./.github/actions/setup-node",
+             "actions/setup-node/test@v1", "actions/setup-tests@v1", "actions/cache/test@v1", "docker/setup-buildx-action/test@v1", "./.github/actions/setup-node",
              "gradle/actions/setup-gradle@v3")
-SETUP = ("actions/setup-node@v4", "Actions/Cache/Restore@v4", "pnpm/action-setup@v4", "astral-sh/setup-uv@v5")
+SETUP = ("actions/checkout@v4", "actions/setup-node@v4", "Actions/Cache/Restore@v4", "pnpm/action-setup@v4", "astral-sh/setup-uv@v5")
 INPUT = "workflow_dispatch: {inputs: {a: {description: %s}}}"
 CASES = [
     Case("every job ran", (GOOD,), "pass"),
@@ -339,13 +339,11 @@ MUTANTS: list[tuple[str, str, str, str, tuple[str, ...]]] = [
      ("a workflow that is all comments",)),
     ("a skipped step is listed", CI, 'for s in r.steps if s.status == "skip" and s.reason != _SETUP_ACTION)',
      "for s in [])", ("a step that needs a secret",)),
-    ("only a known action is setup", RUNNER, "return name in _SETUP_ACTIONS",
-     'return any(p.startswith("setup-") or p == "action-setup" for p in name.split("/")[1:])',
-     tuple(f"an action: {uses}" for uses in NOT_SETUP if uses[0] not in ".a")),
-    ("GitHub's own setup action is its whole name", RUNNER, 're.fullmatch(r"setup-[a-z]+", action)',
-     're.match(r"setup-[a-z]+", action)', ("an action: actions/setup-node/test@v1",)),
-    ("a known setup action is not a test", RUNNER, "return name in _SETUP_ACTIONS", "return False",
-     ("setup only: pnpm/action-setup@v4", "setup only: astral-sh/setup-uv@v5")),
+    ("only a known action is setup", RUNNER, "return bool(at) and name in _SETUP_ACTIONS",
+     'return bool(at) and any(p.startswith("setup-") or p in ("action-setup", "cache") for p in name.split("/")[1:])',
+     tuple(f"an action: {uses}" for uses in NOT_SETUP if uses[0] != ".")),
+    ("a known setup action is not a test", RUNNER, "return bool(at) and name in _SETUP_ACTIONS", "return False",
+     tuple(f"setup only: {uses}" for uses in SETUP)),
     ("a step after the failing one is listed", CI, "if s.run or s.uses][len(r.steps):]:", "if False]:",
      ("steps after the failing one",)),
     ("a job --job leaves out is listed", CI, "missing = not_tested(results) + left_out", "missing = not_tested(results)",

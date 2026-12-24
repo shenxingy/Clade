@@ -1442,12 +1442,11 @@ mutation red "a gate action being unproven" \
 mutation red "a job whose gates are actions being unproven" \
   '+ ", ".join(actions)[:120], unproven=True)' '+ ", ".join(actions)[:120])'
 mutation red "only setup actions being setup" \
-  'return name in _SETUP_ACTIONS' 'return True'
+  'return bool(at) and name in _SETUP_ACTIONS' 'return bool(at)'
 mutation red "checkout, cache and artifacts being setup" \
-  '_FILE_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})' \
-  '_FILE_ACTIONS: frozenset[str] = frozenset()'
+  'return bool(at) and name in _SETUP_ACTIONS' 'return False'
 mutation red "a local composite never being a setup action" \
-  'return False      # ./local composite' 'return True      # ./local composite'
+  'return bool(at) and name' 'return not at or name'
 mutation red "an action off the success path being reasoned" \
   'if step.condition and success_path_if(step.condition) is False:
             return StepPlan(False, f"if: {_scalar(step.condition)[:60]} is false on the success path")' \

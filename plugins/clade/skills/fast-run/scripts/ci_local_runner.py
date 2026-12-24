@@ -1027,8 +1027,12 @@ class StepLimit:
 # left out of a pass without a word. One missing here makes a run PARTIAL and is
 # named there. gradle/actions/setup-gradle is missing on purpose: up to v3 it
 # also ran a build, `with: arguments: test`.
-_FILE_ACTIONS = frozenset({"checkout", "cache", "upload-artifact", "download-artifact"})
 _SETUP_ACTIONS = frozenset("""
+    actions/checkout actions/cache actions/cache/restore actions/cache/save
+    actions/upload-artifact actions/download-artifact
+    actions/setup-dotnet actions/setup-elixir actions/setup-go
+    actions/setup-haskell actions/setup-java actions/setup-node
+    actions/setup-python actions/setup-ruby
     android-actions/setup-android astral-sh/setup-uv aws-actions/setup-sam
     azure/setup-helm azure/setup-kubectl denoland/setup-deno
     docker/setup-buildx-action docker/setup-compose-action
@@ -1043,12 +1047,8 @@ _SETUP_ACTIONS = frozenset("""
 
 def is_setup_action(uses: str) -> bool:
     name, at, _ = uses.lower().partition("@")
-    if not at:
-        return False      # ./local composite or docker://image: may be anything
-    owner, _, action = name.partition("/")
-    if owner == "actions":          # GitHub's own: cache/restore, setup-node
-        return action.split("/")[0] in _FILE_ACTIONS or re.fullmatch(r"setup-[a-z]+", action) is not None
-    return name in _SETUP_ACTIONS
+    # No @: a ./local composite or a docker://image, which may be anything.
+    return bool(at) and name in _SETUP_ACTIONS
 
 
 # ─── Emulating actions/setup-python ──────────────────────────────────────────
