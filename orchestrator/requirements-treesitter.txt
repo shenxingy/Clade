@@ -20,7 +20,7 @@
 # were listed here until 2026-09-02, which told a reader that installing this
 # file upgrades TS parsing to a real AST. It does not.
 #
-tree-sitter>=0.25,<0.26
+tree-sitter>=0.27.0,<0.28
 tree-sitter-rust
 tree-sitter-java
 tree-sitter-ruby
