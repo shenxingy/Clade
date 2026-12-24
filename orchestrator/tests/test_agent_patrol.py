@@ -574,7 +574,12 @@ def test_the_local_task_queue_of_a_repository_is_counted(fleet, repo):
     for name in ("a", "b"):
         does(name, "1", "claim", ids[1 if name == "a" else 2])
         does(name, "1", "submit", ids[1 if name == "a" else 2], *done)
-    does("reader", "1", "next", "--review")
+    reader = subprocess.Popen(["sleep", "60"])
+    for finished in ids[1:3]:
+        does("reader", str(reader.pid), "claim", finished)
+    assert "without a reader" not in fleet.text("--repo", str(repo))
+    reader.kill()
+    reader.wait()
     does("lead", "1", "limits", "--to-review", "2")
     block = fleet.text("--repo", str(repo)).split("TASK QUEUES")[1].split("\n\n")[0]
     assert ("app  2 ready, 1 in work (1 of a session that is gone), 2 finished and not accepted (the oldest without a "

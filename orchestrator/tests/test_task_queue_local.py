@@ -11,6 +11,7 @@ test_task_queue_local_can_fire.py points it at a mutated copy.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -110,6 +111,14 @@ class Queue:
     def id(self, title: str) -> str:
         return self.tasks()[title]["task_id"]
 
+    @contextlib.contextmanager
+    def the_claim(self):
+        """The claim on the only task, open to be changed by hand."""
+        store = self.repo / ".git" / "clade" / "tasks" / "queue.json"
+        data = json.loads(store.read_text(encoding="utf-8"))
+        yield next(iter(data["tasks"].values()))["metadata"]["clade_claim"]
+        store.write_text(json.dumps(data), encoding="utf-8")
+
 
 @pytest.fixture
 def queue(tmp_path):
@@ -176,8 +185,11 @@ def test_a_session_is_known_by_itself_and_can_have_a_name(queue):
 
 def test_two_identities_at_once_are_refused(queue):
     queue.add("one")
-    both = queue.run("next", env={**Session(queue, "a").env(), "CODEX_THREAD_ID": "c"})
-    assert both.returncode == 2 and "pass --session" in both.stderr
+    both = {**Session(queue, "a").env(), "CODEX_THREAD_ID": "c"}
+    done = queue.run("next", env=both)
+    assert done.returncode == 2 and "pass --session" in done.stderr
+    for looks in (["snapshot"], ["board"], ["ready"], ["limits"], ["show", queue.id("one")], ["history", queue.id("one")]):
+        assert queue.run(*looks, env=both).returncode == 0, f"{looks} asks for no identity"
 
 
 def test_two_identities_named_apart_can_work(queue):
@@ -248,6 +260,7 @@ def test_a_task_waits_until_the_one_before_it_is_accepted(queue):
     assert (a.takes(), b.takes()) == ("first", None)
     a.hands_in("first")
     assert b.takes() is None
+    b.does("claim", first)
     b.does("accept", first, "--holder", a.id, "--head", "none", "--review", "read")
     assert b.takes() == "second"
 
@@ -263,6 +276,18 @@ def test_a_task_whose_files_are_in_work_is_not_handed_out(queue):
     assert b.takes() is None, "a finished task still holds its files while it is read"
     queue.add("free", "--owns", "src/web")
     assert b.takes() == "free"
+
+
+def test_a_task_claimed_by_its_id_follows_the_same_rules(queue):
+    holds, collides = queue.add("holds", "--owns", "src/api"), queue.add("collides", "--owns", "src/api/users.py")
+    a, b = Session(queue, "a"), Session(queue, "b")
+    a.does("claim", holds)
+    assert f"held by {holds}" in b.refused("claim", collides)
+    queue.lead.does("limits", "--doing", "0")
+    other = queue.add("other")
+    assert "the limit is 0" in b.refused("claim", other)
+    a.dies()
+    assert b.does("claim", holds)["task"]["assignee"] == b.id, "unfinished work is no new work"
 
 
 def test_an_empty_queue_says_what_stands_where(queue):
@@ -300,7 +325,7 @@ def test_who_lost_a_task_cannot_go_on_with_it(queue):
     a.dies()
     b.takes()
     a.start()                           # resumed, and unaware of it
-    assert "another session holds" in a.refused("heartbeat", queue.id("one"))
+    assert "stop working on it" in a.refused("heartbeat", queue.id("one"))
     assert "rejected" in a.refused("submit", queue.id("one"), "--head", "none", "--verification", "v", "--result", "r")
     assert queue.tasks()["one"]["assignee"] == b.id
 
@@ -324,12 +349,14 @@ def test_without_a_known_process_the_lease_decides(queue):
     assert b.does("next")["task"]["had_before"]["session"] == codex.id
 
 
-def test_every_command_of_the_holder_renews_its_lease(queue):
+def test_each_change_the_holder_makes_renews_its_lease_and_looking_does_not(queue):
     queue.add("one")
     codex = Session(queue, "c", "codex")
     codex.takes("--lease-min", "0.1")
     before = queue.tasks()["one"]["lease_expires_at"]
     queue.add("two")
+    codex.does("show", queue.id("one"))
+    assert queue.tasks()["one"]["lease_expires_at"] == before
     codex.does("claim", queue.id("two"))
     assert queue.tasks()["one"]["lease_expires_at"] > before
 
@@ -348,24 +375,59 @@ def test_a_number_given_to_another_process_is_not_the_holder(queue):
     queue.add("one")
     a = Session(queue, "a")
     a.takes()
-    store = queue.repo / ".git" / "clade" / "tasks" / "queue.json"
-    data = json.loads(store.read_text(encoding="utf-8"))
-    claim = next(iter(data["tasks"].values()))["metadata"]["clade_claim"]
-    claim["mark"] = "started at another time"
-    store.write_text(json.dumps(data), encoding="utf-8")
+    with queue.the_claim() as claim:
+        claim["mark"] = "started at another time"
     assert Session(queue, "b").takes() == "one"
 
 
-def test_a_holder_on_another_machine_is_judged_by_its_lease(queue):
+@pytest.mark.parametrize("where", [{"host": "elsewhere.invalid"}, {"space": "pid:[1]"}])
+def test_a_holder_that_cannot_be_seen_from_here_is_judged_by_its_lease(queue, where):
+    """Another machine, or a sandbox with process numbers of its own, where every other process looks gone."""
     queue.add("one")
+    a, b = Session(queue, "a"), Session(queue, "b")
+    a.takes()
+    with queue.the_claim() as claim:
+        assert set(where) <= set(claim)
+        claim.update(where)
+    a.dies()
+    assert b.takes() is None
+    with queue.the_claim() as claim:
+        claim["expires_at"] = claim["since"]
+    assert b.takes() == "one"
+
+
+def test_a_new_session_in_the_same_window_takes_over_from_the_one_before(queue):
+    """After /clear the process is the same and the session is another."""
+    queue.add("one")
+    queue.add("two")
+    a, b = Session(queue, "a"), Session(queue, "b")
+    a.takes()
+    b.takes()
+    after = Session(queue, "after-clear")
+    after.process = a.process
+    task = after.does("next")["task"]
+    assert (task["title"], task["had_before"]["session"]) == ("one", a.id)
+    assert "stop working on it" in a.refused("heartbeat", queue.id("one"))
+    assert queue.tasks()["two"]["claim"] == "held", "b runs in a process of its own"
+
+
+def test_a_session_named_by_hand_is_not_judged_by_its_old_process(queue):
+    one = queue.add("one")
+    a, b = Session(queue, "a"), Session(queue, "b")
+    a.takes()
+    a.dies()
+    for _ in range(2):          # the second time there is no old process left to drop
+        assert json.loads(queue.run("heartbeat", one, "--session", a.id).stdout)["task"]["claim"] == "held"
+    assert b.takes() is None
+
+
+def test_a_process_that_still_runs_stays_known(queue):
+    one = queue.add("one")
     a = Session(queue, "a")
     a.takes()
-    store = queue.repo / ".git" / "clade" / "tasks" / "queue.json"
-    data = json.loads(store.read_text(encoding="utf-8"))
-    next(iter(data["tasks"].values()))["metadata"]["clade_claim"]["host"] = "elsewhere.invalid"
-    store.write_text(json.dumps(data), encoding="utf-8")
+    queue.run("heartbeat", one, "--session", a.id)
     a.dies()
-    assert Session(queue, "b").takes() is None
+    assert Session(queue, "b").takes() == "one"
 
 
 def test_giving_a_task_back_and_taking_it_away(queue):
@@ -375,6 +437,7 @@ def test_giving_a_task_back_and_taking_it_away(queue):
     assert "rejected" in b.refused("release", one, "--reason", "mine now")
     assert "say why" in a.refused("release", one, "--reason", " ")
     a.does("release", one, "--reason", "needs a login")
+    assert "stop working on it" in a.refused("heartbeat", one)
     assert b.does("next")["task"]["had_before"]["reason"] == "needs a login"
     queue.lead.does("release", one, "--holder", b.id, "--reason", "b is needed elsewhere")
     assert a.takes() == "one"
@@ -411,13 +474,22 @@ def test_a_plan_is_imported_once_and_never_changed_in_place(queue):
 
 def test_a_task_nobody_needs_is_dropped_only_when_nobody_works_on_it(queue):
     one = queue.add("one")
-    queue.add("later", "--after", one)
     a = Session(queue, "a")
     a.takes()
     assert "rejected" in queue.lead.refused("drop", one, "--reason", "not needed")
     a.does("release", one, "--reason", "asked to")
     queue.lead.does("drop", one, "--reason", "not needed")
     assert a.takes() is None
+
+
+def test_nothing_is_left_waiting_for_a_dropped_task(queue):
+    one = queue.add("one")
+    later = queue.add("later", "--after", one)
+    assert f"  later  waits for {one}" in queue.lead.does("board")
+    assert later in queue.lead.refused("drop", one, "--reason", "not needed")
+    queue.lead.does("drop", later, "--reason", "not needed")
+    queue.lead.does("drop", one, "--reason", "not needed")
+    assert f"{one} was dropped" in queue.lead.refused("add", "too late", "--acceptance", "x", "--after", one)
 
 
 # ─── Reading ────────────────────────────────────────────────────────────────
@@ -447,6 +519,55 @@ def test_a_finished_task_has_one_reader_and_never_its_author(finished):
     assert q.b.does(*verdict(q, "accept"))["task"]["state"] == "accepted"
 
 
+def test_a_finished_task_can_be_taken_by_its_id_to_read(finished):
+    q = finished
+    assert "its own work" in q.a.refused("claim", q.id("one"))
+    task = q.b.does("claim", q.id("one"))["task"]
+    assert (task["state"], task["reviewer"]["session"]) == ("submitted", q.b.id)
+    assert q.b.does("claim", q.id("one"))["yours_already"] is True
+    assert "has been reading this" in q.c.refused("claim", q.id("one"))
+
+
+def test_an_answer_is_about_what_was_read(finished):
+    """Without a commit nothing names it, so an answer that comes late must not meet what was handed in since."""
+    q = finished
+    assert "take it first" in q.b.refused(*verdict(q, "accept"))
+    q.b.takes("--review")
+    q.b.dies()
+    q.c.takes("--review")
+    q.c.does(*verdict(q, "request-changes"))
+    q.a.hands_in("one")
+    q.b.start()
+    assert "take it first" in q.b.refused(*verdict(q, "accept"))
+
+
+def test_a_commit_names_what_was_read(queue):
+    queue.add("one")
+    a = Session(queue, "a")
+    a.takes()
+    head = queue.git("rev-parse", "HEAD")
+    a.hands_in("one", head)
+    assert queue.lead.does("accept", queue.id("one"), "--holder", a.id, "--head", head, "--review", "read")
+
+
+def test_a_reading_can_be_given_back_and_taken_away(finished):
+    q = finished
+    one = q.id("one")
+    since = q.tasks()["one"]["since"]
+    q.b.takes("--review")
+    assert q.tasks()["one"]["since"] > since
+    q.add("two")
+    assert q.b.does("next")["still_reading"] == [one]
+    assert "still_reading" not in q.c.does("next")
+    assert "rejected" in q.c.refused("release", one, "--reason", "mine now")
+    q.b.does("release", one, "--reason", "not my field")
+    assert q.tasks()["one"]["since"] == since, "it has waited for a reader since it was handed in"
+    q.c.takes("--review")
+    q.lead.does("release", one, "--holder", q.c.id, "--reason", "it stands still")
+    assert q.lead.does("next", "--review")["task"]["title"] == "one"
+    assert "still_reading" not in q.c.does("next")
+
+
 def test_nobody_accepts_their_own_work_or_another_commit_than_the_submitted(finished):
     q = finished
     assert "separate reviewing session" in q.a.refused(*verdict(q, "accept"))
@@ -456,8 +577,12 @@ def test_nobody_accepts_their_own_work_or_another_commit_than_the_submitted(fini
 
 def test_a_reader_who_died_does_not_hold_the_reading(finished):
     q = finished
+    since = q.tasks()["one"]["since"]
     q.b.takes("--review")
+    assert "READER GONE" not in q.lead.does("board")
     q.b.dies()
+    assert "read by claude-b  READER GONE" in q.lead.does("board")
+    assert q.tasks()["one"]["since"] == since
     assert q.c.takes("--review") == "one"
 
 
@@ -475,6 +600,7 @@ def test_requested_changes_go_back_to_the_author_with_a_new_lease(finished):
 def test_changes_requested_from_an_author_who_is_gone_go_to_somebody_else(finished):
     q = finished
     q.a.dies()
+    q.b.takes("--review")
     q.b.does(*verdict(q, "request-changes"))
     assert q.c.takes() == "one"
 
@@ -538,6 +664,7 @@ def test_only_accepted_work_can_land(finished):
 
 def test_a_task_without_a_commit_is_never_waiting_to_land(finished):
     q = finished
+    q.b.takes("--review")
     q.b.does(*verdict(q, "accept"))
     assert q.lead.does("snapshot")["counts"] == {"doing": 0, "to_review": 0, "to_land": 0}
 
@@ -592,10 +719,12 @@ def test_what_waits_for_a_dead_session_claims_nothing(queue):
 
 def test_every_step_is_kept_with_its_time_and_session(finished):
     q = finished
+    q.b.takes("--review")
     q.b.does(*verdict(q, "accept"))
     steps = q.lead.does("history", q.id("one"))
     assert [(s["event"], s["session"]) for s in steps] == [
-        ("added", q.lead.id), ("claimed", q.a.id), ("submitted", q.a.id), ("accepted", q.b.id)]
+        ("added", q.lead.id), ("claimed", q.a.id), ("submitted", q.a.id), ("reading", q.b.id),
+        ("accepted", q.b.id)]
     assert steps == sorted(steps, key=lambda s: s["at"])
 
 

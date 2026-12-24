@@ -392,6 +392,8 @@ def guarded_update(backend: Beads, task_id: str, holder: str, status: str,
 # ─── The queue on this machine ────────────────────────────────────────
 
 LOCAL_ONLY = ("add", "next", "release", "drop", "landed", "limits", "board")
+# Commands that ask for no identity: whoever runs them holds nothing by it, and renews nothing.
+LOOKING = ("snapshot", "ready", "board", "show", "history", "limits")
 
 
 def ledger_module() -> ModuleType:
@@ -439,7 +441,8 @@ def landed_check(repo: Path, lands_on: str) -> Any:
 
 def local_dispatch(args: argparse.Namespace, data: dict[str, Any]) -> Any:
     module = ledger_module()
-    own = this_session() if not getattr(args, "session", None) and not getattr(args, "runtime", None) else None
+    named = getattr(args, "session", None) or getattr(args, "runtime", None)
+    own = this_session() if not named and args.command not in LOOKING else None
     ledger = module.LocalLedger(state_dir(args.repo) / "queue.json", project=data["project_id"].removeprefix("local-"),
                                 holder=module.process(own[2]) if own else {})
     try:
@@ -554,20 +557,28 @@ def board(found: dict[str, Any], lands_on: str) -> str:
             lines.extend(f"  {t['task_id']}  {ago(t['since'])}  {t['title'][:70]}{more(t)}"
                          for t in sorted(rows, key=lambda t: t["since"]))
 
+    late = "  no sign for its whole lease, still runs"
+
     def holder(task: dict[str, Any]) -> str:
-        says = {"over": "  HOLDER GONE, next in line gets it", "late": "  no sign for its whole lease, still runs"}
+        says = {"over": "  HOLDER GONE, next in line gets it", "late": late}
         return f"  [{names.get(task['assignee'], task['assignee'])}]{says.get(task['claim'], '')}"
 
     def reader(task: dict[str, Any]) -> str:
         claim = task["reviewer"]
-        return f"  read by {names.get(claim['session'], claim['session'])}" if claim else "  no reader"
+        if not claim:
+            return "  no reader"
+        says = {"over": "  READER GONE, next reader gets it", "late": late}
+        return f"  read by {names.get(claim['session'], claim['session'])}{says.get(claim['state'], '')}"
+
+    def waits_for(task: dict[str, Any]) -> str:
+        return "  waits for " + ", ".join(d["task_id"] for d in task["dependencies"] if d["state"] != "closed")
 
     block("IN WORK", [t for t in tasks if t["state"] == "in_progress"], holder)
     block("WAITS FOR A READER", [t for t in tasks if t["state"] == "submitted"], reader)
     block(f"ACCEPTED, NOT ON {lands_on}", [t for t in tasks if t["state"] == "accepted" and not t["landed"]
                                            and t["submission"]["head_sha"] != "none"], lambda t: "")
     block("READY", ready, lambda t: f"  priority {t['priority']}")
-    block("WAITS FOR ANOTHER TASK", [t for t in tasks if t["state"] == "open" and t not in ready], lambda t: "")
+    block("WAITS FOR ANOTHER TASK", [t for t in tasks if t["state"] == "open" and t not in ready], waits_for)
     return "\n".join(lines)
 
 

@@ -617,7 +617,8 @@ def queues(repo: Path) -> list[Queue]:
     import task_ledger      # only here: a plugin may carry the patrol without the queue
 
     found = task_ledger.LocalLedger(tasks / "queue.json").snapshot()
-    unread = [epoch(t["since"]) for t in found["tasks"] if t["state"] == "submitted" and not t["reviewer"]]
+    unread = [epoch(t["since"]) for t in found["tasks"] if t["state"] == "submitted"
+              and (not t["reviewer"] or t["reviewer"]["state"] == "over")]
     return [Queue(repo.name, len(found["ready_task_ids"]), found["counts"]["doing"],
                   sum(1 for t in found["tasks"] if t["claim"] == "over"), found["counts"]["to_review"],
                   min((at for at in unread if at), default=None), found["counts"]["to_land"], found["full"])]

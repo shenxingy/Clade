@@ -154,8 +154,8 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     # ─── The task queue ───
     ("a queue in Beads is not read", 'if binding.get("backend") != "local" or not', "if not", "local_task_queue"),
     ("a task of a session that is gone is counted", 'if t["claim"] == "over"', 'if t["claim"] == "never"', "local_task_queue"),
-    ("a task somebody reads is not without a reader", 'if t["state"] == "submitted" and not t["reviewer"]]', "if False]",
-     "local_task_queue"),
+    ("a task somebody reads is not without a reader", '(not t["reviewer"] or', "(True or", "local_task_queue"),
+    ("a reader that is gone is no reader", ' or t["reviewer"]["state"] == "over"', "", "local_task_queue"),
     ("a full stage is said", "'  FULL: ' + row.full if row.full else ''", "''", "local_task_queue"),
     # ─── Config ───
     ("an unknown key is refused", "        if key not in known:\n", "        if False:\n", "cannot_be_followed"),
