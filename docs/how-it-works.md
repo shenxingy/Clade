@@ -437,7 +437,7 @@ clade/
 │   ├── hooks/               # 38 event hooks
 │   ├── agents/              # 40 agent definitions
 │   ├── output-styles/       # 2 output styles (system-prompt register; opt-in)
-│   └── scripts/             # 46 shell + 101 Python utilities
+│   └── scripts/             # 46 shell + 102 Python utilities
 ├── plugins/clade/           # Native Codex plugin (32 generated core skills + hooks)
 ├── .agents/plugins/         # Codex marketplace manifest
 ├── orchestrator/            # ← THE EXECUTION ADAPTER

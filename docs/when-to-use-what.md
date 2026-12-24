@@ -168,6 +168,7 @@ For most day-to-day work — bug fixes, small features, refactoring, codebase qu
 **When:** You started a background task / loop / agent earlier and want to check on it mid-session.
 - Compact dashboard: in-conversation background handles, git state, orchestrator workers, recent PRs
 - Different from `/brief` (overnight summary) and `/pickup` (resume from handoff) — `/status` is the "right now" view
+- `/status fleet` when you lead several sessions at once: which one waits for you, was cut off or ended at work, which is free, and which only waits for its own job. It reads session lists and transcripts, calls no model, and takes seconds: `python3 ~/.claude/scripts/agent-patrol.py`
 - Triggered by "现在啥情况了" / "what's going on" / "session dashboard"
 
 ### `/go`
