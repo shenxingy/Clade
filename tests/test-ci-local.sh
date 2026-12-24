@@ -1428,7 +1428,7 @@ mutation red "comments stripped from the on: block" \
   'lines = [re.sub(r"(^|\s)#.*$", "", ln).rstrip() for ln in on_block.splitlines()]' \
   'lines = [ln.rstrip() for ln in on_block.splitlines()]'
 mutation red "a column-0 comment not ending the on: block" \
-  'if lines[i] and not lines[i][0].isspace() and not lines[i].startswith(("#", "- "))),' \
+  'if lines[i] and not lines[i][0].isspace() and not lines[i].startswith(("#", "- ", "]", "}"))),' \
   'if lines[i] and not lines[i][0].isspace()),'
 mutation red "flow-style triggers" \
   'return set(_flow_names(head))' 'return {head}'

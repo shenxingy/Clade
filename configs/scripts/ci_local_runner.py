@@ -99,6 +99,15 @@ def flow_items(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def join_flow(on_block: str) -> str:
+    """An `on:` whose `[…]` or `{…}` goes on over the next lines, put on one.
+    Read by its first line alone, `on: [` had no triggers, and a workflow that
+    lists only pull_request_target there ran on this machine."""
+    lines = [ln.strip() for ln in map(_uncomment, on_block.splitlines()) if ln.strip()]
+    flow = lines and lines[0].partition(":")[2].strip().startswith(("[", "{"))
+    return " ".join(lines) if flow else on_block
+
+
 def flow_names(text: str) -> list[str]:
     """Top-level names of a flow value (see flow_items)."""
     return [name for name, _ in flow_items(text)]

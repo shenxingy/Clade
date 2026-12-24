@@ -117,18 +117,57 @@ printf '\357\273\277name: Bom\non: [push,\n  pull_request\n]\njobs:\n  bom:\n   
   | ci_test_workflow > "$FE/.github/workflows/bom.yml"
 printf 'name: Target\non:\n- pull_request_target\njobs:\n  target:\n    name: Listed Target\n    runs-on: TEST_HOST\n    steps:\n      - run: echo ran > "$FE_OUT/target-secret"\n' \
   | ci_test_workflow > "$FE/.github/workflows/target.yml"
+# The same trigger in a list or a mapping that goes on over the next lines.
+fe_on() {  # NAME ON — a workflow with this on: block (printf escapes read), one job
+  { printf 'name: On\n'; printf '%b\n' "$2"; printf 'jobs:\n  one:\n    name: %s\n' "$1"
+    printf '    runs-on: TEST_HOST\n    steps:\n      - run: echo ran > "$FE_OUT/%s"\n' "$1"; } | ci_test_workflow
+}
+fe_on target-list-secret 'on: [\n  pull_request_target\n]' > "$FE/.github/workflows/on-list.yml"
+fe_on target-map-secret 'on: {\n  pull_request_target: {} }' > "$FE/.github/workflows/on-map.yml"
+fe_on split-list 'on: [pull_request_target,   # both\n  push\n]' > "$FE/.github/workflows/on-split.yml"
+# A job-level if: that goes on below: GitHub reads the whole of it.
+ci_test_workflow > "$FE/.github/workflows/conditions.yml" <<'YAML'
+name: Conditions
+on: [push, pull_request]
+jobs:
+  either:
+    name: If Either
+    if: github.event_name == 'schedule'
+      || github.event_name == 'push'
+    runs-on: TEST_HOST
+    steps:
+      - run: "true"
+  below:
+    name: If Below
+    if:
+      false
+    runs-on: TEST_HOST
+    steps:
+      - run: echo ran > "$FE_OUT/if-below-secret"
+  both:
+    name: If Both
+    if: success()
+      # neither line alone decides
+      && github.event_name == 'schedule'
+    runs-on: TEST_HOST
+    steps:
+      - run: echo ran > "$FE_OUT/if-both-secret"
+YAML
 
 section "a one-line env: { … } is read at step, job and workflow level"
 JSON="$(FE_OUT="$FE_OUT" python3 "$RUNNER" --repo "$FE" --no-rerun --json 2>/dev/null)"
 assert_eq "$(find "$FE_OUT" -type f -name '*secret' -o -name quoted-key | sort)" "" \
-  "no step whose one-line env holds a secret ran"
+  "no step whose one-line env holds a secret ran, nor a job GitHub would not run here"
 assert_eq "$(check_json "$JSON" '
-want = ["Bom", "Empty Env", "Job Values", "Listed Triggers", "Step Values", "Workflow Env"]
+want = ["Bom", "Empty Env", "Job Values", "Listed Triggers", "Step Values", "Workflow Env",
+        "split-list"]
 if sorted(d["passed"]) != want: problems.append("passed=%s" % sorted(d["passed"]))
 got = {u["job"]: u.get("reason", "") for u in d["unproven"]}
 need = {"Step Secret": "GH_TOKEN", "Dash Secret": "NPM_TOKEN", "Quoted Key": "GH_TOKEN",
         "Anchored": "DEPLOY_KEY", "Job Anchored": "DEPLOY_KEY",
         "Job Secret": "GH_TOKEN", "Workflow Token": "GH_TOKEN"}
+either = got.pop("If Either", "")     # read by its first line, it was a schedule tier
+if "cannot be evaluated" not in either: problems.append("If Either: %r" % either)
 if sorted(got) != sorted(need): problems.append("unproven=%s" % sorted(got))
 for job, name in need.items():
     if "needs a repository secret (%s)" % name not in got.get(job, ""):
@@ -162,7 +201,7 @@ fu_job() {  # NAME LINE... — a job holding these lines
 fu_workflow() {  # NAME LINE... — a workflow holding these lines, and one job
   local name="$1"
   shift
-  { printf 'name: W\non: [push, pull_request]\n'; printf '%s\n' "$@"; printf 'jobs:\n'; fu_job "$name"; } \
+  { printf 'name: W\n%b\n' "${FU_ON:-on: [push, pull_request]}"; printf '%s\n' "$@"; printf 'jobs:\n'; fu_job "$name"; } \
     | ci_test_workflow > "$FU/.github/workflows/$name.yml"
 }
 {
@@ -198,8 +237,6 @@ fu_workflow() {  # NAME LINE... — a workflow holding these lines, and one job
   printf '      - run: echo ran > "$FU_OUT/run_on"\n          "${{ github.token }}"\n'
   printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n' run_below run_below
   printf '      - run:\n          echo "${{ github.token }}" > "$FU_OUT/run_below"\n'
-  fu_job job_if_below 'if:' '  false'
-  fu_job job_if_goes_on 'if: success()' '  && false'
   fu_job job_deeper 'env:' '    GH_TOKEN: "${{ github.token }}"'
   fu_job job_unquoted 'env: { GH_TOKEN: ${{ github.token }} }'
   printf '  %s:\n    name: %s\n    runs-on: TEST_HOST\n    steps:\n' step_on_one_line step_on_one_line
@@ -208,6 +245,8 @@ fu_workflow() {  # NAME LINE... — a workflow holding these lines, and one job
 fu_workflow workflow_unquoted 'env: { GH_TOKEN: ${{ github.token }} }'
 fu_workflow workflow_tagged_key '!!str env: { GH_TOKEN: "${{ github.token }}" }'
 fu_workflow workflow_deeper 'env:' '    GH_TOKEN: "${{ github.token }}"'
+FU_ON='on:\n  [pull_request_target]' fu_workflow on_list_below
+FU_ON='on:\n-\n  pull_request_target' fu_workflow on_bare_dash
 
 section "an env, or a step line, ci-local cannot read is UNPROVEN and its job does not run"
 JSON="$(FU_OUT="$FU_OUT" python3 "$RUNNER" --repo "$FU" --no-rerun --json 2>/dev/null)"
@@ -220,8 +259,8 @@ if len(d["unproven"]) != 34: problems.append("unproven=%s" % sorted(u["job"] for
 for u in d["unproven"]:
     words = {"block_scalar": "uses a step env block scalar, which",
              "job_tagged_key": "a job line it could not read",
-             "job_if_below": "a job line it could not read",
-             "job_if_goes_on": "a job line it could not read",
+             "on_list_below": "an on: block it could not read",
+             "on_bare_dash": "an on: block it could not read",
              "workflow_tagged_key": "a workflow line it could not read"}.get(u["job"], "")
     if u["job"] in STEP_LINE: words = "uses a step line it could not read, which"
     if (words or " env ") not in u.get("reason", ""): problems.append("%s: %r" % (u["job"], u.get("reason")))
@@ -256,12 +295,16 @@ ci_local_flow_env_mutations() {
     '_ONE_LINE_STEP_KEYS = frozenset({"run", "if", "uses", "working-directory"})' '_ONE_LINE_STEP_KEYS = frozenset()'
   mutation red "a job line that cannot be read being unproven" \
     'current.unmodelled.append("a job line it could not read")' 'pass'
-  mutation red "a job if: that goes on below being unproven" \
+  mutation red "a job if: that goes on below being read whole" \
     'if key == "if" and not _is_block_scalar(value):' 'if False:'
   mutation red "a list at column 0 being the on: block's" \
     'if section == "on" and (raw.startswith("- ") or raw[0] in "]}"):' 'if False:'
   mutation red "a list at column 0 naming the triggers" \
-    'not lines[i].startswith(("#", "- "))),' 'not lines[i].startswith("#")),'
+    'not lines[i].startswith(("#", "- ", "]", "}"))),' 'not lines[i].startswith(("#", "]", "}"))),'
+  mutation red "an on: list over several lines naming the triggers" \
+    'return " ".join(lines) if flow else on_block' 'return on_block'
+  mutation red "an on: block that names no event being unproven" \
+    'workflow_unmodelled.append("an on: block it could not read")' 'pass'
   mutation red "a BOM not being part of the first key" \
     'encoding="utf-8-sig"' 'encoding="utf-8"'
   mutation red "a workflow line that cannot be read being unproven" \
