@@ -8,7 +8,8 @@
 # call, so `sed -i f && make test` with a red test still wrote f). A Bash hook is not told which files the
 # command wrote, so the Pre run saves the repository's dirty state and the Post
 # run records the paths whose state changed (lib/correction-pair.sh, "Bash-side
-# writes", for what that can and cannot see).
+# writes", for what that can and cannot see). A main checkout with linked
+# worktrees is skipped (cp_shared_checkout).
 #
 # Records each file Claude writes to a session-scoped shadow log. revert-detector
 # and correction-detector read this log to recover the "AI did X → it got
@@ -67,11 +68,8 @@ if [[ "$TOOL" == "Bash" ]]; then
       rm -f "$SNAP" 2>/dev/null
       TOP=$(clade_git -C "${HOOK_CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}" rev-parse --show-toplevel 2>/dev/null) || exit 0
       [[ -n "$TOP" ]] || exit 0
-      # A main checkout with linked worktrees is one several sessions start in
-      # and write to: the diff would credit their writes to this one, and git
-      # status runs twice per Bash call for it. A linked worktree has a .git
-      # file, not a directory, so its writes are still recorded.
-      [[ -d "$TOP/.git/worktrees" ]] && exit 0
+      # Other sessions write here too: no snapshot, so the Post run records nothing.
+      cp_shared_checkout "$TOP" && exit 0
       # An incomplete state writes no snapshot, so the Post run records nothing.
       STATE=$(cp_dirty_state "$TOP") || exit 0
       { printf 'top\t%s\n' "$TOP"; if [[ -n "$STATE" ]]; then printf '%s\n' "$STATE"; fi; } \
