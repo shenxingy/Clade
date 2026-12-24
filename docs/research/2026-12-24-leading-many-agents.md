@@ -10,10 +10,11 @@ summary: >
   Published systems that run many agents put the hand-out, the limits and the
   watching into a program and keep a person or a leading agent out of the path of
   each change. Clade now has a patrol (`/status fleet`), a queue in the clone with
-  claims that end by themselves (`/tasks`, `bind --local`) and a guide.
+  claims that end with their session or their lease (`/tasks`, `bind --local`)
+  and a guide.
 integrated_items:
   - "configs/scripts/agent-patrol.py: `/status fleet`, the state of every session from transcripts, processes, Git and the forge; no self-report, no screen"
-  - "configs/scripts/task_ledger.py and `tasks.py bind --local`: hand-out and claim in one step, claims that end with their session, limits per stage, waiting without polling"
+  - "configs/scripts/task_ledger.py and `tasks.py bind --local`: hand-out and claim in one step, claims that end with a Claude Code session and by a lease elsewhere, limits per stage, and a wait that costs the agent no turns"
   - "docs/reference/leading-many-sessions.md: the guide for whoever leads"
   - "configs/skills/review-pr: later rounds read the difference, and the third Needs changes asks for another approach"
 reference_items:
@@ -58,12 +59,12 @@ eight of the numbers from the raw sources and corrected five of them.
   leader worked in are not in these numbers; there, broken answers stood for
   another 14 hours.
 - **The size of a batch decided the time to land.** While finished changes landed
-  in small groups the median from done to the main branch was 2.0 hours (143
-  branches). The next two, large batches took a median of 11.3 hours (61
-  branches): about half before their pull request was open, half in checks that
+  in small groups the median from done to the main branch was 2.0 hours (well
+  over a hundred changes). The next two, large batches took a median of 11.3 hours
+  (several dozen changes): about half before their pull request was open, half in checks that
   were repeated for all of them. In another repository with lighter checks, where
   sessions land their own changes, a pull request was open for a median of 0.25
-  hours (186 pull requests).
+  hours (over a hundred of them).
 - **A claim in a text file does not hold.** 104 of 121 session logs carried the
   agreed claim line, and there were still 17 overlaps; 13 of those came from a
   board that was out of date or from two claims within minutes.
@@ -71,7 +72,7 @@ eight of the numbers from the raw sources and corrected five of them.
   appeared in 14 of the same 121 logs.
 - **Half of all readings ask for changes** (200 of 393 verdicts). The second
   reader earns its cost; the number of rounds is what to bring down.
-- **The leader stopped too**, out of memory, and 68 sessions went on without one.
+- **The leader stopped too**, out of memory, and its sessions went on without one.
   It was noticed after half an hour, by chance.
 - **How long is silence normal?** Of 4,714 stretches in which one of 106 sessions
   had work running and wrote nothing, 1.72% lasted 30 minutes or more, 0.53% an
@@ -113,8 +114,8 @@ coordination; how often a stall detector is wrong.
 | Loss | Answer |
 |---|---|
 | stopped sessions nobody saw | `/status fleet`: open dialogs, broken answers, usage limits, sessions that ended at work, each with the time since |
-| two sessions on one task, tasks of dead sessions | `next` hands out and claims in one locked step; a claim ends with its session |
-| free sessions waiting for a word | `next --wait` in the background, whose end wakes the session |
+| two sessions on one task, tasks of dead sessions | `next` hands out and claims in one locked step; a claim ends with its Claude Code session, elsewhere when its lease runs out |
+| free sessions waiting for a word | `next --wait`: in Claude Code in the background, where its end wakes the session; elsewhere in the foreground with a short limit |
 | stock in front of a full stage | `limits` per stage; `next` names the full one |
 | reading in circles | the rounds rule in `/review-pr` |
 | the leader as the queue | the guide: sessions land their own changes |

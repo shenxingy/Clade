@@ -43,7 +43,11 @@ the repositories and machines once in `~/.clade/patrol.json`, then `/status flee
 shows them all.
 
 Each session takes its work itself: `next`, and with nothing to do
-`next --wait SECONDS` in the background, which wakes it when there is work. Do not
+`next --wait SECONDS`. In Claude Code run that in the background; its end wakes
+the session, with a task or, when the time is over, without one. Elsewhere run it
+in the foreground with a short limit, a few minutes, and call it again: a waiter
+left behind there can take a task for a session that has gone and hold it for one
+lease. Do not
 write tasks into windows, and keep no second list of who does what. Two lists
 disagree within the hour, and the same work is then done twice.
 
@@ -84,8 +88,9 @@ they meant to do. Read the state from the queue, Git and the patrol.
 - First reading: everything at once, each finding with its kind and where else it
   can be. Later readings: only what changed since.
 - After the third "fix first" stop reading. The author writes down another way.
-- Scale it to the risk. A wording fix needs no reader; money, access, deletion and
-  migrations need one, and a person.
+- Scale it to the risk. A wording fix needs one quick look by another session,
+  which is also what the queue asks before it accepts; money, access, deletion and
+  migrations need a full reading, and a person.
 
 ## Landing
 
