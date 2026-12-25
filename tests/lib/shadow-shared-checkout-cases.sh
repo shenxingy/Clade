@@ -42,6 +42,27 @@ sc_revert() {  # <hook> <cwd> <command that writes> — write, revert a.txt, pri
 assert_eq "$(sc_revert "$REVERT_HOOK" "$SC" "printf r >> a.txt")" "[\"$SC\",null,null]" "a revert in the shared checkout: hits and repeat are unknown, not 0 and false"
 assert_eq "$(sc_revert "$REVERT_HOOK" "$SCW" "printf r >> a.txt")" "[\"$SCW\",1,false]" "a revert in the linked worktree: the Bash write is counted"
 assert_eq "$(sc_revert "$REVERT_HOOK" "$SCW" "")" "[\"$SCW\",0,false]" "a revert there with no write before it: 0 and false are real observations"
+# One session, both checkouts, its shadow kept in between: the worktree's a.txt ends in the same path, and must not stand in for the
+# main checkout's, whose write nobody saw. reverted_files still lists it, as the loose evidence it is.
+sc_both() {  # <hook> [edit] — Bash write in the worktree, then a write in the main checkout (by the Edit tool with "edit"), reverted there
+  local BR="$SCW"; rm -f "$BSF"
+  bash_call "$SHADOW_HOOK" "b$RANDOM" "printf b >> a.txt"
+  if [[ "${2:-}" == edit ]]; then shadow_in "$SC/a.txt" "$BSID" | bash "$SHADOW_HOOK"
+  else BR="$SC"; bash_call "$SHADOW_HOOK" "b$RANDOM" "printf b >> a.txt"; fi
+  revert_in "git restore a.txt" "$BSID" | CLAUDE_PROJECT_DIR="$SC" bash "$1"
+  tail -n 1 "$HISTORY" | jq -c '[.worktree, .repeat, (.reverted_files | length)]'
+}
+cp "$HISTORY" "$TMP_ROOT/history.kept"; : > "$HISTORY"
+assert_eq "$(sc_both "$REVERT_HOOK")" "[\"$SC\",null,1]" "another checkout's a.txt does not decide repeat in the shared one: unknown, not false"
+assert_eq "$(sc_revert "$REVERT_HOOK" "$SCW" "printf r >> a.txt")" "[\"$SCW\",1,false]" "control: the first revert of the worktree's own a.txt is no repeat"
+assert_eq "$(sc_both "$REVERT_HOOK")" "[\"$SC\",null,1]" "nor does it with an earlier revert in the history: unknown, not true"
+assert_eq "$(sc_both "$REVERT_HOOK" edit)" "[\"$SC\",true,2]" "control: an Edit the hook saw in the shared checkout decides repeat"
+_m="the exact match for repeat in a shared checkout"
+if M=$(mutant "$REVERT_HOOK" m-runexact.sh '_repeat_files="$_exact"' ':'); then
+  assert_eq "$(sc_both "$M")" "[\"$SC\",true,1]" "mutant without $_m: the worktree's a.txt makes it a repeat"
+else anchor_lost "$_m"; fi
+cp "$TMP_ROOT/history.kept" "$HISTORY"
+
 _m="the unknown-not-zero rule"
 if M=$(mutant "$REVERT_HOOK" m-runobs.sh 'cp_shared_checkout "$WORKTREE"; then _unobserved=true' 'false; then _unobserved=true'); then
   assert_eq "$(sc_revert "$M" "$SC" "printf r >> a.txt")" "[\"$SC\",0,false]" "mutant without $_m: an unobserved write reads as none"

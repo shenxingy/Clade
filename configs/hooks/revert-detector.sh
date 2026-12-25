@@ -618,16 +618,16 @@ if declare -f cp_repo_info >/dev/null 2>&1; then
   fi
 fi
 
-_matched=""
+_matched="" _exact=""
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   _matched=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files")
+  _exact=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files" exact)
 fi
 
 # Keep the existing signal intact. Only exact matches count towards the
 # additional observation, since suffixes can span unrelated checkouts.
 _turn_hits=null
 if [[ "$REVERT_SCOPE" == paths ]] && declare -f cp_turn_hits >/dev/null; then
-  _exact=$(rd_match_shadow "$PROJECT" "$_paths" "$_session_files" exact)
   _sid=$(printf '%s' "$INPUT" | jq -r '.session_id | strings' 2>/dev/null)
   _turn_hits=$(cp_turn_hits "$_sid" "$(rd_json_array "$_exact")" 2>/dev/null) || _turn_hits=null
 fi
@@ -636,8 +636,13 @@ fi
 _unobserved=false
 if declare -f cp_shared_checkout >/dev/null 2>&1 && cp_shared_checkout "$WORKTREE"; then _unobserved=true; fi
 if $_unobserved && [[ "$_turn_hits" == 0 ]]; then _turn_hits=null; fi
+# There a suffix match is most likely another worktree's file, so repeat is decided
+# on exact matches alone; reverted_files keeps the loose list as evidence.
+_repeat_files="$_matched"
+if $_unobserved; then _repeat_files="$_exact"; fi
 
 REVERTED_FILES_JSON=$(rd_json_array "$_matched")
+REPEAT_FILES_JSON=$(rd_json_array "$_repeat_files")
 SESSION_FILES_JSON=$(rd_json_array "$_session_files")
 REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 
@@ -663,8 +668,8 @@ REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 REPEAT=null
 if [[ "$REVERT_SCOPE" == "paths" ]]; then
   REPEAT=false
-  if $_unobserved && [[ "$REVERTED_FILES_JSON" == "[]" ]]; then REPEAT=null; fi
-  if [[ "$REVERTED_FILES_JSON" != "[]" ]] && [[ -f "$HISTORY_FILE" ]] && command -v jq >/dev/null 2>&1; then
+  if $_unobserved && [[ "$REPEAT_FILES_JSON" == "[]" ]]; then REPEAT=null; fi
+  if [[ "$REPEAT_FILES_JSON" != "[]" ]] && [[ -f "$HISTORY_FILE" ]] && command -v jq >/dev/null 2>&1; then
     _window=$(tail -n 500 "$HISTORY_FILE" 2>/dev/null)
     # Only legacy records that name a file ending in one of ours can match, so
     # only their directories are resolved: each is a git call, some sit on a
@@ -672,7 +677,7 @@ if [[ "$REVERT_SCOPE" == "paths" ]]; then
     _map='{}'
     if declare -f cp_repo_map >/dev/null 2>&1; then
       # shellcheck disable=SC2016
-      _map=$(jq -rR --argjson now "$REVERTED_FILES_JSON" --arg wt "$WORKTREE" "$CP_REPO_JQ_DEFS"'
+      _map=$(jq -rR --argjson now "$REPEAT_FILES_JSON" --arg wt "$WORKTREE" "$CP_REPO_JQ_DEFS"'
                ($now | map(cp_rel($wt))) as $mine
                | fromjson? | select(.type == "implicit-revert" and (.repo // "") == "")
                | select(any((.reverted_files // [])[]; . as $f
@@ -683,7 +688,7 @@ if [[ "$REVERT_SCOPE" == "paths" ]]; then
     # shellcheck disable=SC2016
     _defs=${CP_REPO_JQ_DEFS:-'def cp_key($m): {repo: (.project // ""), worktree: (.project // "")}; def cp_rel($wt): .;'}
     # shellcheck disable=SC2016
-    if jq -enR --argjson now "$REVERTED_FILES_JSON" --arg repo "$REPO" --arg wt "$WORKTREE" \
+    if jq -enR --argjson now "$REPEAT_FILES_JSON" --arg repo "$REPO" --arg wt "$WORKTREE" \
          --argjson map "${_map:-"{}"}" "$_defs"'
            ($now | map(cp_rel($wt))) as $mine
            | [ inputs | fromjson? | select(.type == "implicit-revert")
