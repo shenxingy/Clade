@@ -36,12 +36,13 @@ One tick:
      runs (log2 n are needed). Then gates the pair it ended on again, back to
      back: a failure outside the tree (a download, a service, the host) can
      start or stop between runs that are minutes or hours apart, so a culprit
-     is named only if the commit before it passes and it is red now. Passes is
-     green, or flaky on other steps than the ones red at the head. Writes
+     is named only if the commit before it passes and it is red now, on a step
+     that is red at the head when the head names any. Passes is green, or flaky
+     on other steps than those. Writes
      red/<sha8>.json naming the culprit, or `unbisected` with the reason: no
      green record, a green record that is not an ancestor, a head that is the
-     last green commit itself, the probe budget spent, or a pair that did not
-     reproduce. Rewritten after every probe, so a killed run leaves its
+     last green commit itself, the probe budget spent, a pair that did not
+     reproduce, or one that fails otherwise than the head. Rewritten after every probe, so a killed run leaves its
      evidence. With --blockers, appends one line there. Exit 1.
 Each tick appends its record to history.jsonl and replaces latest.json
 atomically: {kind, head, tree, status, exit, summary, started, ended, seconds, log},
@@ -232,7 +233,7 @@ def subject(repo: Path, sha: str) -> str:
 
 
 def passes(run: dict[str, Any], broken: set[str]) -> bool:
-    """Whether the steps that are red at the head pass here. A flaky run says so only when both name their
+    """Whether the broken steps pass here. A flaky run says so only when both name their
     steps and none is the same: a break that comes and goes is flaky too, and passing over it blames a
     later, innocent merge."""
     return run["status"] == "green" or (
@@ -267,11 +268,12 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
         return finish("unbisected", f"{head[:12]} is the last green commit itself: the same tree passed "
                                     "before, so something outside the tree changed, or the gate flakes")
     broken = set(red.get("failed", []))
+    evidence = ("sha", "exit", "status", "failed", "flaky", "seconds", "log")
     lo, hi = -1, len(commits) - 1  # commits[lo] (or the last green) passes, commits[hi] fails
     while hi - lo > 1 and len(out["probes"]) < args.max_probes:
         mid = (lo + hi) // 2
         probe = run_gate(repo, state, commits[mid], args.gate, args.timeout, "probe")
-        out["probes"].append({k: probe[k] for k in ("sha", "exit", "status", "seconds", "log")})
+        out["probes"].append({k: probe[k] for k in evidence if k in probe})
         write_atomic(path, out)
         if passes(probe, broken):
             lo = mid
@@ -284,8 +286,14 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
         # between names an innocent one, so gate both again, back to back.
         before = run_gate(repo, state, out["range"][0], args.gate, args.timeout, "confirm")
         after = run_gate(repo, state, commits[hi], args.gate, args.timeout, "confirm")
-        out["confirm"] = [{k: r[k] for k in ("sha", "exit", "status", "seconds", "log")} for r in (before, after)]
-        if not passes(before, broken) or after["status"] != "red":
+        out["confirm"] = [{k: r[k] for k in evidence if k in r} for r in (before, after)]
+        # Red is not enough: it has to be the head's failure, or a merge is blamed for another one.
+        shown = broken.intersection(after.get("failed", []))
+        if after["status"] == "red" and broken and not shown:
+            return finish("unbisected", f"{after['sha'][:12]} fails otherwise than {head[:12]}: "
+                                        f"{', '.join(after.get('failed', [])) or 'no step named'} there, "
+                                        f"{', '.join(sorted(broken))} at the head")
+        if not passes(before, shown) or after["status"] != "red":
             return finish("unbisected", f"the pair did not reproduce: {before['sha'][:12]} is {before['status']} "
                                         f"and {after['sha'][:12]} {after['status']} now; something outside the "
                                         "tree changed between the runs, or one of them flakes")

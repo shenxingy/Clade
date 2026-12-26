@@ -629,13 +629,13 @@ def mainline_ci_local_exit_2_follows_the_verdict(tmp: Path, script: Path) -> Non
     expect(_history(w)[-1].get("status") == "red", f"recorded red: {_history(w)[-1]}")
 
 
-def _report(verdict: str, *flaky: str, failed: str = "") -> str:
+def _report(verdict: str, *flaky: str, failed: str | tuple[str, ...] = ()) -> str:
     """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit."""
     def steps(names: tuple[str, ...]) -> list[dict[str, Any]]:
         return [{"job": "Unit", "workflow": "ci.yml", "step": n, "first_exit": 1} for n in names]
 
     text = json.dumps({"verdict": verdict, "passed": ["Unit"], "flaky": steps(flaky),
-                       "failed": steps((failed,) if failed else ())})
+                       "failed": steps((failed,) if isinstance(failed, str) else failed)})
     return f"echo {shlex.quote(text)}; exit {1 if verdict == 'fail' else 2}"
 
 
@@ -711,6 +711,43 @@ def mainline_the_break_itself_flakes(tmp: Path, script: Path) -> None:
         red = _red(w, merges[-1])
         expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "green"], f"{case}: {red}")
         expect((red.get("culprit") or {}).get("sha") == merges[1], f"{case}: the merge that brought it is named: {red}")
+
+
+def mainline_the_pair_shows_the_heads_failure(tmp: Path, script: Path) -> None:
+    # lint flakes at the first merge and fails alone at the second; the third breaks build. The
+    # second merge is red after a passing one, but not with what is red at the head.
+    w = World(tmp / "three")
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, {f"{n}.txt": "x\n"}) for n in (1, 2, 3)]
+    gate = (f'if [ -e 3.txt ]; then {_report("fail", failed="build")}; fi; '
+            f'if [ -e 2.txt ]; then {_report("fail", failed="lint")}; fi; {_report("partial", "lint")}')
+    out = _tick(w, script, runner, gate)
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"nobody is named: {red}")
+    expect("Unit > lint" in red["reason"] and "Unit > build" in red["reason"], f"the reason names both failures: {red}")
+    expect([p.get("failed") or p.get("flaky") for p in red["probes"]] == [["Unit > lint"]] * 2, f"so do the probes: {red}")
+    # One merge after the green base, so the pair is the base and the head, gated again.
+    ok, gone, both = "echo ok; exit 0", "echo gone; exit 1", ("build", "lint")
+    fail = lambda *steps: _report("fail", failed=steps)  # noqa: E731
+    lint = _report("partial", "lint")
+    table = (("the same failure after a green commit", fail("build"), ok, fail("build"), True),
+             ("another failure after a green commit", fail("build"), ok, fail("lint"), False),
+             ("another failure, where that step flaked before", fail("build"), lint, fail("lint"), False),
+             ("the same failure beside another that flaked before", fail("build"), lint, fail(*both), True),
+             ("one of the head's two, the other one flaked before", fail(*both), lint, fail("build"), True),
+             ("one of the head's two, which flaked before", fail(*both), lint, fail("lint"), False),
+             ("a failure that names no step", fail("build"), ok, gone, False),
+             ("a head that names none, after a green commit", gone, ok, fail("build"), True),
+             ("neither names a step, after a green commit", gone, ok, gone, True))
+    for n, (case, head, before, after, named) in enumerate(table):
+        w = World(tmp / str(n))
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        sha = w.merge_pr(1, {"new": "x\n"})
+        _tick(w, script, runner, f'if [ "$MAINLINE_CI_ROLE" != confirm ]; then {head}; fi; [ -e new ] || {{ {before}; }}; {after}')
+        red = _red(w, sha)
+        expect((red["culprit"] or {}).get("sha") == (sha if named else None), f"{case}: culprit {named}: {red}")
 
 
 def mainline_odd_flaky_lists_leave_a_record(tmp: Path, script: Path) -> None:
@@ -893,6 +930,7 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("red, then a flaky rerun, is not bisected", mainline_a_flaky_rerun_is_not_red),
     ("a flaky probe is not the break", mainline_a_flaky_probe_is_not_the_break),
     ("a break that flakes when probed is not passed over", mainline_the_break_itself_flakes),
+    ("the pair shows the head's failure, not another", mainline_the_pair_shows_the_heads_failure),
     ("an odd flaky list leaves a record", mainline_odd_flaky_lists_leave_a_record),
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),

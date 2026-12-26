@@ -9,8 +9,10 @@ and a fake gate, and asserts on what it returns and leaves behind.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,3 +50,44 @@ def test_the_real_gates_flaky_step_is_named(tmp_path):
     report = cases.json.loads(Path(row["log"]).read_text().split("\n--- stderr ---\n")[0])
     assert (report["verdict"], len(report["flaky"])) == ("partial", 1), report
     assert (out.returncode, row["status"], row["flaky"]) == (3, "flaky", ["Unit > bot tests"]), out.stdout + out.stderr
+
+
+# ─── Every small history ─────────────────────────────────────────────────────
+
+def test_no_history_of_three_merges_blames_an_innocent_one(tmp_path, monkeypatch):
+    """Three merges after a green commit, two steps, each step passing, flaky or red at each commit: 1,620 red
+    histories, run through bisect() with the gate replaced by the table. A named merge must have a step that is
+    red there and at the head and passed at the commit before. A break of one step that stays, beside
+    a step that only passes or flakes, must be named."""
+    spec = importlib.util.spec_from_file_location("mainline_ci", SCRIPT)
+    ci = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ci)
+    commits, steps = ["m1", "m2", "m3"], ("build", "lint")
+    monkeypatch.setattr(ci, "git", lambda repo, *args, **_: " ".join(commits) if args[0] == "rev-list" else "")
+    monkeypatch.setattr(ci, "subprocess", SimpleNamespace(run=lambda *_, **__: SimpleNamespace(returncode=0)))
+    monkeypatch.setattr(ci, "write_atomic", lambda *_: None)
+    state: dict[str, tuple[str, str]] = {}
+
+    def gate(_repo, _state, sha, *_):
+        failed, flaky = ([s for s, now in zip(steps, state[sha]) if now == mark] for mark in ("red", "flaky"))
+        return {"sha": sha, "status": "red" if failed else "flaky" if flaky else "green", "failed": failed, "flaky": flaky,
+                "exit": int(bool(failed)), "seconds": 0, "log": ""}
+
+    monkeypatch.setattr(ci, "run_gate", gate)
+    args = SimpleNamespace(gate="", timeout=1, max_probes=8)
+    marks = list(itertools.product(("ok", "flaky", "red"), repeat=2))
+    red = named = 0
+    for history in itertools.product([m for m in marks if "red" not in m], marks, marks, [m for m in marks if "red" in m]):
+        state.update(zip(["good", *commits], history))
+        red += 1
+        found = ci.bisect(tmp_path, tmp_path, {**gate(0, 0, "m3"), "head": "m3", "tree": "t"}, {"head": "good"}, args)["culprit"]
+        if found:
+            named += 1
+            at = commits.index(found["sha"]) + 1
+            assert any((history[at - 1][s], history[at][s], history[3][s]) == ("ok", "red", "red") for s in (0, 1)), (history, found)
+        for s in (0, 1):
+            mine, other = [h[s] for h in history], [h[1 - s] for h in history]
+            first = mine.index("red") if "red" in mine else 0
+            if first and mine == ["ok"] * first + ["red"] * (4 - first) and "red" not in other:
+                assert found and found["sha"] == commits[first - 1], (history, found)
+    assert red == 1620 and named > 400, (red, named)
