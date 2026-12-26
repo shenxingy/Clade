@@ -1049,6 +1049,10 @@ class Engine(basecheck.BaseCheck):
             return {"verdict": "fail", "summary": "the gate ran on a dirty tree",
                     "feedback": "ci-local reported the worktree dirty; commit or remove the files it lists",
                     "unproven": None}
+        # PARTIAL outranks FLAKY in ci-local's verdict and still lists the flaky steps: a flake goes back
+        # to a worker, and allow_partial answers only for lanes this host cannot run.
+        if verdict == "partial" and data.get("flaky"):
+            verdict = "flaky"
         lines = []
         for item in data.get("failed") or []:
             lines.append(f"- {item.get('job')} › {item.get('step')} exited {item.get('exit_code')}"
@@ -1170,7 +1174,9 @@ class Engine(basecheck.BaseCheck):
             t["not_before"] = now + 30 * tries
             t["waiting_for"] = f"land-pr: {meaning}; retrying"
             return
-        self.block(t, f"land-pr did not merge PR #{t['pr']}: {meaning}. {short(tail, 600)}", resume="landing")
+        # A record that certifies nothing (16) is refused again however often it is landed: gate anew.
+        self.block(t, f"land-pr did not merge PR #{t['pr']}: {meaning}. {short(tail, 600)}",
+                   resume="gate_wait" if rc == 16 else "landing")
 
     def land_refused(self, t: dict[str, Any], tail: str, now: float, *, transient: bool = False) -> None:
         """land-pr exit 18: the forge refused the merge, or (transient) 19/20 on a TRANSIENT error.

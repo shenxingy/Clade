@@ -250,6 +250,22 @@ def land_refuses_flaky_and_dirty(tmp: Path, script: Path) -> None:
     _refused(_land(w, script, lander, {"verdict": "flaky", "head": head, "dirty": False, "exit": 2}), 16, w,
              "a FLAKY verdict")
     _refused(_land(w, script, lander, {**_green(head), "dirty": True}), 16, w, "a record from a dirty tree")
+    # ci-local calls a run with an unproven lane PARTIAL even when a step also needed a second try, and
+    # lists that step beside it. --allow-partial is about the lanes, never about the flake.
+    flake = {"job": "Unit", "workflow": "ci.yml", "step": "test the bot", "first_exit": 1}
+    rec = {"verdict": "partial", "head": head, "dirty": False, "exit": 2,
+           "unproven": [{"job": "Lint", "step": "secret step"}], "flaky": [flake]}
+    for what, record, args in (("PARTIAL", rec, ()), ("PARTIAL with --allow-partial", rec, ("--allow-partial",)),
+                               ("FLAKY", {**rec, "verdict": "flaky", "unproven": []}, ("--allow-partial",)),
+                               ("pass", {**rec, "verdict": "pass", "unproven": []}, ())):
+        out = _land(w, script, lander, record, *args)
+        _refused(out, 16, w, f"{what} with a flaky step")
+        expect("Unit > test the bot (ci.yml)" in out.stderr, f"{what}: the refusal names the step: {out.stderr}")
+    out = _land(w, script, lander, {**rec, "flaky": "test the bot"}, "--allow-partial")
+    _refused(out, 16, w, "a flaky entry of another shape")
+    expect("test the bot" in out.stderr, f"it is named as it stands: {out.stderr}")
+    out = _land(w, script, lander, {**rec, "flaky": []}, "--allow-partial")
+    expect(out.returncode == 0, f"unproven lanes alone still land with --allow-partial: {out.stderr}")
 
 
 def land_refuses_red(tmp: Path, script: Path) -> None:
@@ -414,7 +430,7 @@ LAND_CASES: list[tuple[str, Case]] = [
     ("merges after main moved, locked to the head", land_merges_after_main_moved),
     ("accepts ci-local --json as the record", land_accepts_ci_local_json),
     ("PARTIAL needs --allow-partial", land_partial_needs_the_flag),
-    ("refuses FLAKY and a dirty tree", land_refuses_flaky_and_dirty),
+    ("refuses FLAKY, also beside PARTIAL, and a dirty tree", land_refuses_flaky_and_dirty),
     ("refuses a --job record unless main is fresh green", land_refuses_a_narrowed_record),
     ("refuses a red record", land_refuses_red),
     ("refuses a record for another head", land_refuses_another_head),

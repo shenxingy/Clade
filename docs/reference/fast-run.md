@@ -101,10 +101,11 @@ record keeps it: the end of its output, then any lines above that look like a
 failure, so a suite's failed case reaches the worker when it is far above the
 summary.
 
-A FLAKY gate (green only on a rerun) goes back like a red one. A PARTIAL gate
-(lanes this host cannot run) blocks unless the plan sets `allow_partial`; it then
-lands with `land-pr.py --allow-partial`. A red gate first asks whether the
-base fails the same steps ([a red base](#a-red-base)). One gate per head: a conflict
+A FLAKY gate (green only on a rerun) goes back like a red one, also when the
+same run was PARTIAL. A PARTIAL gate (lanes this host cannot run) blocks unless
+the plan sets `allow_partial`; it then lands with `land-pr.py --allow-partial`.
+A red gate first asks whether the base fails the same steps
+([a red base](#a-red-base)). One gate per head: a conflict
 resolution is a new head and gets a new gate, and nothing is re-gated because
 main moved. Nor is a head tested again after it failed: an attempt that commits
 nothing after a failed verify, gate or merge is not verified, gated or landed a
@@ -125,7 +126,8 @@ answer; 0 blocks on the first refusal. Each refusal is a `land-refused` event in
 `events.jsonl` that carries the numbers that decided it (`refusal`, `elapsed`,
 `delay`, `window`, `retry`), the one that blocks too. Refusals do not use up the
 three tries of 19 and 20. An `unblock` restarts the refusal clock, as does a new gate. Any
-other exit blocks. Each land first reads the pull request, and one the forge has merged
+other exit blocks; after a record that certifies nothing (16) the `unblock` gates the
+head again instead of landing the same record. Each land first reads the pull request, and one the forge has merged
 anyway (`gh pr merge` answered 502, say, and later lands were refused) is accepted then;
 its dependents are queued in the same tick, so the run never finishes with them waiting.
 And before a run ends, each pull request whose land blocked is read once more: one the
@@ -292,7 +294,7 @@ It leaves running jobs alone.
 | `max_load_per_cpu` | 3.0 | Verify and gate jobs wait above this load. |
 | `rate_limit_cooldown_seconds` | 300 | First cooldown of a rate-limited runtime. |
 | `gate` | `"ci-local"` | Or `{"command": "<shell command>"}`, run in the worktree. |
-| `allow_partial` | false | Land a PARTIAL gate instead of blocking on it. |
+| `allow_partial` | false | Land a PARTIAL gate instead of blocking on it. A step that passed only on a rerun still goes back to a worker. |
 | `check_base` | true | Gate a red gate's base commit once per run, and hold the tasks that fail only what the base fails ([a red base](#a-red-base)); false sends every red gate straight back. |
 | `verify_timeout_minutes` | 30 | Cap of one verify run. |
 | `gate_timeout_minutes` | 180 | Cap of one gate run. |

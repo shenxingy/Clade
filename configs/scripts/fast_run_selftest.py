@@ -1054,6 +1054,31 @@ def partial_gate_blocks_without_opt_in(root: Path) -> None:
           "a PARTIAL gate published a branch or PR without opt-in")
 
 
+@scenario
+def allow_partial_does_not_cover_a_flaky_step(root: Path) -> None:
+    w = World(root, "partial-flaky")
+    w.script({"agent": {"a": ["ok", "fix-if:TimeoutError: flaked once"]}, "ci": {"a": ["partial-flaky", "partial"]}})
+    e = w.run(w.start(w.plan([{"key": "a"}], allow_partial=True)))
+    prompts = w.prompts("a")
+    check(len(prompts) == 2 and "The repository gate is FLAKY" in prompts[1] and "Tests › pytest" in prompts[1],
+          f"the flaky step did not go back to a worker by name: {len(prompts)} attempts")
+    check(phases(e) == {"a": "merged"}, f"phases {phases(e)}: the unproven lane alone lands with allow_partial")
+    check(len(w.jsonl("land-calls")) == 1, "the flaky head reached land-pr")
+
+    # A record land-pr will not read as a pass (16: gated by an older fast-run, say) stays refused, so
+    # the unblock gates the head again instead of landing the same record.
+    w = World(root, "uncertified")
+    w.script({"land": {"b": ["exit:16", "merge"]}})
+    run_dir = w.start(w.plan([{"key": "b"}]))
+    check(phases(w.run(run_dir)) == {"b": "blocked"}, "exit 16 did not block")
+    (run_dir / "commands").mkdir(exist_ok=True)
+    (run_dir / "commands" / "1-unblock-b.json").write_text(json.dumps(
+        {"op": "unblock", "task": "b", "note": "", "reset_attempts": False, "clear_runtimes": False}))
+    e = w.run(run_dir)
+    check(phases(e) == {"b": "merged"} and len([c for c in w.jsonl("ci-calls") if c["key"] == "b"]) == 2,
+          f"the unblock landed the refused record again: {phases(e)}")
+
+
 # ─── Unit checks ──────────────────────────────────────────────────────
 
 def raw_task(key: str, **over: Any) -> dict[str, Any]:
