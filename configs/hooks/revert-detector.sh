@@ -637,7 +637,10 @@ _unobserved=false
 if declare -f cp_shared_checkout >/dev/null 2>&1 && cp_shared_checkout "$WORKTREE"; then _unobserved=true; fi
 if $_unobserved && [[ "$_turn_hits" == 0 ]]; then _turn_hits=null; fi
 # There a suffix match is most likely another worktree's file, so repeat is decided
-# on exact matches alone; reverted_files keeps the loose list as evidence.
+# on exact matches alone; reverted_files keeps the loose list as evidence. The files
+# repeat was decided on go into the record too (repeat_files), for a later revert to
+# compare with: against the loose list, `git restore a.txt` at the root made the first
+# restore of an edited sub/a.txt a repeat.
 _repeat_files="$_matched"
 if $_unobserved; then _repeat_files="$_exact"; fi
 
@@ -659,7 +662,8 @@ REVERT_PATHS_JSON=$(rd_json_array "$_paths")
 # each record's own checkout: reverted_files are absolute shadow paths, so the
 # same file in two worktrees differs until the worktree root is stripped. A
 # record written before `repo` existed is mapped from its `project` at read time
-# (cp_repo_map); history.jsonl is the user's file and is never rewritten.
+# (cp_repo_map), and one without `repeat_files` counts by its reverted_files;
+# history.jsonl is the user's file and is never rewritten.
 #
 # The comparison is file-by-file. Until 2026-12 it read
 # `any($past[]; ($now | index(.)) != null)`, where `.` inside index() is $now
@@ -693,7 +697,7 @@ if [[ "$REVERT_SCOPE" == "paths" ]]; then
            ($now | map(cp_rel($wt))) as $mine
            | [ inputs | fromjson? | select(.type == "implicit-revert")
                | cp_key($map) as $k | select($k.repo == $repo)
-               | (.reverted_files // [])[] | cp_rel($k.worktree) ] as $past
+               | ((.repeat_files // .reverted_files) // [])[] | cp_rel($k.worktree) ] as $past
            | any($mine[]; . as $f | any($past[]; . == $f))
          ' <<< "$_window" >/dev/null 2>&1; then
       REPEAT=true
@@ -726,7 +730,7 @@ TRANSCRIPT_PATH="${_link#*"$RD_TAB"}"
 # shellcheck disable=SC2016
 RECORD='{timestamp:$ts, prompt:$prompt, project:$project, repo:$repo, worktree:$wt, type:$type,
          reverted_files:$files, session_files:$session, revert_scope:$scope,
-         revert_paths:$paths, repeat:$repeat, turn_shadow_hits:$turn_hits,
+         revert_paths:$paths, repeat_files:$repeat_files, repeat:$repeat, turn_shadow_hits:$turn_hits,
          session_id:($sid | if . == "" then null else . end),
          transcript_path:($tp | if . == "" then null else . end)}'
 
@@ -742,6 +746,7 @@ if declare -f cp_append_history >/dev/null 2>&1; then
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
+    --argjson repeat_files "$REPEAT_FILES_JSON" \
     --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \
@@ -758,6 +763,7 @@ else
     --argjson session "$SESSION_FILES_JSON" \
     --arg scope "$REVERT_SCOPE" \
     --argjson paths "$REVERT_PATHS_JSON" \
+    --argjson repeat_files "$REPEAT_FILES_JSON" \
     --argjson turn_hits "${_turn_hits:-null}" --argjson repeat "$REPEAT" \
     --arg sid "$SESSION_ID" \
     --arg tp "$TRANSCRIPT_PATH" \

@@ -1413,8 +1413,8 @@ rk_mut() {   # rk_mut <guard> <mutant name> <anchor> <replacement> <expected tok
 }
 rk_mut "the repo key" m-rkey.sh 'if declare -f cp_repo_info >/dev/null 2>&1; then' 'if false; then' "a-wt=false"
 rk_mut "the read-time map" m-rmap.sh '| sort -u | cp_repo_map 10)' '| sort -u >/dev/null)' "c-legacy=false"
-rk_mut "the repo-relative compare" m-rrel.sh '| (.reverted_files // [])[] | cp_rel($k.worktree) ]' \
-  '| (.reverted_files // [])[] ]' "a-wt=false"
+rk_mut "the repo-relative compare" m-rrel.sh '// [])[] | cp_rel($k.worktree) ]' \
+  '// [])[] ]' "a-wt=false"
 rk_mut "the file-by-file match" m-rany.sh 'any($mine[]; . as $f | any($past[]; . == $f))' \
   'any($past[]; ($mine | index(.)) != null)' "b-wt=true"
 _m="correction-detector's repo key"

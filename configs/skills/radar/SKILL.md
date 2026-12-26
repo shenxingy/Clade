@@ -72,7 +72,8 @@ the record was written:
 - `type: "explicit"` (`correction-detector.sh`) adds `domain` from 2026-09-02.
 - `type: "implicit-revert"` (`revert-detector.sh`) adds `reverted_files` and
   `repeat`, except on the oldest records, which carry neither. From 2026-09-02
-  it also adds `session_files`, `revert_scope` and `revert_paths`. Only a `revert_scope: "paths"` record is evidence of a
+  it also adds `session_files`, `revert_scope` and `revert_paths`; since 2026-12
+  `repeat_files`, the files `repeat` was decided on. Only a `revert_scope: "paths"` record is evidence of a
   rejected file; `"probe"` is the agent's own mutation test.
 - Both types add `session_id` and `transcript_path` in records written since
   2026-11; older records lack both keys. `transcript_path` is the session

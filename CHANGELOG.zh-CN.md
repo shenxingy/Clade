@@ -148,6 +148,7 @@ semantic versioning。
 
 ### 修复
 
+- `revert-detector.sh` 不再因为同名文件报告从未发生的重复回退。在带有链接 worktree 的主检出里，编辑了 `sub/a.txt` 之后执行 `git restore a.txt`，`reverted_files` 会列出 `sub/a.txt`，这本来就是宽松的旁证；但下一次回退拿这个列表作比较，于是 `sub/a.txt` 的第一次恢复就成了 `repeat: true`。现在记录里多了 `repeat_files`，即本次 `repeat` 所依据的文件，之后的回退只与它比较。此前写下的记录仍按 `reverted_files` 计算。
 - `edit-shadow-detector.sh` 不再对带有链接 worktree 的主检出做 Bash 快照。多个会话从那里启动、在各自的 worktree 里工作，`git status` 的前后对比会把别的会话写的文件记到本会话名下，而且每次 Bash 调用都要跑两遍。在一台开着 75 个会话的主机上测了 10 分钟（2026-12-23）：这个 hook 的 `git status` 有 97% 查的是这种检出，hook 共占 0.73 个 CPU 核；在加了本改动的副本里，那里每次 Bash 调用的 hook 开销从 220 毫秒 CPU 降到 70 毫秒。因此，在这种主检出里用 Bash 写的文件不再进入纠错配对的 shadow；`revert-detector.sh` 在那里找不到写入时，`turn_shadow_hits` 和 `repeat` 记为 null，不再记 0 和 false。那里的 `repeat` 只看会话确实写过的同一路径：以前，链接 worktree 里的同名文件会顶替它，让一次没人看到的写入得出 false 或 true。手工删掉的 worktree 留下的条目在 `git worktree prune` 之前仍然算数；`.git` 是文件的检出（submodule、`--separate-git-dir`）不会被跳过。链接 worktree 里的写入、没有链接 worktree 的仓库里的写入，以及 Edit 或 Write 的写入，照旧记录。
 - `ci-local.py` 能读写在一行里的 `env:`，如 `env: { GH_TOKEN: "${{ github.token }}", TAG: v1 }`。此前写在步骤上的这种 env 会被悄悄丢掉，于是需要 secret 的步骤看起来没有声明任何 secret，被计划在本机运行；其中的发布工具就会用上本机自己的登录，而 secret 规则正是为了防止这件事。这是 2026-12-23 读运行计划时发现的，目前没有发现哪个这样的步骤真的运行过。现在步骤、job 和 workflow 三级都能读这种写法，引号里的逗号、花括号、冒号和 `#` 也能读对。此前 job 或 workflow 上的一行 env 即使不含 secret 也会让 job 变成未证明。
   - **读不懂的 env 算未证明，它的 job 不运行。** 包括跨多行的映射、别名、没加引号的 `${{ }}`、重复的名字，以及缩进与解析器预期不同的 env 行（此前也会被丢掉）。含有这种 env 的仓库现在会显示 `PARTIAL`，而不是绿色。
