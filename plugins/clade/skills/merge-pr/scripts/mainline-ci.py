@@ -158,10 +158,12 @@ def take_lock(state: Path) -> IO[str] | None:
 # ─── One gate run ────────────────────────────────────────────────────────────
 
 def step_names(steps: Any) -> list[str]:
-    """ci-local's step entries by name. A gate of the repository's own may print another shape: named as it stands."""
+    """ci-local's step entries by name, with the workflow: two workflows can each have a job Unit with a step
+    test. A gate of the repository's own may print another shape: named as it stands."""
     if not steps:
         return []
-    return [f"{s.get('job')} > {s.get('step')}" if isinstance(s, dict) else str(s)
+    return [f"{s.get('job')} > {s.get('step')}" + (f" ({s['workflow']})" if s.get("workflow") else "")
+            if isinstance(s, dict) else str(s)
             for s in (steps if isinstance(steps, list) else [steps])]
 
 

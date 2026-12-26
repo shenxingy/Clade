@@ -630,9 +630,11 @@ def mainline_ci_local_exit_2_follows_the_verdict(tmp: Path, script: Path) -> Non
 
 
 def _report(verdict: str, *flaky: str, failed: str | tuple[str, ...] = ()) -> str:
-    """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit."""
+    """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit in ci.yml, or
+    in the workflow before the colon ("b.yml:test")."""
     def steps(names: tuple[str, ...]) -> list[dict[str, Any]]:
-        return [{"job": "Unit", "workflow": "ci.yml", "step": n, "first_exit": 1} for n in names]
+        return [{"job": "Unit", "workflow": workflow or "ci.yml", "step": step, "first_exit": 1}
+                for workflow, _, step in (n.rpartition(":") for n in names)]
 
     text = json.dumps({"verdict": verdict, "passed": ["Unit"], "flaky": steps(flaky),
                        "failed": steps((failed,) if isinstance(failed, str) else failed)})
@@ -654,7 +656,7 @@ def mainline_a_second_try_is_named(tmp: Path, script: Path) -> None:
         expect(out.returncode == 3, f"{verdict} with a step that failed first exits 3: {out.returncode} {out.stdout}")
         row = _history(w)[-1]
         expect(row.get("status") == "flaky" and "rerun" not in row, f"{verdict}: recorded flaky, no rerun: {row}")
-        expect(row.get("flaky") == ["Unit > test the bot", "Unit > lint"], f"{verdict}: the record names the steps: {row}")
+        expect(row.get("flaky") == ["Unit > test the bot (ci.yml)", "Unit > lint (ci.yml)"], f"{verdict}: the record names the steps: {row}")
         last = _statuses(w, head)[-1]
         expect(last.get("state") == "failure" and "Unit > test the bot" in last.get("description", "")
                and "2 steps" in last["description"], f"{verdict}: the posted status names them: {last}")
@@ -674,8 +676,8 @@ def mainline_a_flaky_rerun_is_not_red(tmp: Path, script: Path) -> None:
         out = _tick(w, script, runner, gate)
         row = _history(w)[-1]
         expect(out.returncode == 3 and row.get("status") == "flaky", f"red, then nothing failed: {out.returncode} {row}")
-        expect("Unit > build" in row["summary"] and row.get("flaky") == ["Unit > slow"]
-               and row["rerun"].get("flaky") == ["Unit > lint"], f"each run keeps its own steps: {row}")
+        expect("Unit > build" in row["summary"] and row.get("flaky") == ["Unit > slow (ci.yml)"]
+               and row["rerun"].get("flaky") == ["Unit > lint (ci.yml)"], f"each run keeps its own steps: {row}")
         expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), "a flake is never bisected")
         expect("red, then flaky on the rerun" in out.stdout, f"the rerun was not green, and is not called so: {out.stdout}")
 
@@ -726,7 +728,17 @@ def mainline_the_pair_shows_the_heads_failure(tmp: Path, script: Path) -> None:
     red = _red(w, merges[-1])
     expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"nobody is named: {red}")
     expect("Unit > lint" in red["reason"] and "Unit > build" in red["reason"], f"the reason names both failures: {red}")
-    expect([p.get("failed") or p.get("flaky") for p in red["probes"]] == [["Unit > lint"]] * 2, f"so do the probes: {red}")
+    expect([p.get("failed") or p.get("flaky") for p in red["probes"]] == [["Unit > lint (ci.yml)"]] * 2, f"so do the probes: {red}")
+    # Two workflows, each with a job Unit and a step test: the second merge breaks one, the third the other.
+    w = World(tmp / "workflows")
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, {f"{n}.txt": "x\n"}) for n in (1, 2, 3)]
+    out = _tick(w, script, runner, f'if [ -e 3.txt ]; then {_report("fail", failed="b.yml:test")}; fi; '
+                                   f'if [ -e 2.txt ]; then {_report("fail", failed="a.yml:test")}; fi; echo ok')
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"nobody is named: {red}")
+    expect("Unit > test (a.yml)" in red["reason"] and "Unit > test (b.yml)" in red["reason"], f"the workflows tell the two apart: {red}")
     # One merge after the green base, so the pair is the base and the head, gated again.
     ok, gone, both = "echo ok; exit 0", "echo gone; exit 1", ("build", "lint")
     fail = lambda *steps: _report("fail", failed=steps)  # noqa: E731
@@ -737,6 +749,7 @@ def mainline_the_pair_shows_the_heads_failure(tmp: Path, script: Path) -> None:
              ("the same failure beside another that flaked before", fail("build"), lint, fail(*both), True),
              ("one of the head's two, the other one flaked before", fail(*both), lint, fail("build"), True),
              ("one of the head's two, which flaked before", fail(*both), lint, fail("lint"), False),
+             ("the same step of another workflow flaked before", fail("b.yml:test"), _report("partial", "a.yml:test"), fail("b.yml:test"), True),
              ("a failure that names no step", fail("build"), ok, gone, False),
              ("a head that names none, after a green commit", gone, ok, fail("build"), True),
              ("neither names a step, after a green commit", gone, ok, gone, True))

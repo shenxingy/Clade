@@ -49,7 +49,7 @@ def test_the_real_gates_flaky_step_is_named(tmp_path):
     row = cases.json.loads((tmp_path / "state" / "latest.json").read_text())
     report = cases.json.loads(Path(row["log"]).read_text().split("\n--- stderr ---\n")[0])
     assert (report["verdict"], len(report["flaky"])) == ("partial", 1), report
-    assert (out.returncode, row["status"], row["flaky"]) == (3, "flaky", ["Unit > bot tests"]), out.stdout + out.stderr
+    assert (out.returncode, row["status"], row["flaky"]) == (3, "flaky", ["Unit > bot tests (ci.yml)"]), out.stdout + out.stderr
 
 
 # ─── Every small history ─────────────────────────────────────────────────────
