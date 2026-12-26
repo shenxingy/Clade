@@ -28,3 +28,21 @@ def test_case(name, case, tmp_path):
 
 def test_the_table_is_not_empty():
     assert len(cases.MAINLINE_CASES) >= 8
+
+
+def test_the_real_gates_flaky_step_is_named(tmp_path):
+    """ci-local.py itself behind the tick, not its JSON typed by hand: one lane it cannot prove here, one step red first."""
+    w = cases.World(tmp_path)
+    runner = w.clone("runner")
+    failed = tmp_path / "failed-once"
+    (w.work / ".github" / "workflows").mkdir(parents=True)
+    w.merge_pr(1, {".github/workflows/ci.yml": (
+        "name: CI\non: [push]\njobs:\n"
+        "  unit:\n    name: Unit\n    runs-on: ubuntu-latest\n    steps:\n"
+        f"      - name: bot tests\n        run: test -e {failed} || {{ touch {failed}; exit 1; }}\n"
+        "  other:\n    name: Other\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: 'true'\n")})
+    out = w.run(SCRIPT, "tick", "--repo", str(runner), "--branch", "main", "--state-dir", str(tmp_path / "state"))
+    row = cases.json.loads((tmp_path / "state" / "latest.json").read_text())
+    report = cases.json.loads(Path(row["log"]).read_text().split("\n--- stderr ---\n")[0])
+    assert (report["verdict"], len(report["flaky"])) == ("partial", 1), report
+    assert (out.returncode, row["status"], row["flaky"]) == (3, "flaky", ["Unit > bot tests"]), out.stdout + out.stderr

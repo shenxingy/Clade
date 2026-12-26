@@ -629,6 +629,70 @@ def mainline_ci_local_exit_2_follows_the_verdict(tmp: Path, script: Path) -> Non
     expect(_history(w)[-1].get("status") == "red", f"recorded red: {_history(w)[-1]}")
 
 
+def _report(verdict: str, *flaky: str, failed: str = "") -> str:
+    """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit."""
+    def steps(names: tuple[str, ...]) -> list[dict[str, Any]]:
+        return [{"job": "Unit", "workflow": "ci.yml", "step": n, "first_exit": 1} for n in names]
+
+    text = json.dumps({"verdict": verdict, "passed": ["Unit"], "flaky": steps(flaky),
+                       "failed": steps((failed,) if failed else ())})
+    return f"echo {shlex.quote(text)}; exit {1 if verdict == 'fail' else 2}"
+
+
+def mainline_a_second_try_is_named(tmp: Path, script: Path) -> None:
+    # ci-local calls a run with an unproven lane AND a flaky step partial. Read by its
+    # verdict alone such a main was green, and the step that failed first was named nowhere.
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, _report("partial"), "--github-status", "mainline")
+    expect(out.returncode == 0, f"partial with an empty flaky list is green: {out.returncode} {out.stdout}")
+    expect("flaky" not in _history(w)[-1], f"and its record names no step: {_history(w)[-1]}")
+    for n, verdict in enumerate(("partial", "flaky"), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        out = _tick(w, script, runner, _report(verdict, "test the bot", "lint"), "--github-status", "mainline")
+        expect(out.returncode == 3, f"{verdict} with a step that failed first exits 3: {out.returncode} {out.stdout}")
+        row = _history(w)[-1]
+        expect(row.get("status") == "flaky" and "rerun" not in row, f"{verdict}: recorded flaky, no rerun: {row}")
+        expect(row.get("flaky") == ["Unit > test the bot", "Unit > lint"], f"{verdict}: the record names the steps: {row}")
+        last = _statuses(w, head)[-1]
+        expect(last.get("state") == "failure" and "Unit > test the bot" in last.get("description", "")
+               and "2 steps" in last["description"], f"{verdict}: the posted status names them: {last}")
+        expect("rerun" not in last["description"] + out.stdout, f"{verdict}: no whole rerun is claimed: {last} {out.stdout}")
+        expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), f"{verdict}: never bisected")
+    status = json.loads(w.run(script, "status", "--repo", str(runner), "--state-dir", str(w.root / "state"), "--json").stdout)
+    expect(status["green"]["head"] == w.base and status["fell_back"], f"it is no fresh green for a narrowed gate: {status}")
+
+
+def mainline_a_flaky_rerun_is_not_red(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    for n, second in enumerate((_report("partial", "lint"), _report("flaky", "lint")), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        gate = f'if [ "$MAINLINE_CI_ROLE" = rerun ]; then {second}; fi; {_report("fail", "slow", failed="build")}'
+        out = _tick(w, script, runner, gate)
+        row = _history(w)[-1]
+        expect(out.returncode == 3 and row.get("status") == "flaky", f"red, then nothing failed: {out.returncode} {row}")
+        expect("Unit > build" in row["summary"] and row.get("flaky") == ["Unit > slow"]
+               and row["rerun"].get("flaky") == ["Unit > lint"], f"each run keeps its own steps: {row}")
+        expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), "a flake is never bisected")
+
+
+def mainline_a_flaky_probe_is_not_the_break(tmp: Path, script: Path) -> None:
+    # Four merges, the third broken. The first probe is the second merge and only its second try passes.
+    w = World(tmp)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"b": "2"}, {"BROKEN": "x"}, {"d": "4"}), 1)]
+    gate = (f'if [ -e BROKEN ]; then echo "1 failed"; exit 1; fi; '
+            f'if [ "$MAINLINE_CI_ROLE" = probe ]; then {_report("partial", "lint")}; fi; echo ok')
+    out = _tick(w, script, runner, gate)
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "red"], f"the probes: {red}")
+    expect((red.get("culprit") or {}).get("sha") == merges[2], f"the broken merge is named: {red}")
+
+
 def mainline_rewritten_history_is_unbisected(tmp: Path, script: Path) -> None:
     w = World(tmp)
     runner = w.clone("runner")
@@ -786,6 +850,9 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("a flaky red is not bisected", mainline_flaky_is_not_bisected),
     ("nothing ran is red", mainline_nothing_ran_is_red),
     ("ci-local's exit 2 is classed by its verdict", mainline_ci_local_exit_2_follows_the_verdict),
+    ("a step that passed only on its second try is named, never green", mainline_a_second_try_is_named),
+    ("red, then a flaky rerun, is not bisected", mainline_a_flaky_rerun_is_not_red),
+    ("a flaky probe is not the break", mainline_a_flaky_probe_is_not_the_break),
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),
     ("status falls back through history", mainline_status_falls_back),
