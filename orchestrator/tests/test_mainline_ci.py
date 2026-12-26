@@ -9,6 +9,7 @@ and a fake gate, and asserts on what it returns and leaves behind.
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,12 +36,13 @@ def test_the_real_gates_flaky_step_is_named(tmp_path):
     w = cases.World(tmp_path)
     runner = w.clone("runner")
     failed = tmp_path / "failed-once"
+    here = "macos-latest" if sys.platform == "darwin" else "ubuntu-latest"
     (w.work / ".github" / "workflows").mkdir(parents=True)
     w.merge_pr(1, {".github/workflows/ci.yml": (
         "name: CI\non: [push]\njobs:\n"
-        "  unit:\n    name: Unit\n    runs-on: ubuntu-latest\n    steps:\n"
+        f"  unit:\n    name: Unit\n    runs-on: {here}\n    steps:\n"
         f"      - name: bot tests\n        run: test -e {failed} || {{ touch {failed}; exit 1; }}\n"
-        "  other:\n    name: Other\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: 'true'\n")})
+        f"  other:\n    name: Other\n    runs-on: {here}\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: 'true'\n")})
     out = w.run(SCRIPT, "tick", "--repo", str(runner), "--branch", "main", "--state-dir", str(tmp_path / "state"))
     row = cases.json.loads((tmp_path / "state" / "latest.json").read_text())
     report = cases.json.loads(Path(row["log"]).read_text().split("\n--- stderr ---\n")[0])

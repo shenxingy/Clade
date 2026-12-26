@@ -677,20 +677,59 @@ def mainline_a_flaky_rerun_is_not_red(tmp: Path, script: Path) -> None:
         expect("Unit > build" in row["summary"] and row.get("flaky") == ["Unit > slow"]
                and row["rerun"].get("flaky") == ["Unit > lint"], f"each run keeps its own steps: {row}")
         expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), "a flake is never bisected")
+        expect("red, then flaky on the rerun" in out.stdout, f"the rerun was not green, and is not called so: {out.stdout}")
 
 
 def mainline_a_flaky_probe_is_not_the_break(tmp: Path, script: Path) -> None:
-    # Four merges, the third broken. The first probe is the second merge and only its second try passes.
+    # Four merges, the third breaks the step build. lint passes only on its second try in every run.
+    # The flaky steps are compared with the ones red at the head: lint says nothing about build.
     w = World(tmp)
     runner = w.clone("runner")
     expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
     merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"b": "2"}, {"BROKEN": "x"}, {"d": "4"}), 1)]
-    gate = (f'if [ -e BROKEN ]; then echo "1 failed"; exit 1; fi; '
-            f'if [ "$MAINLINE_CI_ROLE" = probe ]; then {_report("partial", "lint")}; fi; echo ok')
+    gate = f'if [ -e BROKEN ]; then {_report("fail", "lint", failed="build")}; fi; {_report("partial", "lint")}'
     out = _tick(w, script, runner, gate)
     red = _red(w, merges[-1])
     expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "red"], f"the probes: {red}")
     expect((red.get("culprit") or {}).get("sha") == merges[2], f"the broken merge is named: {red}")
+    expect([c["status"] for c in red["confirm"]] == ["flaky", "red"], f"and the pair is a real one: {red}")
+
+
+def mainline_the_break_itself_flakes(tmp: Path, script: Path) -> None:
+    # The second merge brings a step that fails now and then: flaky when probed, green when confirmed.
+    # Read as passing there, the third merge was blamed for it.
+    bot, named = _report("fail", failed="bot"), _report("partial", "bot")
+    for case, probed, broken in (("the same step", named, bot), ("no step named", _report("flaky"), bot),
+                                 ("the head names none", named, "echo gone; exit 1")):
+        w = World(tmp / case.replace(" ", "-"))
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"BOT": "x"}, {"c": "3"}, {"d": "4"}), 1)]
+        gate = (f'[ -e BOT ] || {{ echo ok; exit 0; }}; [ -e c ] && {{ {broken}; }}; '
+                f'if [ "$MAINLINE_CI_ROLE" = probe ]; then {probed}; fi; {bot}')
+        out = _tick(w, script, runner, gate)
+        red = _red(w, merges[-1])
+        expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "green"], f"{case}: {red}")
+        expect((red.get("culprit") or {}).get("sha") == merges[1], f"{case}: the merge that brought it is named: {red}")
+
+
+def mainline_odd_flaky_lists_leave_a_record(tmp: Path, script: Path) -> None:
+    # A gate of the repository's own may print other shapes. A tick that dies on one leaves
+    # the status pending and no record, so every later tick runs the gate and dies again.
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    for n, (odd, status) in enumerate(((["bot"], "flaky"), ({"a": 1}, "flaky"), (2, "flaky"), ("bot", "flaky"),
+                                       ([None], "flaky"), (None, "green"), ({}, "green"), (0, "green")), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        gate = f"echo {shlex.quote(json.dumps({'verdict': 'pass', 'flaky': odd, 'failed': odd if n > 5 else []}))}"
+        out = _tick(w, script, runner, gate, "--github-status", "mainline")
+        row = _history(w)[-1]
+        expect(row["head"] == head and row["status"] == status, f"{odd!r} leaves a {status} record: {row} {out.stderr}")
+        expect(_statuses(w, head)[-1]["state"] != "pending", f"{odd!r}: the status is final")
+    w.merge_pr(9, {"9.txt": "x\n"})
+    out = _tick(w, script, runner, f"echo {shlex.quote(json.dumps({'verdict': 'fail', 'failed': 'bot'}))}; exit 1")
+    expect(out.returncode == 1 and "bot" in _history(w)[-1]["summary"], f"and an odd failed list is red: {out.stderr}")
 
 
 def mainline_rewritten_history_is_unbisected(tmp: Path, script: Path) -> None:
@@ -853,6 +892,8 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("a step that passed only on its second try is named, never green", mainline_a_second_try_is_named),
     ("red, then a flaky rerun, is not bisected", mainline_a_flaky_rerun_is_not_red),
     ("a flaky probe is not the break", mainline_a_flaky_probe_is_not_the_break),
+    ("a break that flakes when probed is not passed over", mainline_the_break_itself_flakes),
+    ("an odd flaky list leaves a record", mainline_odd_flaky_lists_leave_a_record),
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),
     ("status falls back through history", mainline_status_falls_back),
