@@ -59,7 +59,32 @@ assert_eq "$(sc_both "$REVERT_HOOK")" "[\"$SC\",null,1]" "nor does it with an ea
 assert_eq "$(sc_both "$REVERT_HOOK" edit)" "[\"$SC\",true,2]" "control: an Edit the hook saw in the shared checkout decides repeat"
 _m="the exact match for repeat in a shared checkout"
 if M=$(mutant "$REVERT_HOOK" m-runexact.sh '_repeat_files="$_exact"' ':'); then
+  sc_both "$M" >/dev/null   # its record names the worktree's a.txt as decisive, for the next one to match
   assert_eq "$(sc_both "$M")" "[\"$SC\",true,1]" "mutant without $_m: the worktree's a.txt makes it a repeat"
+else anchor_lost "$_m"; fi
+# The other way round: `git restore a.txt` at the root while only sub/a.txt was edited lists sub/a.txt in reverted_files, loosely.
+# That record must not make the first restore of sub/a.txt itself a repeat.
+sc_name() {  # <hook> <checkout> <path> — revert that path while sub/a.txt is the one edited file; prints the record's verdict
+  rm -f "$BSF"; shadow_in "$2/sub/a.txt" "$BSID" | bash "$SHADOW_HOOK"
+  revert_in "git restore $3" "$BSID" | CLAUDE_PROJECT_DIR="$2" bash "$1"
+  tail -n 1 "$HISTORY" | jq -c '[.repeat, (.reverted_files | length), (.repeat_files | length)]'
+}
+sc_later() { : > "$HISTORY"; sc_name "$1" "$SC" a.txt >/dev/null; sc_name "$1" "$SC" sub/a.txt; }  # <hook> — the root's a.txt, then sub/a.txt
+: > "$HISTORY"
+assert_eq "$(sc_name "$REVERT_HOOK" "$SC" a.txt)" "[null,1,0]" "the root's a.txt restored: sub/a.txt is loose evidence, and no file decided repeat"
+assert_eq "$(sc_name "$REVERT_HOOK" "$SC" sub/a.txt)" "[false,1,1]" "the first restore of sub/a.txt after it is no repeat"
+assert_eq "$(sc_name "$REVERT_HOOK" "$SC" sub/a.txt)" "[true,1,1]" "control: the second one is"
+jq -c 'del(.repeat_files)' "$HISTORY" > "$TMP_ROOT/history.old" && cp "$TMP_ROOT/history.old" "$HISTORY"
+assert_eq "$(sc_name "$REVERT_HOOK" "$SC" sub/a.txt)" "[true,1,1]" "control: records written before repeat_files still count by reverted_files"
+: > "$HISTORY"; sc_name "$REVERT_HOOK" "$SCW" a.txt >/dev/null
+assert_eq "$(sc_name "$REVERT_HOOK" "$SCW" a.txt)" "[true,1,1]" "control: in a linked worktree a loose match decides repeat, on both sides"
+_m="repeat_files on the reading side"
+if M=$(mutant "$REVERT_HOOK" m-rfread.sh '((.repeat_files // .reverted_files) // [])[]' '(.reverted_files // [])[]'); then
+  assert_eq "$(sc_later "$M")" "[true,1,1]" "mutant without $_m: a repeat that never happened"
+else anchor_lost "$_m"; fi
+_m="repeat_files on the writing side"
+if M=$(mutant "$REVERT_HOOK" m-rfwrite.sh 'repeat_files:$repeat_files, ' ''); then
+  assert_eq "$(sc_later "$M")" "[true,1,0]" "mutant without $_m: a repeat that never happened"
 else anchor_lost "$_m"; fi
 cp "$TMP_ROOT/history.kept" "$HISTORY"
 
