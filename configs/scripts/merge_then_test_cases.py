@@ -250,6 +250,22 @@ def land_refuses_flaky_and_dirty(tmp: Path, script: Path) -> None:
     _refused(_land(w, script, lander, {"verdict": "flaky", "head": head, "dirty": False, "exit": 2}), 16, w,
              "a FLAKY verdict")
     _refused(_land(w, script, lander, {**_green(head), "dirty": True}), 16, w, "a record from a dirty tree")
+    # ci-local calls a run with an unproven lane PARTIAL even when a step also needed a second try, and
+    # lists that step beside it. --allow-partial is about the lanes, never about the flake.
+    flake = {"job": "Unit", "workflow": "ci.yml", "step": "test the bot", "first_exit": 1}
+    rec = {"verdict": "partial", "head": head, "dirty": False, "exit": 2,
+           "unproven": [{"job": "Lint", "step": "secret step"}], "flaky": [flake]}
+    for what, record, args in (("PARTIAL", rec, ()), ("PARTIAL with --allow-partial", rec, ("--allow-partial",)),
+                               ("FLAKY", {**rec, "verdict": "flaky", "unproven": []}, ("--allow-partial",)),
+                               ("pass", {**rec, "verdict": "pass", "unproven": []}, ())):
+        out = _land(w, script, lander, record, *args)
+        _refused(out, 16, w, f"{what} with a flaky step")
+        expect("Unit > test the bot (ci.yml)" in out.stderr, f"{what}: the refusal names the step: {out.stderr}")
+    out = _land(w, script, lander, {**rec, "flaky": "test the bot"}, "--allow-partial")
+    _refused(out, 16, w, "a flaky entry of another shape")
+    expect("test the bot" in out.stderr, f"it is named as it stands: {out.stderr}")
+    out = _land(w, script, lander, {**rec, "flaky": []}, "--allow-partial")
+    expect(out.returncode == 0, f"unproven lanes alone still land with --allow-partial: {out.stderr}")
 
 
 def land_refuses_red(tmp: Path, script: Path) -> None:
@@ -414,7 +430,7 @@ LAND_CASES: list[tuple[str, Case]] = [
     ("merges after main moved, locked to the head", land_merges_after_main_moved),
     ("accepts ci-local --json as the record", land_accepts_ci_local_json),
     ("PARTIAL needs --allow-partial", land_partial_needs_the_flag),
-    ("refuses FLAKY and a dirty tree", land_refuses_flaky_and_dirty),
+    ("refuses FLAKY, also beside PARTIAL, and a dirty tree", land_refuses_flaky_and_dirty),
     ("refuses a --job record unless main is fresh green", land_refuses_a_narrowed_record),
     ("refuses a red record", land_refuses_red),
     ("refuses a record for another head", land_refuses_another_head),
@@ -629,6 +645,159 @@ def mainline_ci_local_exit_2_follows_the_verdict(tmp: Path, script: Path) -> Non
     expect(_history(w)[-1].get("status") == "red", f"recorded red: {_history(w)[-1]}")
 
 
+def _report(verdict: str, *flaky: str, failed: str | tuple[str, ...] = ()) -> str:
+    """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit in ci.yml, or
+    in the workflow before the colon ("b.yml:test")."""
+    def steps(names: tuple[str, ...]) -> list[dict[str, Any]]:
+        return [{"job": "Unit", "workflow": workflow or "ci.yml", "step": step, "first_exit": 1}
+                for workflow, _, step in (n.rpartition(":") for n in names)]
+
+    text = json.dumps({"verdict": verdict, "passed": ["Unit"], "flaky": steps(flaky),
+                       "failed": steps((failed,) if isinstance(failed, str) else failed)})
+    return f"echo {shlex.quote(text)}; exit {1 if verdict == 'fail' else 2}"
+
+
+def mainline_a_second_try_is_named(tmp: Path, script: Path) -> None:
+    # ci-local calls a run with an unproven lane AND a flaky step partial. Read by its
+    # verdict alone such a main was green, and the step that failed first was named nowhere.
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, _report("partial"), "--github-status", "mainline")
+    expect(out.returncode == 0, f"partial with an empty flaky list is green: {out.returncode} {out.stdout}")
+    expect("flaky" not in _history(w)[-1], f"and its record names no step: {_history(w)[-1]}")
+    for n, verdict in enumerate(("partial", "flaky"), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        out = _tick(w, script, runner, _report(verdict, "test the bot", "lint"), "--github-status", "mainline")
+        expect(out.returncode == 3, f"{verdict} with a step that failed first exits 3: {out.returncode} {out.stdout}")
+        row = _history(w)[-1]
+        expect(row.get("status") == "flaky" and "rerun" not in row, f"{verdict}: recorded flaky, no rerun: {row}")
+        expect(row.get("flaky") == ["Unit > test the bot (ci.yml)", "Unit > lint (ci.yml)"], f"{verdict}: the record names the steps: {row}")
+        last = _statuses(w, head)[-1]
+        expect(last.get("state") == "failure" and "Unit > test the bot" in last.get("description", "")
+               and "2 steps" in last["description"], f"{verdict}: the posted status names them: {last}")
+        expect("rerun" not in last["description"] + out.stdout, f"{verdict}: no whole rerun is claimed: {last} {out.stdout}")
+        expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), f"{verdict}: never bisected")
+    status = json.loads(w.run(script, "status", "--repo", str(runner), "--state-dir", str(w.root / "state"), "--json").stdout)
+    expect(status["green"]["head"] == w.base and status["fell_back"], f"it is no fresh green for a narrowed gate: {status}")
+
+
+def mainline_a_flaky_rerun_is_not_red(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    for n, second in enumerate((_report("partial", "lint"), _report("flaky", "lint")), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        gate = f'if [ "$MAINLINE_CI_ROLE" = rerun ]; then {second}; fi; {_report("fail", "slow", failed="build")}'
+        out = _tick(w, script, runner, gate)
+        row = _history(w)[-1]
+        expect(out.returncode == 3 and row.get("status") == "flaky", f"red, then nothing failed: {out.returncode} {row}")
+        expect("Unit > build" in row["summary"] and row.get("flaky") == ["Unit > slow (ci.yml)"]
+               and row["rerun"].get("flaky") == ["Unit > lint (ci.yml)"], f"each run keeps its own steps: {row}")
+        expect(not (w.root / "state" / "red" / f"{head[:8]}.json").exists(), "a flake is never bisected")
+        expect("red, then flaky on the rerun" in out.stdout, f"the rerun was not green, and is not called so: {out.stdout}")
+
+
+def mainline_a_flaky_probe_is_not_the_break(tmp: Path, script: Path) -> None:
+    # Four merges, the third breaks the step build. lint passes only on its second try in every run.
+    # The flaky steps are compared with the ones red at the head: lint says nothing about build.
+    w = World(tmp)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"b": "2"}, {"BROKEN": "x"}, {"d": "4"}), 1)]
+    gate = f'if [ -e BROKEN ]; then {_report("fail", "lint", failed="build")}; fi; {_report("partial", "lint")}'
+    out = _tick(w, script, runner, gate)
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "red"], f"the probes: {red}")
+    expect((red.get("culprit") or {}).get("sha") == merges[2], f"the broken merge is named: {red}")
+    expect([c["status"] for c in red["confirm"]] == ["flaky", "red"], f"and the pair is a real one: {red}")
+
+
+def mainline_the_break_itself_flakes(tmp: Path, script: Path) -> None:
+    # The second merge brings a step that fails now and then: flaky when probed, green when confirmed.
+    # Read as passing there, the third merge was blamed for it.
+    bot, named = _report("fail", failed="bot"), _report("partial", "bot")
+    for case, probed, broken in (("the same step", named, bot), ("no step named", _report("flaky"), bot),
+                                 ("the head names none", named, "echo gone; exit 1")):
+        w = World(tmp / case.replace(" ", "-"))
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"BOT": "x"}, {"c": "3"}, {"d": "4"}), 1)]
+        gate = (f'[ -e BOT ] || {{ echo ok; exit 0; }}; [ -e c ] && {{ {broken}; }}; '
+                f'if [ "$MAINLINE_CI_ROLE" = probe ]; then {probed}; fi; {bot}')
+        out = _tick(w, script, runner, gate)
+        red = _red(w, merges[-1])
+        expect(out.returncode == 1 and [p["status"] for p in red["probes"]] == ["flaky", "green"], f"{case}: {red}")
+        expect((red.get("culprit") or {}).get("sha") == merges[1], f"{case}: the merge that brought it is named: {red}")
+
+
+def mainline_the_pair_shows_the_heads_failure(tmp: Path, script: Path) -> None:
+    # lint flakes at the first merge and fails alone at the second; the third breaks build. The
+    # second merge is red after a passing one, but not with what is red at the head.
+    w = World(tmp / "three")
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, {f"{n}.txt": "x\n"}) for n in (1, 2, 3)]
+    gate = (f'if [ -e 3.txt ]; then {_report("fail", failed="build")}; fi; '
+            f'if [ -e 2.txt ]; then {_report("fail", failed="lint")}; fi; {_report("partial", "lint")}')
+    out = _tick(w, script, runner, gate)
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"nobody is named: {red}")
+    expect("Unit > lint" in red["reason"] and "Unit > build" in red["reason"], f"the reason names both failures: {red}")
+    expect([p.get("failed") or p.get("flaky") for p in red["probes"]] == [["Unit > lint (ci.yml)"]] * 2, f"so do the probes: {red}")
+    # Two workflows, each with a job Unit and a step test: the second merge breaks one, the third the other.
+    w = World(tmp / "workflows")
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, {f"{n}.txt": "x\n"}) for n in (1, 2, 3)]
+    out = _tick(w, script, runner, f'if [ -e 3.txt ]; then {_report("fail", failed="b.yml:test")}; fi; '
+                                   f'if [ -e 2.txt ]; then {_report("fail", failed="a.yml:test")}; fi; echo ok')
+    red = _red(w, merges[-1])
+    expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"nobody is named: {red}")
+    expect("Unit > test (a.yml)" in red["reason"] and "Unit > test (b.yml)" in red["reason"], f"the workflows tell the two apart: {red}")
+    # One merge after the green base, so the pair is the base and the head, gated again.
+    ok, gone, both = "echo ok; exit 0", "echo gone; exit 1", ("build", "lint")
+    fail = lambda *steps: _report("fail", failed=steps)  # noqa: E731
+    lint = _report("partial", "lint")
+    table = (("the same failure after a green commit", fail("build"), ok, fail("build"), True),
+             ("another failure after a green commit", fail("build"), ok, fail("lint"), False),
+             ("another failure, where that step flaked before", fail("build"), lint, fail("lint"), False),
+             ("the same failure beside another that flaked before", fail("build"), lint, fail(*both), True),
+             ("one of the head's two, the other one flaked before", fail(*both), lint, fail("build"), True),
+             ("one of the head's two, which flaked before", fail(*both), lint, fail("lint"), False),
+             ("the same step of another workflow flaked before", fail("b.yml:test"), _report("partial", "a.yml:test"), fail("b.yml:test"), True),
+             ("a failure that names no step", fail("build"), ok, gone, False),
+             ("a head that names none, after a green commit", gone, ok, fail("build"), True),
+             ("neither names a step, after a green commit", gone, ok, gone, True))
+    for n, (case, head, before, after, named) in enumerate(table):
+        w = World(tmp / str(n))
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        sha = w.merge_pr(1, {"new": "x\n"})
+        _tick(w, script, runner, f'if [ "$MAINLINE_CI_ROLE" != confirm ]; then {head}; fi; [ -e new ] || {{ {before}; }}; {after}')
+        red = _red(w, sha)
+        expect((red["culprit"] or {}).get("sha") == (sha if named else None), f"{case}: culprit {named}: {red}")
+
+
+def mainline_odd_flaky_lists_leave_a_record(tmp: Path, script: Path) -> None:
+    # A gate of the repository's own may print other shapes. A tick that dies on one leaves
+    # the status pending and no record, so every later tick runs the gate and dies again.
+    w = World(tmp)
+    _forge(w)
+    runner = w.clone("runner")
+    for n, (odd, status) in enumerate(((["bot"], "flaky"), ({"a": 1}, "flaky"), (2, "flaky"), ("bot", "flaky"),
+                                       ([None], "flaky"), (None, "green"), ({}, "green"), (0, "green")), 1):
+        head = w.merge_pr(n, {f"{n}.txt": "x\n"})
+        gate = f"echo {shlex.quote(json.dumps({'verdict': 'pass', 'flaky': odd, 'failed': odd if n > 5 else []}))}"
+        out = _tick(w, script, runner, gate, "--github-status", "mainline")
+        row = _history(w)[-1]
+        expect(row["head"] == head and row["status"] == status, f"{odd!r} leaves a {status} record: {row} {out.stderr}")
+        expect(_statuses(w, head)[-1]["state"] != "pending", f"{odd!r}: the status is final")
+    w.merge_pr(9, {"9.txt": "x\n"})
+    out = _tick(w, script, runner, f"echo {shlex.quote(json.dumps({'verdict': 'fail', 'failed': 'bot'}))}; exit 1")
+    expect(out.returncode == 1 and "bot" in _history(w)[-1]["summary"], f"and an odd failed list is red: {out.stderr}")
+
+
 def mainline_rewritten_history_is_unbisected(tmp: Path, script: Path) -> None:
     w = World(tmp)
     runner = w.clone("runner")
@@ -786,6 +955,12 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("a flaky red is not bisected", mainline_flaky_is_not_bisected),
     ("nothing ran is red", mainline_nothing_ran_is_red),
     ("ci-local's exit 2 is classed by its verdict", mainline_ci_local_exit_2_follows_the_verdict),
+    ("a step that passed only on its second try is named, never green", mainline_a_second_try_is_named),
+    ("red, then a flaky rerun, is not bisected", mainline_a_flaky_rerun_is_not_red),
+    ("a flaky probe is not the break", mainline_a_flaky_probe_is_not_the_break),
+    ("a break that flakes when probed is not passed over", mainline_the_break_itself_flakes),
+    ("the pair shows the head's failure, not another", mainline_the_pair_shows_the_heads_failure),
+    ("an odd flaky list leaves a record", mainline_odd_flaky_lists_leave_a_record),
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),
     ("status falls back through history", mainline_status_falls_back),

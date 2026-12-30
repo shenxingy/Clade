@@ -189,6 +189,14 @@ def test_partial_is_accepted_only_when_asked(repo: Path) -> None:
     assert check(repo, "--allow-partial").returncode == 0
 
 
+def test_allow_partial_does_not_cover_a_flaky_step(repo: Path) -> None:
+    head = git(repo, "rev-parse", "HEAD")
+    flaky = [{"job": "Unit", "workflow": "ci.yml", "step": "test the bot", "first_exit": 1}]
+    _write(repo, head, verdict="partial", unproven=[], flaky=flaky)
+    out = check(repo, "--allow-partial")
+    assert out.returncode == 1 and "Unit > test the bot (ci.yml)" in out.stderr, out.stderr
+
+
 def test_save_ignores_a_record_without_a_commit(tmp_path: Path) -> None:
     gr = _load()
     assert gr.save(tmp_path, {"head": None}).startswith("no gate record saved")

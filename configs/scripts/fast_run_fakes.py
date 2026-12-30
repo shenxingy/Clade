@@ -375,7 +375,7 @@ def land(argv: list[str]) -> int:
         print(f"land: the record names {rec.get('head')}, the PR head is {head}")
         return 15
     if "verdict" in rec:
-        if rec.get("dirty"):
+        if rec.get("dirty") or rec.get("flaky"):
             return 16
         if rec["verdict"] == "partial" and "--allow-partial" not in argv:
             return 16
@@ -437,6 +437,8 @@ def ci(argv: list[str]) -> int:
     if act == "garbage":
         print("this is not JSON")
         return 1
+    also_flaky = act == "partial-flaky"   # an unproven lane outranks the flaky step, which is listed beside it
+    act = "partial" if also_flaky else act
     out = {"verdict": act, "head": head, "dirty": dirty, "passed": 3, "partial": act == "partial",
            "failed": [], "flaky": [], "unproven": [], "skipped": [], "skipped_unsafe": [], "seconds": 1.0}
     if act == "fail":
@@ -447,10 +449,10 @@ def ci(argv: list[str]) -> int:
             failed.append({"job": job, "workflow": "ci.yml", "step": step, "exit_code": 1,
                            "first_exit": 1, "reason": None, "command": f"{step} -q",
                            "output_tail": f"E   AssertionError: boom in {job} {step}\n1 failed"})
-    elif act == "flaky":
+    if act == "flaky" or also_flaky:
         out["flaky"] = [{"job": "Tests", "workflow": "ci.yml", "step": "pytest", "first_exit": 1,
                          "first_output_tail": "E   TimeoutError: flaked once"}]
-    elif act == "partial":
+    if act == "partial":
         out["unproven"] = [{"job": "macOS", "workflow": "ci.yml", "step": "build", "reason": "needs macOS"}]
     print(json.dumps(out))
     return {"pass": 0, "fail": 1}.get(act, 2)

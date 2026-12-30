@@ -43,6 +43,10 @@ Checks, in order, each with its own exit code:
     20  git or gh failed               21  the merge method is not allowed
     22  the merge result fails `.claude/merge-check.sh`
 
+A step that passed only on a rerun is exit 16 by name, whatever the verdict beside
+it: ci-local calls a run PARTIAL when it also has an unproven lane, and
+--allow-partial accepts the lanes, not the flake.
+
 A record from `ci-local.py --job` is not the gate. Its `left_out` names the jobs
 a plain run would have run or reported unproven. Until 2026-11-28 no record
 named them: a run of 1 of Clade's 10 jobs, 7.7 s, certified a head. Such a record is exit 16, unless
@@ -161,6 +165,12 @@ class Record:
     left_out: tuple[str, ...] = ()
 
 
+def flaky_steps(raw: object) -> list[str]:
+    """The record's flaky steps by name. Another shape than ci-local's is named as it stands."""
+    return [f"{s.get('job')} > {s.get('step')}" + (f" ({s['workflow']})" if s.get("workflow") else "")
+            if isinstance(s, dict) else str(s) for s in (raw if isinstance(raw, list) else [raw] if raw else [])]
+
+
 def read_record(data: dict, allow_partial: bool) -> Record:
     """What a record says about one head: is it green, and does it certify that head alone?"""
     head = data.get("head") if isinstance(data.get("head"), str) else None
@@ -171,6 +181,13 @@ def read_record(data: dict, allow_partial: bool) -> Record:
         raw = data.get("left_out")
         # Anything but a list still names something left out: fail closed.
         left = tuple(str(n) for n in raw) if isinstance(raw, list) else ((str(raw),) if raw else ())
+        flaky = flaky_steps(data.get("flaky"))
+        # PARTIAL outranks FLAKY in ci-local's verdict and still lists the flaky steps. --allow-partial
+        # answers for lanes proven elsewhere; nothing proves a step that failed here once.
+        if v == "flaky" or (flaky and v in ("pass", "partial")):
+            return Record(head, True, False, f"ci-local verdict {v}: passed only on a rerun: "
+                                             f"{', '.join(flaky) or '(no step named)'}. The first failure is real: "
+                                             "fix it and gate again; --allow-partial does not cover it")
         if v == "pass":
             return Record(head, True, True, "ci-local verdict pass", left)
         if v == "partial" and allow_partial:
@@ -179,8 +196,6 @@ def read_record(data: dict, allow_partial: bool) -> Record:
         if v == "partial":
             return Record(head, True, False, "ci-local verdict partial: unproven lanes; prove them, or "
                                              "pass --allow-partial if they are proven elsewhere")
-        if v == "flaky":
-            return Record(head, True, False, "ci-local verdict flaky: a step passed only on its rerun")
         return Record(head, False, True, f"ci-local verdict {v}")
     code = data.get("exit")
     if not isinstance(code, int) or isinstance(code, bool):
@@ -433,7 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--method", choices=("auto", "merge", "squash", "rebase"), default="auto",
                     help="auto: merge commits when allowed, else squash, else the only allowed method")
     ap.add_argument("--allow-partial", action="store_true",
-                    help="accept a ci-local PARTIAL verdict; its unproven lanes must be proven elsewhere")
+                    help="accept a ci-local PARTIAL verdict; its unproven lanes must be proven elsewhere "
+                         "(a step that passed only on a rerun is still refused)")
     ap.add_argument("--allow-narrowed", action="store_true",
                     help="accept a ci-local --job record that left jobs out, while mainline-ci.py status "
                          "finds main green within its window")
