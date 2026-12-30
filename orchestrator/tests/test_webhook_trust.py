@@ -88,6 +88,14 @@ class TestActorTrust:
         )
         assert not ok and "bot" in reason.lower()
 
+    def test_a_listed_bot_is_still_refused(self, tmp_path):
+        """The list keeps a bot's request open; it never hands the bot an agent."""
+        (tmp_path / "TRUSTED_CONTRIBUTORS.txt").write_text("dependabot[bot]\n")
+        ok, reason = is_trusted_actor(
+            "issue_comment", _comment("dependabot[bot]", "NONE", "Bot"), tmp_path
+        )
+        assert not ok and "bot" in reason
+
     def test_a_malformed_payload_is_not_an_authorisation(self, tmp_path):
         for payload in ({}, {"comment": None}, {"comment": {"user": None}}):
             ok, _ = is_trusted_actor("issue_comment", payload, tmp_path)
