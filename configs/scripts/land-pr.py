@@ -377,19 +377,20 @@ def required_checks(repo: Path, branch: str) -> list[tuple[str, int | None]]:
 
 
 def check_state(repo: Path, head: str, name: str, app: int | None) -> str:
-    """'passed', or how the newest run of this check on this commit stands."""
+    """'passed', or how this check stands on this commit: its newest run, and a commit status of the same name too."""
     runs = [r for r in api(repo, f"commits/{head}/check-runs?check_name={quote(name, safe='')}&per_page=100")["check_runs"]
             if app is None or (r.get("app") or {}).get("id") == app]
     if runs:
         last = max(runs, key=lambda r: r["id"])
         if last.get("status") != "completed":
             return "still running"
-        return "passed" if last.get("conclusion") in ("success", "neutral", "skipped") else str(last.get("conclusion"))
+        if last.get("conclusion") not in ("success", "neutral", "skipped"):
+            return str(last.get("conclusion"))
     # A commit status does not say which app wrote it; if that matters, the forge's own refusal still stands.
     for status in api(repo, f"commits/{head}/status?per_page=100")["statuses"]:
         if status["context"] == name:
             return "passed" if status["state"] == "success" else str(status["state"])
-    return "no run on this commit"
+    return "passed" if runs else "no run on this commit"
 
 
 def forge_allows(repo: Path, number: int, branch: str, head: str, state_wait: float) -> str:
@@ -403,11 +404,12 @@ def forge_allows(repo: Path, number: int, branch: str, head: str, state_wait: fl
     deadline = time.monotonic() + state_wait
     while (state := gh_json(repo, "pr", "view", str(number), "--json", "mergeStateStatus").get("mergeStateStatus")) == "UNKNOWN":
         if time.monotonic() >= deadline:
-            raise Refusal(EXIT_MERGE_FAILED, f"the merge state of PR #{number} is still UNKNOWN; try again in a minute")
+            break
         time.sleep(2)
-    if state in ("BLOCKED", "BEHIND"):
-        raise Refusal(EXIT_MERGE_FAILED, f"the forge calls PR #{number} {state}: a rule of {branch} is not met (a review, an "
-                                         "unresolved conversation, up-to-date branches)")
+    if state not in ("CLEAN", "UNSTABLE", "HAS_HOOKS"):      # UNSTABLE: a check that is not required is red or running
+        raise Refusal(EXIT_MERGE_FAILED, f"the forge calls PR #{number} {state}; it merges only CLEAN, UNSTABLE or HAS_HOOKS "
+                                         f"(BLOCKED or BEHIND: a review, an open conversation or an update {branch} asks for; "
+                                         "UNKNOWN: try again in a minute)")
     return f"required checks passed ({', '.join(name for name, _ in states)})" if states else "no required checks"
 
 

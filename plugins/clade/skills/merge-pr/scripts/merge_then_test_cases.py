@@ -396,6 +396,11 @@ def land_reads_every_place_a_check_is_required(tmp: Path, script: Path) -> None:
     w, lander, head = _pr_world(tmp / "status-ok", protection=classic, commit_statuses=[{"context": "build", "state": "success"}])
     out = _land(w, script, lander, _green(head))
     expect(out.returncode == 0, f"a commit status can be the required check: {out.stderr}")
+    w, lander, head = _pr_world(tmp / "both", protection=classic, commit_statuses=[{"context": "build", "state": "failure"}])
+    state = w.gh()
+    state["check_runs"] = [_ran(head, "build", "success")]
+    w.gh_state.write_text(json.dumps(state))
+    _refused(_land(w, script, lander, _green(head)), 18, w, "a green run beside a red status of the same name")
     # Without a plan that has rules GitHub answers 403 for them: then there are none. Any other failure is not "none".
     w, lander, head = _pr_world(tmp / "no-plan", api_refused=["/rules/branches/", "gh: Upgrade to GitHub Pro or make this "
                                                               "repository public to enable this feature. (HTTP 403)"])
@@ -415,8 +420,12 @@ def land_waits_while_the_merge_state_is_unknown(tmp: Path, script: Path) -> None
     w, lander, head = _pr_world(tmp / "later", unknown_for=2)
     out = _land(w, script, lander, _green(head), "--state-wait", "20")
     expect(out.returncode == 0, f"it asks again until the forge knows: {out.stderr}")
-    w, lander, head = _pr_world(tmp / "blocked", pr={"mergeStateStatus": "BLOCKED"})
-    _refused(_land(w, script, lander, _green(head)), 18, w, "a blocked merge, whatever the reason")
+    for state in ("BLOCKED", "BEHIND", "A_NEW_WORD", None):
+        w, lander, head = _pr_world(tmp / f"state-{state}", pr={"mergeStateStatus": state})
+        _refused(_land(w, script, lander, _green(head)), 18, w, f"the merge state {state}")
+    w, lander, head = _pr_world(tmp / "unstable", pr={"mergeStateStatus": "UNSTABLE"})
+    out = _land(w, script, lander, _green(head))
+    expect(out.returncode == 0, f"a red check nobody requires leaves the state UNSTABLE: {out.stderr}")
 
 
 # The check sees the MERGE RESULT: the PR's feature.txt and main's other.txt both,
