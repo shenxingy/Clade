@@ -63,6 +63,7 @@ What did not run is of two kinds, and only the first leaves the result intact:
              container:, strategy:, a reusable workflow, a defaults: setting
              anything but `run:` `shell: bash` and `working-directory`, an env
              block scalar, an env or a line in steps: it cannot read whole, a
+             step other than an artifact upload with continue-on-error:, a
              steps: block or a job body it cannot parse; a
              runs-on: or job-level `if:` it cannot evaluate; a step whose
              `if:`, working-directory or `${{ }}` expression it cannot
@@ -223,9 +224,6 @@ _SECRET_REF = re.compile(r"""\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]tok
 # is handled on its own (see _run_defaults), and `uses:` — a reusable
 # workflow — names the workflow it calls rather than the key.
 _UNMODELLED_JOB_KEYS = frozenset({"strategy", "container", "services"})
-# Step-level keys likewise. A step-level `if:` used to be here and made the
-# whole job a skip; it is evaluated per step now (success_path_if).
-_UNMODELLED_STEP_KEYS = frozenset({"continue-on-error"})
 _ONE_LINE_STEP_KEYS = frozenset({"run", "if", "uses", "working-directory"})   # `run: |` apart
 
 # Which runner labels name which platform: ci_local_runner.platform_need.
@@ -246,6 +244,7 @@ class Step:
     # inherited from above says nothing about whether this step does. (A
     # secret is the exception: own or inherited, the step does not run.)
     inherited: frozenset[str] = frozenset()
+    may_fail: bool = False      # it sets continue-on-error
 
     @property
     def display(self) -> str:
@@ -349,6 +348,9 @@ def parse_workflow(path: Path) -> tuple[list[Job], set[str]]:
         if step is not None and current is not None:
             if collecting is not None:
                 step.run = runner.block_text(collecting, folding)
+            # Asked once the whole step is read: the key may stand above `uses:`.
+            if step.may_fail and not runner.is_upload(step.uses):
+                current.unmodelled.append("step-level continue-on-error")
             current.steps.append(step)
         step = None
         collecting = None
@@ -377,8 +379,8 @@ def parse_workflow(path: Path) -> tuple[list[Job], set[str]]:
             step.condition = value
         elif key == "env" and runner.unanchored(value) and not runner.read_flow_env(value, step.env):
             current.unmodelled.append("a step env that is not a plain mapping")
-        elif key in _UNMODELLED_STEP_KEYS:
-            current.unmodelled.append(f"step-level {key}")
+        elif key == "continue-on-error":
+            step.may_fail = True
 
     for raw in lines:
         # A block scalar under `run: |` continues while indented past its key.

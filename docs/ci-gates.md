@@ -130,7 +130,8 @@ evaluate (a `working-directory: ${{ runner.temp }}` among them), a step that nee
 secret (declared, inherited or in `run:` — never run here, since a tool run
 without it falls back to this machine's own credentials), an action step other
 than checkout, cache, artifacts or a known setup action (a lint action, a local
-composite), or a step run without a non-secret `${{ }}` env value it inherits —
+composite), a step with `continue-on-error:` unless it is `actions/upload-artifact`
+(any other one has a result the job goes on without), or a step run without a non-secret `${{ }}` env value it inherits —
 is reported **unproven** and the summary reads `PARTIAL`; a run where no job ran
 reads `NOTHING RAN`. A run step starts where GitHub starts it: its own
 `working-directory`, else the job's `defaults: run: working-directory`, else the

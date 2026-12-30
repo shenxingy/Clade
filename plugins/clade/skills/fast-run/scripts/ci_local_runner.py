@@ -1051,6 +1051,14 @@ def is_setup_action(uses: str) -> bool:
     return bool(at) and name in _SETUP_ACTIONS
 
 
+def is_upload(uses: str | None) -> bool:
+    """The one step whose continue-on-error changes nothing here: this runner never
+    uploads, and no check can fail or pass by it. Any other step that may fail has a
+    result the job goes on without, which this runner does not model."""
+    name, _, _ = (uses or "").lower().partition("@")
+    return name == "actions/upload-artifact"
+
+
 # ─── Emulating actions/setup-python ──────────────────────────────────────────
 # A hosted runner's `actions/setup-python` hands the job an ISOLATED Python, so
 # `pip install` in a later step just works. A developer machine usually has a

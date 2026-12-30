@@ -83,6 +83,13 @@ def acting(uses: str) -> str:
     return f"  half:\n    runs-on: {HERE}\n    steps:\n      - run: echo ready\n      - uses: {uses}\n"
 
 
+def may_fail(step: str, test: str = PASSES) -> str:
+    """A job with one test, and a step GitHub lets fail without failing the job."""
+    return f"  half:\n    runs-on: {HERE}\n    steps:\n      - run: {test}\n      - {step}\n"
+
+
+SOFT = "\n        continue-on-error: true"
+UPLOAD = "actions/upload-artifact@v4"
 NOT_SETUP = ("example/ci/setup-and-test@v1", "example/setup-tests@v1", "example/action-setup@v1",
              "actions/setup-node/test@v1", "actions/setup-tests@v1", "actions/cache/test@v1", "docker/setup-buildx-action/test@v1", "./.github/actions/setup-node",
              "gradle/actions/setup-gradle@v3")
@@ -183,6 +190,23 @@ CASES = [
     *(Case(f"an action: {uses}", (wf("on: [push, pull_request]", acting(uses)),), "partial",
            missing=(f"half › {uses}",)) for uses in NOT_SETUP),
     *(Case(f"setup only: {uses}", (wf("on: [push, pull_request]", acting(uses)),), "pass") for uses in SETUP),
+    # A step that may fail: an upload has no result this runner could get wrong, every other step has.
+    *(Case(f"an upload that may fail: {what}", (wf(PR, may_fail(step)),), "pass") for what, step in [
+        ("said after uses:", f"uses: {UPLOAD}{SOFT}\n        with:\n          name: report"),
+        ("said before uses:", f"name: Save the report{SOFT}\n        if: always()\n        uses: {UPLOAD}"),
+        ("said first", f"continue-on-error: true\n        uses: {UPLOAD}"),
+    ]),
+    Case("an upload that may fail beside a failing test", (wf(PR, may_fail(f"uses: {UPLOAD}{SOFT}", FAILS)),), "fail",
+         failed=("half",)),
+    *(Case(f"a step that may fail: {what}", (GOOD, wf(PR, may_fail(step + SOFT))), "partial", missing=("half",))
+      for what, step in [
+        ("a test", f"run: {FAILS}"),
+        ("a lint action", "uses: example/lint@v1"),
+        ("a setup action", "uses: actions/setup-node@v4"),
+        ("a download", "uses: actions/download-artifact@v4"),
+        ("another owner's upload", "uses: example/upload-artifact@v4"),
+        ("a test named like an upload", f"name: {UPLOAD}\n        run: {FAILS}"),
+    ]),
     Case("a job its own if: keeps to the schedule",
          (GOOD, wf("on: [pull_request, schedule]", job(extra="    if: github.event_name == 'schedule'\n"))),
          "pass", noted=("bad",)),
@@ -344,6 +368,15 @@ MUTANTS: list[tuple[str, str, str, str, tuple[str, ...]]] = [
      tuple(f"an action: {uses}" for uses in NOT_SETUP if uses[0] != ".")),
     ("a known setup action is not a test", RUNNER, "return bool(at) and name in _SETUP_ACTIONS", "return False",
      tuple(f"setup only: {uses}" for uses in SETUP)),
+    ("an upload may fail", CI, "if step.may_fail and not runner.is_upload(step.uses):", "if step.may_fail:",
+     ("an upload that may fail: said after uses:", "an upload that may fail: said before uses:",
+      "an upload that may fail: said first", "an upload that may fail beside a failing test")),
+    ("no other step may fail", CI, "if step.may_fail and not runner.is_upload(step.uses):", "if False:",
+     ("a step that may fail: a test", "a step that may fail: a lint action", "a step that may fail: a setup action",
+      "a step that may fail: a download", "a step that may fail: a test named like an upload")),
+    ("only the upload action is an upload", RUNNER, 'return name == "actions/upload-artifact"',
+     'return name.endswith("-artifact")', ("a step that may fail: a download",
+                                           "a step that may fail: another owner's upload")),
     ("a step after the failing one is listed", CI, "if s.run or s.uses][len(r.steps):]:", "if False]:",
      ("steps after the failing one",)),
     ("a job --job leaves out is listed", CI, "missing = not_tested(results) + left_out", "missing = not_tested(results)",
