@@ -34,6 +34,7 @@ Case = Callable[[Path, Path], None]
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
+from urllib.parse import parse_qs, urlsplit
 path = os.environ["FAKE_GH_STATE"]
 with open(path) as fh:
     st = json.load(fh)
@@ -45,6 +46,8 @@ def save():
 def fields():
     return args[args.index("--json") + 1].split(",") if "--json" in args else []
 if args[:2] == ["pr", "view"]:
+    if st.get("unknown_for") and "mergeStateStatus" in fields():
+        st["unknown_for"] -= 1; save(); print(json.dumps({"mergeStateStatus": "UNKNOWN"})); sys.exit(0)
     save(); print(json.dumps({k: st["pr"].get(k) for k in fields()})); sys.exit(0)
 if args[:2] == ["repo", "view"]:
     save(); print(json.dumps({k: st["repo"].get(k) for k in fields()})); sys.exit(0)
@@ -57,6 +60,22 @@ if args[:2] == ["pr", "merge"]:
     if not st.get("merge_unconfirmed"):
         st["pr"]["state"] = "MERGED"; st["pr"]["mergedAt"] = "2026-01-01T00:00:00Z"
     save(); sys.exit(0)
+asked = next((a for a in args if a.startswith("repos/")), "")
+if args[:1] == ["api"] and "-f" not in args:
+    if st.get("api_refused") and st["api_refused"][0] in asked:
+        save(); print(st["api_refused"][1], file=sys.stderr); sys.exit(1)
+    if "/rules/branches/" in asked:
+        out = st.get("rules", [])
+    elif "/branches/" in asked:
+        out = {"protection": st.get("protection", {"enabled": False, "required_status_checks": {"contexts": [], "checks": []}})}
+    elif "/check-runs?" in asked:
+        name = parse_qs(urlsplit(asked).query)["check_name"][0]
+        out = {"check_runs": [r for r in st.get("check_runs", []) if r["name"] == name and r["head"] in asked]}
+    elif "/status" in asked:
+        out = {"statuses": st.get("commit_statuses", [])}
+    else:
+        save(); print("fake gh: unsupported " + asked, file=sys.stderr); sys.exit(2)
+    save(); print(json.dumps(out)); sys.exit(0)
 if args[:1] == ["api"]:
     if st.get("status_refused"):
         save(); print("HTTP 403: Resource not accessible by integration", file=sys.stderr); sys.exit(1)
@@ -179,7 +198,8 @@ def _pr_state(w: World, head: str, *, pr: dict[str, Any] | None = None, repo: di
               **gh: Any) -> None:
     """What the fake gh answers: PR #7, open, into main, at `head`."""
     state = {"pr": {"number": 7, "state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefName": "feat",
-                    "headRefOid": head, "mergedAt": None, "url": "https://example.invalid/pull/7", **(pr or {})},
+                    "headRefOid": head, "mergedAt": None, "url": "https://example.invalid/pull/7",
+                    "mergeStateStatus": "CLEAN", **(pr or {})},
              "repo": {"defaultBranchRef": {"name": "main"}, "mergeCommitAllowed": True,
                       "squashMergeAllowed": True, "rebaseMergeAllowed": False, **(repo or {})}, **gh}
     w.gh_state.write_text(json.dumps(state))
@@ -188,7 +208,7 @@ def _pr_state(w: World, head: str, *, pr: dict[str, Any] | None = None, repo: di
 def _land(w: World, script: Path, lander: Path, record: dict[str, Any], *extra: str) -> subprocess.CompletedProcess[str]:
     path = w.root / "gate.json"
     path.write_text(json.dumps(record))
-    return w.run(script, "7", "--repo", str(lander), "--record", str(path), "--confirm-wait", "0", *extra)
+    return w.run(script, "7", "--repo", str(lander), "--record", str(path), "--confirm-wait", "0", "--state-wait", "0", *extra)
 
 
 def _green(head: str) -> dict[str, Any]:
@@ -312,6 +332,100 @@ def land_needs_the_forge_to_confirm(tmp: Path, script: Path) -> None:
     w2, lander2, head2 = _pr_world(tmp / "refused", merge_refused=True)
     out = _land(w2, script, lander2, _green(head2))
     expect(out.returncode == 18 and "up-to-date" in out.stderr, f"a forge refusal is exit 18: {out.stderr}")
+
+
+def _rule(*checks: tuple[str, int | None]) -> dict[str, Any]:
+    return {"type": "required_status_checks", "parameters": {"required_status_checks": [
+        {"context": c, **({"integration_id": app} if app else {})} for c, app in checks]}}
+
+
+def _ran(head: str, name: str, conclusion: str | None, *, run: int = 1, app: int = 15368) -> dict[str, Any]:
+    return {"id": run, "name": name, "head": head, "app": {"id": app}, "conclusion": conclusion,
+            "status": "completed" if conclusion else "in_progress"}
+
+
+def land_needs_the_required_checks(tmp: Path, script: Path) -> None:
+    """The forge lets an administrator past a required check without a word, so land-pr asks for it itself."""
+    def world(name: str, runs: Callable[[str], list[dict[str, Any]]], **gh: Any) -> tuple[World, Path, str]:
+        w, lander, head = _pr_world(tmp / name, **{"rules": [{"type": "deletion"}, _rule(("unit tests", 15368))], **gh})
+        state = w.gh()
+        state["check_runs"] = runs(head)
+        w.gh_state.write_text(json.dumps(state))
+        return w, lander, head
+
+    red: dict[str, tuple[str, Callable[[str], list[dict[str, Any]]]]] = {
+        "missing": ("no run", lambda h: []),
+        "running": ("still running", lambda h: [_ran(h, "unit tests", None)]),
+        "failed": ("failure", lambda h: [_ran(h, "unit tests", "failure")]),
+        "cancelled": ("cancelled", lambda h: [_ran(h, "unit tests", "cancelled")]),
+        "red-again": ("failure", lambda h: [_ran(h, "unit tests", "failure", run=9), _ran(h, "unit tests", "success", run=8)]),
+        "other-app": ("no run", lambda h: [_ran(h, "unit tests", "success", app=1)]),
+        "other-name": ("no run", lambda h: [_ran(h, "unit tests (slow)", "success")]),
+        "other-head": ("no run", lambda h: [_ran("0" * 40, "unit tests", "success")]),
+    }
+    for name, (word, runs) in red.items():
+        w, lander, head = world(name, runs)
+        for extra in ((), ("--dry-run",)):
+            out = _land(w, script, lander, _green(head), *extra)
+            _refused(out, 18, w, f"a required check that is {name} {extra}")
+            expect("unit tests" in out.stderr and word in out.stderr, f"the check and its state are named: {out.stderr}")
+    green: dict[str, Callable[[str], list[dict[str, Any]]]] = {
+        "passed": lambda h: [_ran(h, "unit tests", "success")],
+        "skipped": lambda h: [_ran(h, "unit tests", "skipped")],
+        "green-again": lambda h: [_ran(h, "unit tests", "success", run=9), _ran(h, "unit tests", "failure", run=8)],
+    }
+    for name, runs in green.items():
+        w, lander, head = world(name, runs)
+        out = _land(w, script, lander, _green(head))
+        expect(out.returncode == 0 and "required checks passed (unit tests)" in out.stdout,
+               f"a required check that {name} lands and is named: {out.stdout} {out.stderr}")
+    w, lander, head = world("not-required", lambda h: [_ran(h, "unit tests", "success"), _ran(h, "lint", "failure")])
+    out = _land(w, script, lander, _green(head))
+    expect(out.returncode == 0, f"a red check nobody requires does not stop the landing: {out.stderr}")
+
+
+def land_reads_every_place_a_check_is_required(tmp: Path, script: Path) -> None:
+    """Classic branch protection and commit statuses, and a forge that does not answer."""
+    classic = {"enabled": True, "required_status_checks": {"contexts": ["build"], "checks": [{"context": "build", "app_id": None}]}}
+    w, lander, head = _pr_world(tmp / "classic", protection=classic)
+    out = _land(w, script, lander, _green(head))
+    _refused(out, 18, w, "a check required by classic branch protection")
+    expect("build" in out.stderr, f"it is named: {out.stderr}")
+    w, lander, head = _pr_world(tmp / "status", protection=classic, commit_statuses=[{"context": "build", "state": "pending"}])
+    _refused(_land(w, script, lander, _green(head)), 18, w, "a pending commit status")
+    w, lander, head = _pr_world(tmp / "status-ok", protection=classic, commit_statuses=[{"context": "build", "state": "success"}])
+    out = _land(w, script, lander, _green(head))
+    expect(out.returncode == 0, f"a commit status can be the required check: {out.stderr}")
+    w, lander, head = _pr_world(tmp / "both", protection=classic, commit_statuses=[{"context": "build", "state": "failure"}])
+    state = w.gh()
+    state["check_runs"] = [_ran(head, "build", "success")]
+    w.gh_state.write_text(json.dumps(state))
+    _refused(_land(w, script, lander, _green(head)), 18, w, "a green run beside a red status of the same name")
+    # Without a plan that has rules GitHub answers 403 for them: then there are none. Any other failure is not "none".
+    w, lander, head = _pr_world(tmp / "no-plan", api_refused=["/rules/branches/", "gh: Upgrade to GitHub Pro or make this "
+                                                              "repository public to enable this feature. (HTTP 403)"])
+    out = _land(w, script, lander, _green(head))
+    expect(out.returncode == 0 and "no required checks" in out.stdout, f"no plan for rules, no rules: {out.stdout} {out.stderr}")
+    for part in ("/rules/branches/", "/branches/main"):
+        w, lander, head = _pr_world(tmp / f"down{len(part)}", api_refused=[part, "gh: Bad gateway (HTTP 502)"])
+        _refused(_land(w, script, lander, _green(head)), 20, w, f"a forge that does not answer {part}")
+
+
+def land_waits_while_the_merge_state_is_unknown(tmp: Path, script: Path) -> None:
+    """gh stops an administrator only when the state reads BLOCKED; at UNKNOWN it sends the merge."""
+    w, lander, head = _pr_world(tmp / "never", pr={"mergeStateStatus": "UNKNOWN"})
+    out = _land(w, script, lander, _green(head))
+    _refused(out, 18, w, "a merge state that stays unknown")
+    expect("UNKNOWN" in out.stderr, f"the state is named: {out.stderr}")
+    w, lander, head = _pr_world(tmp / "later", unknown_for=2)
+    out = _land(w, script, lander, _green(head), "--state-wait", "20")
+    expect(out.returncode == 0, f"it asks again until the forge knows: {out.stderr}")
+    for state in ("BLOCKED", "BEHIND", "A_NEW_WORD", None):
+        w, lander, head = _pr_world(tmp / f"state-{state}", pr={"mergeStateStatus": state})
+        _refused(_land(w, script, lander, _green(head)), 18, w, f"the merge state {state}")
+    w, lander, head = _pr_world(tmp / "unstable", pr={"mergeStateStatus": "UNSTABLE"})
+    out = _land(w, script, lander, _green(head))
+    expect(out.returncode == 0, f"a red check nobody requires leaves the state UNSTABLE: {out.stderr}")
 
 
 # The check sees the MERGE RESULT: the PR's feature.txt and main's other.txt both,
@@ -439,6 +553,9 @@ LAND_CASES: list[tuple[str, Case]] = [
     ("refuses a PR into another base", land_refuses_wrong_base),
     ("refuses no record and a disabled method", land_refuses_missing_record_and_method),
     ("needs mergedAt; reports a forge refusal", land_needs_the_forge_to_confirm),
+    ("needs every required check green on the head", land_needs_the_required_checks),
+    ("reads rules, classic protection and statuses", land_reads_every_place_a_check_is_required),
+    ("waits while the merge state is UNKNOWN", land_waits_while_the_merge_state_is_unknown),
     ("runs .claude/merge-check.sh on the merge result", land_runs_the_merge_check_on_the_merge_result),
     ("refuses a merge result its check fails", land_refuses_a_red_merge_result),
     ("warns of paths no commit of the branch's own touches", land_names_paths_no_own_commit_touches),
