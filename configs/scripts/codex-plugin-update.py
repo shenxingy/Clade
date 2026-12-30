@@ -110,6 +110,47 @@ def restore(saved: Path, home: Path) -> None:
         shutil.copystat(source, target)
 
 
+def codex(home: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["codex", "plugin", *args],
+        env={**os.environ, "CODEX_HOME": str(home)},
+        check=False,
+        timeout=300,
+        **kwargs,
+    )
+
+
+def marketplace_source(home: Path) -> str | None:
+    """Return Clade's marketplace source type, or None when the CLI does not say."""
+    listed = codex(home, "marketplace", "list", "--json", capture_output=True, text=True)
+    if listed.returncode != 0:
+        return None
+    try:
+        for entry in json.loads(listed.stdout)["marketplaces"]:
+            if entry["name"] == "clade":
+                return entry["marketplaceSource"]["sourceType"]
+    except (ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def install(home: Path) -> int:
+    """Refresh a Git marketplace, then reinstall. Call only with a snapshot taken.
+
+    `marketplace upgrade` replaces the installed bundle by itself (CLI 0.178.0),
+    so running it before the snapshot loses the version old threads still use.
+    """
+    source = marketplace_source(home)
+    if source == "git":
+        upgraded = codex(home, "marketplace", "upgrade", "clade").returncode
+        if upgraded != 0:
+            print("Marketplace refresh failed; plugin not reinstalled.", flush=True)
+            return upgraded
+    elif source is None:
+        print("Marketplace source unknown; installing from it without a refresh.", flush=True)
+    return codex(home, "add", "clade@clade").returncode
+
+
 def update(home: Path, backups: Path) -> int:
     plain_path(backups)
     backups.mkdir(parents=True, exist_ok=True)
@@ -120,12 +161,7 @@ def update(home: Path, backups: Path) -> int:
         print(f"Backup: {saved}", flush=True)
         print("Pause other sessions during reinstall; start a new thread for new skills.", flush=True)
         try:
-            result = subprocess.run(
-                ["codex", "plugin", "add", "clade@clade"],
-                env={**os.environ, "CODEX_HOME": str(home)},
-                check=False,
-                timeout=300,
-            )
+            exit_code = install(home)
         finally:
             # A single process must own both steps: an already broken hook can
             # prevent the agent from issuing a separate restore command.
@@ -134,8 +170,8 @@ def update(home: Path, backups: Path) -> int:
             except Exception:
                 print(f"Restore failed; retain backup and retry with --restore {saved}", flush=True)
                 raise
-        print("Previous bundle paths verified; Codex installation exit code:", result.returncode)
-        return result.returncode
+        print("Previous bundle paths verified; Codex installation exit code:", exit_code)
+        return exit_code
     finally:
         lock.rmdir()
 

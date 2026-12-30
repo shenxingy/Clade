@@ -45,10 +45,12 @@ python3 configs/scripts/codex-plugin-update.py
 
 The helper uses the already configured `clade@clade` marketplace. For local
 development, update the source manifest's cachebuster first. It saves complete
-old bundles under `~/.clade/codex-plugin-backups/`, runs the official
-`codex plugin add`, then restores missing old paths even if installation fails
+old bundles under `~/.clade/codex-plugin-backups/`, refreshes the marketplace
+when its source is Git, runs the official `codex plugin add`, then restores missing old paths even if installation fails
 or is interrupted. Checksums and conflicts are checked before restoration;
 existing different files, hook logic and trust settings are never replaced.
+Do not run `codex plugin marketplace upgrade clade` first: on Codex CLI 0.178.0
+it replaces the installed bundle itself, so the backup would hold only the new one.
 Already broken cache aliases are reported and skipped; symlinks in a bundle
 or to a live bundle are rejected.
 This does not make the CLI's replacement atomic: resume other sessions only

@@ -30,6 +30,60 @@ def bundle(home, version):
     return root
 
 
+def marketplaces(command, source):
+    """The CLI's `marketplace list --json` answer, or None for another command."""
+    if command != ["codex", "plugin", "marketplace", "list", "--json"]:
+        return None
+    entry = {"name": "clade", "marketplaceSource": {"sourceType": source}}
+    return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"marketplaces": [entry]}))
+
+
+UPGRADE = ["codex", "plugin", "marketplace", "upgrade", "clade"]
+ADD = ["codex", "plugin", "add", "clade@clade"]
+
+
+@pytest.mark.parametrize("upgrade_exit", [0, 5])
+def test_git_marketplace_is_refreshed_only_after_the_backup(updater, tmp_path, monkeypatch, upgrade_exit):
+    home = tmp_path / "codex"
+    old = bundle(home, "old")
+    ran = []
+
+    def cli(command, **kwargs):
+        assert kwargs["env"]["CODEX_HOME"] == str(home)
+        if listed := marketplaces(command, "git"):
+            return listed
+        ran.append(command)
+        if command == UPGRADE:  # CLI 0.178.0 replaces the installed bundle here
+            shutil.rmtree(old.parent)
+            bundle(home, "new")
+            return subprocess.CompletedProcess(command, upgrade_exit)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(updater.subprocess, "run", cli)
+    assert updater.update(home, tmp_path / "backups") == upgrade_exit
+    assert ran == ([UPGRADE, ADD] if upgrade_exit == 0 else [UPGRADE])
+    assert (old / "hooks/pre_tool_guardian.py").read_text() == "print('original hook')\n"
+    assert (old.parent / "new/hooks/pre_tool_guardian.py").is_file()
+
+
+@pytest.mark.parametrize("stdout, code", [("not json", 0), ("[]", 0), ('{"marketplaces": []}', 0), ("", 2)])
+def test_unknown_marketplace_source_is_said_and_not_refreshed(updater, tmp_path, monkeypatch, capsys, stdout, code):
+    home = tmp_path / "codex"
+    bundle(home, "old")
+    ran = []
+
+    def cli(command, **kwargs):
+        if "list" in command:
+            return subprocess.CompletedProcess(command, code, stdout=stdout)
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(updater.subprocess, "run", cli)
+    assert updater.update(home, tmp_path / "backups") == 0
+    assert ran == [ADD]
+    assert "without a refresh" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_old_session_hook_and_skill_survive_cli_cache_replacement(updater, tmp_path, monkeypatch, exit_code):
     home = tmp_path / "codex"
@@ -37,7 +91,9 @@ def test_old_session_hook_and_skill_survive_cli_cache_replacement(updater, tmp_p
     original = {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()}
 
     def install(command, **kwargs):
-        assert command == ["codex", "plugin", "add", "clade@clade"]
+        if listed := marketplaces(command, "local"):
+            return listed
+        assert command == ADD
         assert kwargs["env"]["CODEX_HOME"] == str(home)
         shutil.rmtree(old.parent)
         bundle(home, "0.3.1+codex.new")
@@ -133,7 +189,7 @@ def test_symlink_and_concurrent_update_refuse_before_cli(updater, tmp_path, monk
 
 
 def test_first_install_without_old_cache(updater, tmp_path, monkeypatch):
-    monkeypatch.setattr(updater.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(updater.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=""))
     assert updater.update(tmp_path / "codex", tmp_path / "backups") == 0
 
 
