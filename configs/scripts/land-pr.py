@@ -38,7 +38,8 @@ Checks, in order, each with its own exit code:
     12  the base is not the default        (dirty tree, PARTIAL without
         branch (stacks land bottom-up       --allow-partial, FLAKY, no verdict)
         through merge-pr)              17  the head conflicts with current main
-    13  no gate record                 18  `gh pr merge` refused
+    13  no gate record                 18  a required check of the head has not
+                                            passed, or the forge refuses the merge
     14  the record is red              19  the forge never reported mergedAt
     20  git or gh failed               21  the merge method is not allowed
     22  the merge result fails `.claude/merge-check.sh`
@@ -81,6 +82,16 @@ after the checks cannot land ungated. Branch protection is never bypassed: a
 "require branches to be up to date" setting makes the forge refuse, and that
 refusal is exit 18, reported as such.
 
+The forge does not refuse everybody. Whoever may bypass a rule (an owner, an
+administrator, a named team) is let past a required check, and `gh pr merge`
+stops them only while the merge state reads BLOCKED: at UNKNOWN, as just after a
+push or a move of main, it sends the merge (read in gh 2.45's source, merge.go).
+So land-pr asks for the required checks of the exact head itself, from rulesets
+and classic branch protection, and refuses with 18 when one is missing, running
+or red; and it waits up to --state-wait seconds for the state to be known. It
+has no flag to pass a rule: that is a person's `gh pr merge --admin`, with the
+reason written into the pull request.
+
 Stdlib only.
 """
 
@@ -96,6 +107,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote
 
 EXIT_NOT_OPEN = 10
 EXIT_DRAFT = 11
@@ -147,6 +160,19 @@ def gh_json(repo: Path, *args: str) -> dict:
     if not isinstance(data, dict):
         raise Refusal(EXIT_TOOL, f"gh {' '.join(args[:2])} printed {type(data).__name__}, not an object")
     return data
+
+
+def api(repo: Path, path: str) -> Any:
+    """A GET on this repository's REST path. Rules this plan does not have are none; any other failure is not."""
+    out = run(["gh", "api", f"repos/{{owner}}/{{repo}}/{path}"], repo)
+    if out.returncode != 0:
+        if path.startswith("rules/") and "HTTP 403" in out.stderr and "Upgrade to GitHub" in out.stderr:
+            return []
+        raise Refusal(EXIT_TOOL, f"gh api {path} failed: {out.stderr.strip()[-400:]}")
+    try:
+        return json.loads(out.stdout)
+    except json.JSONDecodeError as exc:
+        raise Refusal(EXIT_TOOL, f"gh api {path} printed no JSON") from exc
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -332,6 +358,59 @@ def merge_check(repo: Path, base_ref: str, head: str, tree: str, timeout: float)
     return f"{MERGE_CHECK} passed on the merge result"
 
 
+# ─── What the forge requires ─────────────────────────────────────────────────
+
+def required_checks(repo: Path, branch: str) -> list[tuple[str, int | None]]:
+    """(name, app id or None) of every check a merge into `branch` requires: rulesets, then classic protection."""
+    name = quote(branch, safe="")
+    found: dict[tuple[str, int | None], None] = {}
+    for rule in api(repo, f"rules/branches/{name}?per_page=100"):
+        if rule.get("type") == "required_status_checks":
+            for c in rule["parameters"]["required_status_checks"]:
+                found[(c["context"], c.get("integration_id"))] = None
+    classic = (api(repo, f"branches/{name}").get("protection") or {}).get("required_status_checks") or {}
+    checks = classic.get("checks") or [{"context": c} for c in classic.get("contexts") or []]
+    for c in checks:
+        app = c.get("app_id")
+        found[(c["context"], app if app and app > 0 else None)] = None      # -1 is "any app"
+    return list(found)
+
+
+def check_state(repo: Path, head: str, name: str, app: int | None) -> str:
+    """'passed', or how the newest run of this check on this commit stands."""
+    runs = [r for r in api(repo, f"commits/{head}/check-runs?check_name={quote(name, safe='')}&per_page=100")["check_runs"]
+            if app is None or (r.get("app") or {}).get("id") == app]
+    if runs:
+        last = max(runs, key=lambda r: r["id"])
+        if last.get("status") != "completed":
+            return "still running"
+        return "passed" if last.get("conclusion") in ("success", "neutral", "skipped") else str(last.get("conclusion"))
+    # A commit status does not say which app wrote it; if that matters, the forge's own refusal still stands.
+    for status in api(repo, f"commits/{head}/status?per_page=100")["statuses"]:
+        if status["context"] == name:
+            return "passed" if status["state"] == "success" else str(status["state"])
+    return "no run on this commit"
+
+
+def forge_allows(repo: Path, number: int, branch: str, head: str, state_wait: float) -> str:
+    """Refuse what the forge refuses to a person who may not bypass its rules, whoever runs this."""
+    required = required_checks(repo, branch)
+    states = [(name, check_state(repo, head, name, app)) for name, app in required]
+    waiting = [f"{name}: {state}" for name, state in states if state != "passed"]
+    if waiting:
+        raise Refusal(EXIT_MERGE_FAILED, f"required check(s) of {head[:12]} have not passed ({'; '.join(waiting)}). A check "
+                                         "that never ran starts with a push, or by closing and reopening the pull request")
+    deadline = time.monotonic() + state_wait
+    while (state := gh_json(repo, "pr", "view", str(number), "--json", "mergeStateStatus").get("mergeStateStatus")) == "UNKNOWN":
+        if time.monotonic() >= deadline:
+            raise Refusal(EXIT_MERGE_FAILED, f"the merge state of PR #{number} is still UNKNOWN; try again in a minute")
+        time.sleep(2)
+    if state in ("BLOCKED", "BEHIND"):
+        raise Refusal(EXIT_MERGE_FAILED, f"the forge calls PR #{number} {state}: a rule of {branch} is not met (a review, an "
+                                         "unresolved conversation, up-to-date branches)")
+    return f"required checks passed ({', '.join(name for name, _ in states)})" if states else "no required checks"
+
+
 def choose_method(requested: str, repo_info: dict) -> str:
     allowed = [m for m, key in (("merge", "mergeCommitAllowed"), ("squash", "squashMergeAllowed"),
                                 ("rebase", "rebaseMergeAllowed")) if repo_info.get(key)]
@@ -403,8 +482,9 @@ def land(args: argparse.Namespace) -> str:
         print(f"land-pr: warning: {foreign}", file=sys.stderr)
     checked = merge_check(repo, f"{args.remote}/{default}", head, tree, args.merge_check_timeout)
     method = choose_method(args.method, repo_info)
+    allowed = forge_allows(repo, pr["number"], default, head, args.state_wait)
     plan = (f"PR #{pr['number']} head {head[:12]}: gate green ({record.why}); merges cleanly into "
-            f"{args.remote}/{default}; {checked}" + ("; see the warning above" if foreign else ""))
+            f"{args.remote}/{default}; {checked}; {allowed}" + ("; see the warning above" if foreign else ""))
     if args.dry_run:
         return f"would merge ({method}): {plan}"
 
@@ -456,6 +536,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="run every check, merge nothing")
     ap.add_argument("--merge-check-timeout", type=float, default=600.0,
                     help=f"seconds {MERGE_CHECK} may take on the merge result (default 600)")
+    ap.add_argument("--state-wait", type=float, default=45.0,
+                    help="seconds to wait while the forge's merge state is UNKNOWN (default 45)")
     ap.add_argument("--confirm-wait", type=float, default=20.0,
                     help="seconds to wait for the forge to report mergedAt (default 20)")
     args = ap.parse_args(argv)
