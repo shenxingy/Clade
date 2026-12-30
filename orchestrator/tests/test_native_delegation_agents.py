@@ -232,8 +232,8 @@ def test_implementer_description_tells_the_lead_the_verifier_is_read_only(consum
 
 @pytest.mark.parametrize("policy", ["CLAUDE.md", "CODEX_AGENTS.md", "KIMI_AGENTS.md"])
 def test_global_policies_disallow_recursive_and_cross_vendor_auto_delegation(policy):
-    policies = (ROOT / "configs" / policy).read_text().lower()
+    policies = " ".join((ROOT / "configs" / policy).read_text().lower().split())
     assert "must not delegate recursively" in policies
-    assert "cross-vendor delegation" in policies
-    assert "explicit-only" in policies
+    assert "counts only after a check against the source" in policies
+    assert "building work goes to another vendor only when" in policies
     assert "one cheap retry" in policies
