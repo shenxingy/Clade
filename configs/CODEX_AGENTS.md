@@ -153,9 +153,10 @@ lead or one direct subagent.
 - Subagents must not delegate recursively. Permit one cheap retry at most; then
   the lead resumes with the collected evidence.
 - The lead reviews every returned diff and verifier result before acceptance.
-- Cross-vendor delegation is explicit-only; do not silently launch another
-  vendor's CLI. `快跑` asks for it: fast-run's dispatcher starts Claude Code,
-  Codex and Kimi workers.
+- Wide reading may go to the readers of other vendors that the owner has set
+  up; what they say counts only after a check against the source. Building work
+  goes to another vendor only when asked. `快跑` asks for it: fast-run's
+  dispatcher starts Claude Code, Codex and Kimi workers.
 
 Use `gpt-5.6-luna` as the default cheap Codex tier — the catalog's own upgrade
 lineage puts Luna, not Terra, in the cheap slot. Luna carries the same tool

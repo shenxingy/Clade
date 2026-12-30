@@ -278,7 +278,7 @@ When the free path genuinely cannot answer something, say so in those words.
   wording, rendered figures and fresh-reader review. Reuse the project's design
   system; missing review evidence is UNVERIFIED. Product UI and marketing sites
   still use `/frontend-design`. Report a missing skill instead of claiming compliance.
-- When blocked on something requiring human input: write to `.claude/blockers.md` and stop
+- When blocked on human input: write to `.claude/blockers.md` and go on with other work
   - Format: `## Blocker [datetime]\n[what you need]\n[what you tried]`
 - Don't loop retrying what you cannot fix — surface it clearly, then stop
 - **An absence or "cannot" claim shows the same probe finding a known-present
@@ -373,7 +373,7 @@ When the free path genuinely cannot answer something, say so in those words.
   `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, harmless to Workflow, which
   orchestrates from the lead. A direct subagent gets one cheap retry at most;
   then the lead resumes with the collected evidence.
-- The lead reviews every returned diff and verifier result before acceptance. Cross-vendor delegation is explicit-only: `快跑` asks for it.
+- The lead reviews every returned diff and verifier result before acceptance. Wide reading may go to other vendors' readers the owner set up; it counts only after a check against the source. Building work goes to another vendor only when asked (`快跑`).
 
 ## Context Management
 - Context window ~80% full → run `/handoff` to save state, then start a new session with `/pickup`

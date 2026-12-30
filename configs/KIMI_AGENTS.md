@@ -166,8 +166,8 @@ lead or one direct subagent.
 - Subagents must not delegate recursively. Permit one cheap retry at most; then
   the lead resumes with the collected evidence.
 - The lead reviews every returned diff and verifier result before acceptance.
-- Cross-vendor delegation is explicit-only: never launch another vendor's CLI
-  unless the user asks for that vendor (`ask-claude`, `ask-codex`) or says `快跑`.
+- Wide reading may go to the readers of other vendors that the owner has set up; what they say counts only after a check against
+  the source. Building work goes to another vendor only when the user asks for that vendor (`ask-claude`, `ask-codex`) or says `快跑`.
 
 ### Clade Skills Written for Claude Code
 
