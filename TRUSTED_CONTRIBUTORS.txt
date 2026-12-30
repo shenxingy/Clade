@@ -13,3 +13,8 @@
 # (this file is not gated by itself — don't create a chicken-and-egg lock-out).
 #
 # Lines starting with # are comments and blank lines are ignored.
+
+# GitHub's own dependency updates. Without this line the gate closed every one
+# of them, security fixes included. It lets them stay open and nothing more:
+# orchestrator/webhook_trust.py refuses every bot before it reads this file.
+dependabot[bot]

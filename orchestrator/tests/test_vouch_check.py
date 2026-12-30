@@ -78,6 +78,12 @@ class TestIsTrusted:
         assert vc.is_trusted("alice", "NONE", str(f))[0] is True
         assert vc.is_trusted("bob", "NONE", str(f))[0] is True
 
+    def test_dependabot_is_on_the_real_list(self):
+        """GitHub gives it no association (NONE); unlisted, each request was closed."""
+        real = _REPO_ROOT / "TRUSTED_CONTRIBUTORS.txt"
+        assert vc.is_trusted("dependabot[bot]", "NONE", str(real))[0] is True
+        assert vc.is_trusted("dependabot", "NONE", str(real))[0] is False
+
 
 # ─── CLI (subprocess, exit-code contract the workflow depends on) ───────────
 
