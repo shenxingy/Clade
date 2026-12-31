@@ -26,11 +26,13 @@ def prompt_openings: [
   "Review the conversation transcript below. Determine if the assistant completed ALL tasks the user explicitly requested."
 ];
 
-# The script a command runs, "" for a command of any other shape. `"…bash.exe"
+# The script a command runs, "" for a command of any other shape. The .claude
+# folder is the one in the home directory: a project's own .claude/hooks/ may
+# hold a script with the name of one of Clade's. `"…bash.exe"
 # -c "exec …"` is what install.sh writes on Windows. Two commands in one line
 # are not Clade's, even when the first is.
 def script:
-  (capture("\\A(?:\"[^\"]*\" -c \"exec )?(?:bash )?[\"']?[^\\s;&|<>()`\"']*\\.claude/(?:hooks|scripts)/(?<name>[^\\s;&|<>()`\"'/]+)[^;&|<>`\\n]*\\z")
+  (capture("\\A(?:\"[^\"]*\" -c \"exec )?(?:bash )?[\"']?(?:~|\\$HOME|\\$\\{HOME\\}|(?:/[^\\s;&|<>()`\"'/]+){1,2})/\\.claude/(?:hooks|scripts)/(?<name>[^\\s;&|<>()`\"'/]+)[^;&|<>()`\\n]*\\z")
    | .name) // "";
 
 # Without the "" of a command of another shape, which would match every such command.
