@@ -9,6 +9,7 @@ semantic versioning。
 
 ### 变更
 
+- `install.sh` 现在保留 `~/.claude/settings.json` 里不属于 Clade 的 hook，排在 Clade 自己的后面，并说明它们在哪些事件里。以前每次安装都会不声不响地把它们丢掉，`uninstall.sh` 也会一并删除；现在它会留下它们。Clade 自己的 hook 按它运行的脚本或 prompt 的开头来认，早期版本的也认得，所以已经退役的 hook 仍会被清掉。拿不准的就留下（`configs/other-hooks.jq`）。
 - `agent-patrol.py` 对没有记录可读的后台会话，给出它的启动时间，并说明这一点。以前这一栏是空的，一个卡了几个月的会话看起来像是新的。
 - 通过的测试不再因为名字而被当作失败。`ci-local.py` 曾把 `tests/a.py::test_undone[AssertionError not a failure] PASSED` 这一行当成失败的测试，于是一次只是到时间被停掉的运行被报成失败，`mainline-ci.py` 还可能去找"肇事者"。现在，pytest、unittest、Jest、node、Vitest、Playwright、TAP、go、cargo 和 dotnet 报告测试通过的行都不再算作失败。本仓库四个较长的测试 job 写明了 `timeout-minutes: 30`：它们要跑 950 到 1,290 秒，而 `ci-local.py` 在空闲主机上到 900 秒就把它们停掉。
 - `ci-local.py` 现在给每个步骤的时间至少等于 workflow 自己写的 `timeout-minutes`（先看步骤的，没有再看 job 的）。以前它两个都不读，每个步骤到 900 秒就被停掉（主机负载高时最多 3,600 秒），所以在 hosted 上能跑完的测试套件在这里永远跑不完。写成 `${{ }}` 表达式的数字按没写处理；`--timeout N` 仍然直接决定上限，负载仍然只会把它调高。

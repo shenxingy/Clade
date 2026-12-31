@@ -8,7 +8,8 @@
 #   - corrections/ (user data)
 #   - ~/.claude/CLAUDE.md (may contain user content + auto-promoted rules)
 #   - ~/.claude/orchestrator-settings.json (user overrides; only the .example is removed)
-#   - Skills/agents/hooks not shipped by this repo
+#   - Skills/agents/hooks not shipped by this repo, nor their entries in
+#     settings.json (configs/other-hooks.jq tells them from Clade's, §9)
 #   - Non-hook settings in settings.json (env, permissions), and an
 #     autoCompactWindow the user set (only a Clade-owned one is retracted, §3b)
 #   - Codex/Kimi hook entries that are not Clade's: §9b/§9c take out only the
@@ -205,15 +206,19 @@ if [[ -f "$CLAUDE_DIR/settings.json" ]] && command -v jq &>/dev/null; then
   # run. The write-back goes through the file, keeping its mode and a link.
   if ! _settings_candidate=$(mktemp "$CLAUDE_DIR/.settings.json.XXXXXX" 2>/dev/null); then
     echo "  WARNING: settings.json unchanged (cannot create a temporary file in $CLAUDE_DIR)"
-  elif ! jq 'del(.hooks) | del(.statusLine)' "$CLAUDE_DIR/settings.json" > "$_settings_candidate" 2>/dev/null; then
+  elif ! _other_hooks=$(jq -c --slurpfile clade "$SCRIPT_DIR/configs/settings-hooks.json" \
+      -f "$SCRIPT_DIR/configs/other-hooks.jq" "$CLAUDE_DIR/settings.json" 2>/dev/null) \
+    || ! jq --argjson other "$_other_hooks" 'del(.statusLine) | if $other == {} then del(.hooks) else .hooks = $other end' \
+      "$CLAUDE_DIR/settings.json" > "$_settings_candidate" 2>/dev/null; then
     echo "  WARNING: settings.json unchanged (jq cannot parse it); remove its hooks and statusLine by hand"
   elif { cat "$_settings_candidate" > "$CLAUDE_DIR/settings.json"; } 2>/dev/null; then
-    echo "  Removed hooks + statusLine from settings.json"
+    echo "  Removed Clade's hooks + statusLine from settings.json"
+    [[ "$_other_hooks" == "{}" ]] || echo "  Kept your own hooks: $(jq -r 'keys | join(", ")' <<< "$_other_hooks")"
   else
     echo "  WARNING: settings.json unchanged (cannot write it)"
   fi
   [[ -z "${_settings_candidate:-}" ]] || rm -f "$_settings_candidate"
-  unset _settings_candidate
+  unset _settings_candidate _other_hooks
 else
   echo "  Skipped (no settings.json or jq not available)"
 fi

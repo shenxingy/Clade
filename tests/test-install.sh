@@ -370,11 +370,15 @@ printf '\n## User Rules\n- %s\n' "$CODEX_SENTINEL" >> "$CODEX_DIR/AGENTS.md"
 ENV_SENTINEL="user-env-sentinel-4b9d"
 if command -v jq &>/dev/null; then
   # Seed BOTH a top-level user key and a user-authored key inside `env`. The
-  # depth cap lands in `env`, which — unlike `.hooks` — is user-owned territory,
-  # so it must be merged into rather than replaced.
+  # depth cap lands in `env`, which is user-owned territory, so it must be merged
+  # into rather than replaced. Then two hooks of the user's own, one in an event
+  # Clade also wires, and one Clade wired in an earlier version.
   jq --arg s "$ENV_SENTINEL" \
     '. + {model: "sentinel-model-keep"}
-     | .env = ((.env // {}) + {MY_OWN_VAR: $s})' \
+     | .env = ((.env // {}) + {MY_OWN_VAR: $s})
+     | .hooks.Stop += [{hooks: [{type: "command", command: "bash /opt/mine/stop.sh", timeout: 9}]}]
+     | .hooks.Stop += [{hooks: [{type: "command", command: "~/.claude/hooks/doc-align-check.sh"}]}]
+     | .hooks.MyEvent = [{matcher: "mine", hooks: [{type: "command", command: "~/.claude/hooks/my-own.sh"}]}]' \
     "$CLAUDE_DIR/settings.json" \
     > "$CLAUDE_DIR/settings.json.new" 2>/dev/null \
     && mv "$CLAUDE_DIR/settings.json.new" "$CLAUDE_DIR/settings.json"
@@ -561,6 +565,17 @@ if command -v jq &>/dev/null; then
   [[ "$hooks_type" == "object" ]] \
     && pass "settings.json has hooks after merge" \
     || fail "settings.json has hooks after merge" "hooks type='$hooks_type'"
+
+  # Clade's hooks as the repository has them, then the user's; the retired one is gone.
+  hooks_want=$(jq -S '.hooks | .Stop += [{hooks: [{type: "command", command: "bash /opt/mine/stop.sh", timeout: 9}]}]
+     | .MyEvent = [{matcher: "mine", hooks: [{type: "command", command: "~/.claude/hooks/my-own.sh"}]}]' "$SRC/configs/settings-hooks.json")
+  hooks_diff=$(diff <(echo "$hooks_want") <(jq -S .hooks "$CLAUDE_DIR/settings.json") 2>&1 | head -5)
+  [[ -z "$hooks_diff" ]] \
+    && pass "reinstall keeps the user's own hooks behind Clade's and drops a retired one of Clade's" \
+    || fail "reinstall keeps the user's own hooks behind Clade's and drops a retired one of Clade's" "$hooks_diff"
+  grep -qF 'Kept your own hooks: Stop 1, MyEvent 1' "$install_log2" \
+    && pass "the install says which events hold hooks it kept" \
+    || fail "the install says which events hold hooks it kept" "$(grep -F 'own hooks' "$install_log2")"
 
   if jq -e '[.hooks.PostToolUse[].hooks[].id] | index("rule-injector")' \
       "$CLAUDE_DIR/settings.json" >/dev/null 2>&1; then
@@ -1179,6 +1194,14 @@ if bash "$SRC/install.sh" --ultracode </dev/null >"$uc_nofile_log" 2>&1; then
 else
   fail "install.sh --ultracode still exits 0 when settings.json is absent" \
        "see $uc_nofile_log"
+fi
+# An empty file holds nothing to merge either; it gets the whole template.
+: > "$SETTINGS"
+if bash "$SRC/install.sh" </dev/null >"$SANDBOX/install-empty-settings.log" 2>&1 \
+    && [[ "$(jq -S .hooks "$SETTINGS")" == "$(jq -S .hooks "$SRC/configs/settings-hooks.json")" ]]; then
+  pass "an empty settings.json gets Clade's hooks like a missing one"
+else
+  fail "an empty settings.json gets Clade's hooks like a missing one" "see $SANDBOX/install-empty-settings.log"
 fi
 mv "$SETTINGS.bak" "$SETTINGS" 2>/dev/null || true
 

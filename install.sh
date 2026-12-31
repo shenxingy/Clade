@@ -623,16 +623,20 @@ else
   SKILL_OVERRIDES=$(jq -c '.skillOverrides // {}' "$SCRIPT_DIR/configs/settings-skill-overrides.json")
   SKILL_FRACTION=$(jq -c '.skillListingBudgetFraction // 0.01' "$SCRIPT_DIR/configs/settings-skill-overrides.json")
 
-  if [[ -f "$CLAUDE_DIR/settings.json" ]]; then
+  if [[ -s "$CLAUDE_DIR/settings.json" ]]; then
+    # Hooks that are not Clade's stay, after Clade's own (configs/other-hooks.jq
+    # tells them apart); until 2026-12-31 every install threw them away.
+    OTHER_HOOKS=$(jq -c --slurpfile clade "$SCRIPT_DIR/configs/settings-hooks.json" \
+      -f "$SCRIPT_DIR/configs/other-hooks.jq" "$CLAUDE_DIR/settings.json")
     # Merge: hooks + statusLine, and UNION the template's deny rules into
     # whatever the user already has. Deny-only on purpose — a deny is strictly
     # more restrictive, so adding one can never silently widen what an agent may
     # do, whereas quietly unioning `allow` would grant capability the user never
     # opted into. Existing user deny entries are preserved and de-duplicated.
-    jq --argjson hooks "$HOOKS" --argjson sl "$STATUSLINE" --argjson deny "$TEMPLATE_DENY" \
+    jq --argjson hooks "$HOOKS" --argjson other "$OTHER_HOOKS" --argjson sl "$STATUSLINE" --argjson deny "$TEMPLATE_DENY" \
        --argjson so "$SKILL_OVERRIDES" --argjson sf "$SKILL_FRACTION" \
        --argjson attr "$TEMPLATE_ATTRIBUTION" --argjson slr "$STATUSLINE_REFRESH" \
-      '.hooks = $hooks
+      '.hooks = reduce ($other | to_entries[]) as $e ($hooks; .[$e.key] += $e.value)
        | .statusLine = '"$SL_WITH_REFRESH"'
        | .permissions = ((.permissions // {})
                          | .deny = ((.deny // []) + $deny | unique))
@@ -642,6 +646,7 @@ else
       "$CLAUDE_DIR/settings.json" > "$CLAUDE_DIR/.settings.json.$$"
     mv "$CLAUDE_DIR/.settings.json.$$" "$CLAUDE_DIR/settings.json"
     echo "  Merged hooks + statusLine + deny rules + skill listing budget + commit attribution into existing settings.json"
+    [[ "$OTHER_HOOKS" == "{}" ]] || echo "  Kept your own hooks: $(jq -r '[to_entries[] | "\(.key) \([.value[].hooks[]] | length)"] | join(", ")' <<< "$OTHER_HOOKS")"
   else
     # Fresh install: retain template defaults, but inject the same computed
     # hook/status-line commands as the merge path (including Windows wrappers).
@@ -670,9 +675,8 @@ fi
 # depth 1 = the main loop may spawn, a subagent may not. There is no
 # `maxSubagentDepth` settings key — see .claude/decisions.md.
 #
-# MERGE, never replace. §8 above may replace `.hooks` wholesale because that
-# section is entirely repo-managed; `env` is not — it is where users keep
-# TG_BOT_TOKEN, TG_CHAT_ID and their own variables. Read, add one key, write back.
+# MERGE, never replace: `env` is where users keep TG_BOT_TOKEN, TG_CHAT_ID and
+# their own variables. Read, add one key, write back.
 if command -v jq &>/dev/null && [[ -f "$CLAUDE_DIR/settings.json" ]]; then
   if jq '.env = ((.env // {}) + {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"})' \
       "$CLAUDE_DIR/settings.json" > "$CLAUDE_DIR/.settings.json.$$" 2>/dev/null; then
