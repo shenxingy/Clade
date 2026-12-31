@@ -84,8 +84,13 @@ test_AssertionError_is_told (a.B) ... ok
 ok 4 - throws an AssertionError
 --- PASS: TestAssertionError (0.00s)
   Passed Core.Tests.Tells_AssertionError [1 s]
+  ✓ answers with ERROR
+  ✔ shows FAILED
+ok 5 - returns ERROR
 EOF
 sleep 40""", BASE, True),
+    **{f"a failed test whose name ends in ok, {mark}": (None, None, f"echo '{mark} the installer prints ... ok'; sleep 40", BASE, False)
+       for mark in ("  ✗", "not ok 3 -", "FAIL:", "--- FAIL:")},
     "an assertion under a passed test": (
         None, None, "echo 'tests/a.py::a PASSED [ 1%]'; echo 'E   AssertionError: a::b PASSED'; sleep 40", BASE, False),
     "a failed test far above the tail": (None, None, "echo 'FAILED a'; seq 200; sleep 40", BASE, False),
@@ -197,10 +202,15 @@ MUTATIONS = [
     ("pytest-xdist's line", r"\s+(?:FAILED|ERROR)\b", r"\s+(?:NEVER)\b", "a failed test, pytest-xdist"),
     *[(f"a passed test, {what}", old, new, "passed tests named after failures") for what, old, new in (
         ("its mark first", r"[✓✔]\s", r"[!]\s"), ("TAP", r"|ok \d", ""), ("go", r"|--- PASS\b", ""),
-        ("dotnet", r"|Passed\b)", ")"), ("pytest -v", r"^\S+::.*\s(?:PASSED", r"^\S+::.*\s(?:NEVER"),
+        ("dotnet", r"|Passed\b)", ")"), ("pytest -v", r"|\S+::.*\s(?:PASSED", r"|\S+::.*\s(?:NEVER"),
         ("a skip and its reason", r"(?: \(.*\))?(?:", "(?:"),
-        ("pytest-xdist", r"\s+(?:PASSED|SKIPPED", r"\s+(?:NEVER|SKIPPED"), ("unittest -v and cargo", r"|\.\.\. ok$", ""))],
-    ("a passed test's line only", r"|^\S+::.*\s(?:PASSED", r"|^.*::.*\s(?:PASSED", "an assertion under a passed test"),
+        ("pytest-xdist", r"\s+(?:PASSED|SKIPPED", r"\s+(?:NEVER|SKIPPED"), ("unittest -v and cargo", r"|.*\.\.\. ok$)", ")"),
+        ("a word at its end", "search(line) and not PASSED_TEST.search(line) for", "search(line) for"))],
+    ("a passed test's line only", r"|\S+::.*\s(?:PASSED", r"|.*::.*\s(?:PASSED", "an assertion under a passed test"),
+    ("a failure's mark before its name", r"(?!\s*(?:[✗✕✖×✘]|", r"(?!\s*(?:[!]|", "a failed test whose name ends in ok,   ✗"),
+    ("TAP's failure before its name", r"FAIL|not ok\b))", "FAIL))", "a failed test whose name ends in ok, not ok 3 -"),
+    ("FAIL before its name", "(?:--- )?FAIL|not ok", "--- FAIL|not ok", "a failed test whose name ends in ok, FAIL:"),
+    ("go's failure before its name", "(?:--- )?FAIL|not ok", "FAIL|not ok", "a failed test whose name ends in ok, --- FAIL:"),
     ("the first attempt's failure", "first_exit is None and not runner", "not runner",
      "failed, then ran out of time on its rerun"),
 ]

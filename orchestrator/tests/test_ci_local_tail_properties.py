@@ -244,7 +244,7 @@ MUTATIONS = [
     ("colour codes left in", 'line = _ANSI.sub("", raw).rstrip()', 'line = raw.rstrip()'),
     ("the detail line under a failure ignored",
      "if failed or (after_failure and FAILURE_DETAIL.match(line)):", "if failed:"),
-    ("a passed test's name read as a failure", " and not PASSED_TEST.search(line)", ""),
+    ("a passed test's name read as a failure", " and not PASSED_TEST.search(line)\n", "\n"),
     ("a detail line under a passing line listed",
      "        else:\n            after_failure = False", "        else:\n            pass"),
     ("the kept lines searched too",
