@@ -152,6 +152,9 @@ def agent(argv: list[str]) -> int:
     act = behaviour("agent", key, runtime)
     name, _, arg = act.partition(":")
     target = owned_file(prompt)
+    shadow = Path(os.environ["CLADE_WORKER_SHADOW_DIR"])   # stands for the checkpoint hook's repository
+    (shadow / "objects").mkdir(parents=True, exist_ok=True)
+    (shadow / "HEAD").write_text("ref: refs/heads/main\n")
     report = Path(os.environ["CLADE_FAST_RUN_REPORT"])
     info = {"key": key, "runtime": runtime, "call": call, "act": act, "start": started,
             "task_id": os.environ.get("CLADE_WORKER_TASK_ID"), "nested": "CLAUDECODE" in os.environ,

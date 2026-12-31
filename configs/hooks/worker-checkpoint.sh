@@ -62,7 +62,25 @@ WORKTREE="${CLADE_WORKER_WORKTREE:-$PWD}"
 
 if [[ ! -d "$SHADOW" ]]; then
   mkdir -p "$(dirname "$SHADOW")" 2>/dev/null || exit 0
-  clade_git init -q --bare "$SHADOW" 2>/dev/null || exit 0
+  # Same object format as the worktree's repository, or the two cannot share
+  # objects. A git too old for the question echoes it back: then ask nothing.
+  FORMAT=$(clade_git -C "$WORKTREE" rev-parse --show-object-format 2>/dev/null)
+  case "$FORMAT" in
+    sha1|sha256) clade_git init -q --bare --object-format="$FORMAT" "$SHADOW" 2>/dev/null || exit 0 ;;
+    *) clade_git init -q --bare "$SHADOW" 2>/dev/null || exit 0 ;;
+  esac
+  # Borrow the objects the worktree's repository already has: the first snapshot
+  # then writes no project file again. Without this every worker's shadow was a
+  # full copy of the project; 117 of them in one repository came to 160 GiB
+  # (measured 2026-12-30). What a snapshot adds, the shadow still writes itself.
+  # The price: a file version the worker had also put into that repository stays
+  # readable only while git keeps it there — for good while a branch holds it,
+  # else until a gc past gc.pruneExpire (two weeks by default).
+  OBJECTS=$(clade_git -C "$WORKTREE" rev-parse --git-path objects 2>/dev/null)
+  # Absolute: rev-parse answers relative to the worktree, and git would read a
+  # relative entry against the shadow's own objects folder.
+  [[ -n "$OBJECTS" ]] && OBJECTS=$(CDPATH=; cd "$WORKTREE" 2>/dev/null && cd "$OBJECTS" 2>/dev/null && pwd -P) \
+    && printf '%s\n' "$OBJECTS" > "$SHADOW/objects/info/alternates" 2>/dev/null
   # A rescue history, not a reviewed one: identity is fixed here so it never
   # depends on the ambient git config, and hooks are off so a repo-supplied
   # pre-commit cannot block a checkpoint.
