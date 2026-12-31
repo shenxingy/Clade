@@ -49,6 +49,7 @@ Stdlib only, like ci-local.py.
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import re
@@ -924,6 +925,22 @@ def failure_lines(lines: list[str]) -> list[str]:
     return found
 
 
+# A failed test as runners print it while the suite still runs. FAILURE_LINE knows
+# the lines of a summary, and a suite its time limit stopped never got that far.
+# pytest's and unittest's dots with an F or E among them; then one line per test
+# with the result last (pytest -v, cargo, unittest -v), and pytest-xdist's.
+_RUNNING_FAILURE = re.compile(
+    r"^(?:\S+\.py )?[.sxXFE]*[FE][.sxXFE]*(?:\s+\[\s*\d+%\])?$"
+    r"|(?<!\b0 )\b(?:FAIL(?:ED)?|ERROR)(?:\s+\[\s*\d+%\])?$"
+    r"|^\[gw\d+\]\s+\[\s*\d+%\]\s+(?:FAILED|ERROR)\b")
+
+
+def shows_failure(output: str) -> bool:
+    """Whether a run that was stopped before its end had shown a failure by then."""
+    lines = [_ANSI.sub("", raw).rstrip() for raw in output.splitlines()]
+    return bool(failure_lines(lines)) or any(_RUNNING_FAILURE.search(line) for line in lines)
+
+
 def step_tail(note: str, output: str, lines: int) -> str:
     """A step's last `lines` lines of output, under its npm note if it has one,
     then the lines above them that look like a failure (at most
@@ -980,6 +997,11 @@ def attempt_in_prefix(script: str, cwd: Path, env: dict[str, str], files: JobFil
 # and it only rises. Jobs run at once load the host after that first reading,
 # and so does another user's job that starts halfway through a step; a step
 # that a passing spike slowed keeps the limit the spike called for.
+# A workflow that writes timeout-minutes says how long its suite may need, so a
+# step gets at least that: its own, else its job's (on GitHub a budget for all the
+# job's steps, so for one of them it is an upper bound). Measured on one repository's
+# after-merge runs up to 2026-12-30: a suite of about 23 minutes, allowed 60 by its
+# workflow, was stopped at 900-1,278 s every time and read as a failure.
 # --timeout sets it outright, and it never moves.
 STEP_TIMEOUT_BASE = 900
 STEP_TIMEOUT_MAX_FACTOR = 4.0
@@ -997,6 +1019,13 @@ def default_step_timeout(load1: float | None, cpus: int | None) -> tuple[int, st
             f"{STEP_TIMEOUT_BASE} s x {factor:.1f}, load {load1:.0f} on {cpus} CPUs")
 
 
+def workflow_limit(value: str) -> int:
+    """A `timeout-minutes:` in seconds; 0 when it is no plain number above zero
+    (a `${{ }}` one only the hosted run can evaluate), which reads as not written."""
+    text = scalar(value)
+    return math.ceil(float(text) * 60) if re.fullmatch(r"\d+(?:\.\d+)?", text) else 0
+
+
 def host_load() -> tuple[float | None, int | None]:
     try:
         load1 = os.getloadavg()[0]
@@ -1007,16 +1036,26 @@ def host_load() -> tuple[float | None, int | None]:
 
 class StepLimit:
     """One step's time limit, in seconds. --timeout's never moves. The
-    default's follows the load: recheck() raises it to what the host's load
-    now calls for, and never lowers it."""
+    default's starts at the workflow's own limit when that is longer, and
+    follows the load: recheck() raises it to what the host's load now calls
+    for, and never lowers it."""
 
-    def __init__(self, seconds: int, follows_load: bool = False) -> None:
-        self.seconds = seconds
+    def __init__(self, seconds: int, follows_load: bool = False, workflow: int = 0) -> None:
+        self.start = max(seconds, workflow) if follows_load else seconds
+        self.from_workflow = self.start > seconds
+        self.seconds = self.start
         self.follows_load = follows_load
 
     def recheck(self) -> None:
         if self.follows_load:
             self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])
+
+    def exceeded(self) -> str:
+        """Why a step it stopped has no result."""
+        return (f"exceeded the {self.seconds}s step timeout"
+                + (", the workflow's timeout-minutes" if self.from_workflow and self.seconds == self.start else "")
+                + (f", raised from {self.start}s with the host's load" if self.seconds > self.start else "")
+                + " (--timeout N raises it)")
 
 
 # ─── Actions that only prepare the runner ────────────────────────────────────

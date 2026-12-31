@@ -89,6 +89,9 @@ a pass on rerun is a failure nobody has explained (measured: one case of 206
 in a context-policy suite failed once on a host at load ~80 and passed on an
 immediate rerun, and the run said FAILED with no record that it was a flake).
 A step that hit the step timeout is not rerun. --no-rerun turns reruns off.
+Its limit is the workflow's own timeout-minutes when that is longer than the
+default. With no failed test in its output it is not proven rather than failed:
+the run stays `fail`, exit 1, and its entry says `time_limit_only`.
 
 Each job gets what a runner gives it: an empty $RUNNER_TEMP, $GITHUB_WORKSPACE,
 and fresh $GITHUB_ENV, $GITHUB_PATH, $GITHUB_OUTPUT and $GITHUB_STEP_SUMMARY
@@ -245,6 +248,7 @@ class Step:
     # secret is the exception: own or inherited, the step does not run.)
     inherited: frozenset[str] = frozenset()
     may_fail: bool = False      # it sets continue-on-error
+    time_limit: int = 0         # its timeout-minutes in seconds; 0: none it could read
 
     @property
     def display(self) -> str:
@@ -264,6 +268,7 @@ class Job:
     workflow: str
     runs_on: str = ""
     condition: str = ""
+    time_limit: int = 0         # as a step's
     env: dict[str, str] = field(default_factory=dict)
     steps: list[Step] = field(default_factory=list)
     # Workflow constructs this line-based parser does NOT model. Anything here
@@ -381,6 +386,8 @@ def parse_workflow(path: Path) -> tuple[list[Job], set[str]]:
             current.unmodelled.append("a step env that is not a plain mapping")
         elif key == "continue-on-error":
             step.may_fail = True
+        elif key == "timeout-minutes":
+            step.time_limit = runner.workflow_limit(value)
 
     for raw in lines:
         # A block scalar under `run: |` continues while indented past its key.
@@ -537,6 +544,8 @@ def parse_workflow(path: Path) -> tuple[list[Job], set[str]]:
                 current.runs_on = "" if bare else value
             elif key == "if":
                 current.condition = "" if bare else value
+            elif key == "timeout-minutes":
+                current.time_limit = runner.workflow_limit(value)
         elif indent == 4 and raw[4] != "-":     # not a key's list: `? env`, `!!str env: …`
             current.unmodelled.append("a job line it could not read")
 
@@ -862,6 +871,7 @@ class StepResult:
     # attempt. On a flaky step that output is the only evidence of the flake.
     first_exit: int | None = None
     first_output_tail: str = ""
+    time_limit_only: bool = False    # stopped by its time limit, with no failure shown by then
     # Why it ran without the job's npm prefix (it uses nvm); "" when it had it.
     npm_note: str = ""
 
@@ -897,8 +907,8 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
     """One job in `repo`, its checkout: `home` is its --clean-home HOME, `venv`
     its python env, `say` where its lines go, and `stop`, once set by an
     interrupt, fails it before its next step and keeps a failed step from a rerun.
-    Each step starts with `timeout` seconds; `follow_load` lets the host's load
-    raise that while the step runs (the default limit, not --timeout)."""
+    Each step starts with `timeout` seconds. `follow_load` (the default limit, not
+    --timeout) lets the workflow's timeout-minutes and the host's load raise that."""
     result = JobResult(job=job, status="pass")
     started = time.time()
     if echo:
@@ -987,7 +997,7 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
 
         if echo:
             say(f"    · {step.display} … ", end="")
-        limit = runner.StepLimit(timeout, follow_load)
+        limit = runner.StepLimit(timeout, follow_load, step.time_limit or job.time_limit)
         rc, elapsed, out, timed_out, refused = runner.attempt_in_prefix(
             step.run, cwd, env, files, limit, say if echo else None)
         why = refused or why
@@ -1020,12 +1030,9 @@ def run_job(job: Job, repo: Path, tail_lines: int, echo: bool, timeout: int,
             result.steps.append(
                 StepResult(
                     step.display, "fail", elapsed, 124,
-                    reason="; ".join(filter(None, [f"exceeded the {limit.seconds}s step timeout"
-                                                   + (f", raised from {timeout}s with the host's load"
-                                                      if limit.seconds > timeout else "")
-                                                   + " (--timeout N raises it)",
-                                                   plan.reason])),
+                    reason="; ".join(filter(None, [limit.exceeded(), plan.reason])),
                     command=step.run, output_tail=tail, first_exit=first_exit, npm_note=why,
+                    time_limit_only=first_exit is None and not runner.shows_failure(out),
                 )
             )
             result.status = "fail"
@@ -1200,9 +1207,9 @@ def main() -> int:
                     "(default 40); up to 10 lines above them that look like a failure follow.")
     ap.add_argument("--timeout", type=int, default=None,
                     help="Per-step timeout in seconds. Default: 900, scaled by the "
-                         "host's load per CPU (up to 3600): read at start and printed, "
-                         "then rising with the load while a step runs. A hung step "
-                         "is a failure, and is not rerun.")
+                         "host's load per CPU (up to 3600), or the workflow's own "
+                         "timeout-minutes when longer; it rises with the load while a "
+                         "step runs. A hung step is a failure, and is not rerun.")
     args = ap.parse_args()
     global _ALLOW_HOST_MUTATION
     _ALLOW_HOST_MUTATION = args.allow_host_mutation   # before any step is planned
@@ -1267,7 +1274,7 @@ def main() -> int:
         step_timeout, timeout_why = args.timeout, "--timeout"
     else:
         step_timeout, timeout_why = runner.default_step_timeout(*runner.host_load())
-        timeout_why += ", rising with the load while a step runs"
+        timeout_why += ", more where the workflow's timeout-minutes says so, rising with the load while a step runs"
     runnable = [job for job, skip in plan if skip is None]
     spaces = runner.Workspaces(repo, len(runnable),
                                args.jobs or runner.default_jobs(len(runnable), os.cpu_count()))
@@ -1343,7 +1350,7 @@ def main() -> int:
         "jobs_at_once": spaces.at_once,
         "workspace": spaces.kind,
         "workspace_why": spaces.why,
-        # Each step's limit: --timeout, or the load-scaled default.
+        # --timeout, or the load-scaled default. A step whose workflow allows more gets more.
         "step_timeout": step_timeout,
         # Jobs that ran with no step failing — as before. Those that
         # also skipped an unproven step are named again in `partial`.
@@ -1393,6 +1400,8 @@ def main() -> int:
                 "first_exit": (r.failed_step.first_exit if r.failed_step else None),
                 # e.g. a timeout, or env the step ran without.
                 "reason": (r.failed_step.reason if r.failed_step else ""),
+                # Out of time and nothing else against it: not proven, neither red nor green.
+                "time_limit_only": bool(r.failed_step and r.failed_step.time_limit_only),
                 "command": (r.failed_step.command if r.failed_step else ""),
                 "output_tail": (r.failed_step.output_tail if r.failed_step else ""),
             }
@@ -1418,6 +1427,8 @@ def main() -> int:
             print(f"  step: {step.name}   exit {step.exit_code}{again}")
             if step.reason:
                 print(f"  note: {step.reason}")
+            if step.time_limit_only:
+                print("  not proven: its time ran out and its output shows no failed test")
             first = step.command.strip().splitlines()[0] if step.command.strip() else ""
             print(f"  command: {first}")
             if step.output_tail:
@@ -1436,11 +1447,13 @@ def main() -> int:
             print(f"  | {line}")
         print()
 
+    slow = sum(bool(r.failed_step and r.failed_step.time_limit_only) for r in failed)
     summary = (
         f"{len(ran) - len(failed)}/{len(ran)} job(s) passed in {wall:.0f}s"
         + (f", {spaces.at_once} at once" if spaces.at_once > 1 else "")
         + ("  [clean HOME]" if args.clean_home else "")
         + (f", {len(failed)} failed" if failed else "")
+        + (f" ({slow} not proven: only a step time limit)" if slow else "")
     )
     if lanes:
         summary += f", {len(lanes)} lane(s) unproven: " + ", ".join(ln.label for ln in lanes)

@@ -116,7 +116,10 @@ the verdict is what says which of the three it was:
 - `fail` → continue below. A failed entry's `reason` can say the step ran
   without inherited env; if so, that may be the whole cause. A failed step was
   already run twice (`first_exit` is the first attempt's code; `exit_code` and
-  `output_tail` are the rerun's), unless it hit the step timeout. After the fix,
+  `output_tail` are the rerun's), unless it hit the step timeout. An entry with
+  `time_limit_only: true` ran out of time and showed no failed test: do not look for
+  a bug first. Run that job again on a quieter host or with a larger `--timeout`,
+  and give the job the `timeout-minutes` its suite needs. After the fix,
   a re-run can come back `partial` or `flaky`, which is still not green.
 
 A `partial` run lists its `flaky` steps too, and a `fail` run can carry them

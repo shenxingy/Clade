@@ -29,8 +29,13 @@ One tick:
      A run whose JSON lists a step that failed and passed on its rerun is
      `flaky`, exit 3, under either verdict: ci-local calls a run with an
      unproven lane as well partial.
+     A run stopped by a time limit, a step's or this gate's own --timeout, with
+     no failed test shown by then is `unproven`, exit 5: it says nothing about the
+     commit. It is not green, and it is not red either: no rerun, no bisect, no
+     blocker, nobody named, and like every tree it is not tried again. A real
+     failure beside it is red as ever.
   4. Red: runs it once more. Nothing failed then: `flaky`, exit 3, no bisect: a
-     failure nobody explained, never a culprit.
+     failure nobody explained, never a culprit. Out of time then: still red.
   5. Still red: bisects the first-parent commits after the newest green record
      (the merges, never a side branch's own commits), at most --max-probes gate
      runs (log2 n are needed). Then gates the pair it ended on again, back to
@@ -41,30 +46,33 @@ One tick:
      on other steps than those. Writes
      red/<sha8>.json naming the culprit, or `unbisected` with the reason: no
      green record, a green record that is not an ancestor, a head that is the
-     last green commit itself, the probe budget spent, a pair that did not
-     reproduce, or one that fails otherwise than the head. Rewritten after every probe, so a killed run leaves its
+     last green commit itself, the probe budget spent, a run of the search that
+     a time limit stopped, a pair that did not reproduce, or one that fails
+     otherwise than the head. Rewritten after every probe, so a killed run leaves its
      evidence. With --blockers, appends one line there. Exit 1.
 Each tick appends its record to history.jsonl and replaces latest.json
 atomically: {kind, head, tree, status, exit, summary, started, ended, seconds, log},
-and, when there are any, `failed` and `flaky`: the steps that failed, and the ones ci-local passed only on their rerun.
+and, when there are any, `failed`, `flaky` and `timed_out`: the steps that failed, the ones ci-local passed only
+on their rerun, and the ones only a time limit stopped.
 
 With --github-status CONTEXT a tick also posts each tested head's outcome as a
 GitHub commit status under that context, through the `gh` CLI, so a red main
 shows on the forge and not only in these records: `pending` when the gate
 starts, `success` for green, `failure` for red or flaky, then `failure` again
-naming the culprit or why there is none once the bisect ends; a git failure
-mid-run turns the `pending` into `error`. The repository is the one --remote's
-URL names (`gh repo view <url>`), the remote the tick fetched. A head whose
+naming the culprit or why there is none once the bisect ends; a run that is not
+proven, and a git failure mid-run, turn the `pending` into `error`. The
+repository is the one --remote's URL names (`gh repo view <url>`), the remote the tick fetched. A head whose
 tree was already tested gets no status; the commit that tree was tested at
 carries it. A post that fails is printed and never changes the exit code.
 
 `status` answers the question a narrowed presubmit asks: was main green
 recently? It exits 0 when a green record is younger than --fresh-hours, falling
-back through history past a red or flaky latest, and 1 otherwise. A red main
-does not stop PRs from landing while that window holds; it stops narrowing
+back through history past a red, flaky or unproven latest, and 1 otherwise. A red
+main does not stop PRs from landing while that window holds; it stops narrowing
 when the window closes.
 
-Exit codes: 0 green or nothing to do, 1 red, 3 flaky, 4 git failed, 75 locked.
+Exit codes: 0 green or nothing to do, 1 red, 3 flaky, 4 git failed,
+5 not proven (out of time), 75 locked.
 A timer example: configs/templates/mainline-ci.{service,timer}.example.
 
 POSIX only (fcntl). Stdlib only.
@@ -85,10 +93,16 @@ import time
 from pathlib import Path
 from typing import IO, Any
 
+sys.dont_write_bytecode = True  # none beside an installed script
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_local_runner as runner  # noqa: E402
+
 EXIT_RED = 1
 EXIT_FLAKY = 3
 EXIT_GIT = 4
+EXIT_UNPROVEN = 5
 EXIT_LOCKED = 75
+STEP_LISTS = ("failed", "flaky", "timed_out")  # the steps a record names, by what became of them
 DEFAULT_GATE = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve().with_name('ci-local.py')))} --json"
 
 
@@ -167,24 +181,32 @@ def step_names(steps: Any) -> list[str]:
             for s in (steps if isinstance(steps, list) else [steps])]
 
 
-def summarize(output: str) -> tuple[str, str | None, list[str], list[str]]:
-    """(one-line summary, and when the output is ci-local's JSON its verdict, the steps that
-    failed and the steps only a rerun passed)."""
+def summarize(output: str) -> tuple[str, str | None, dict[str, list[str]]]:
+    """(one-line summary, and when the output is ci-local's JSON its verdict and its steps by name:
+    those that failed, those only a rerun passed, and those only a time limit stopped)."""
     try:
         data = json.loads(output)
     except json.JSONDecodeError:
         data = None
     if isinstance(data, dict) and isinstance(data.get("verdict"), str):
         verdict = data["verdict"]
-        failed, flaky = step_names(data.get("failed")), step_names(data.get("flaky"))
-        if flaky and not failed:
+        entries = data.get("failed")
+        steps = entries if isinstance(entries, list) else []
+        slow = [s for s in steps if isinstance(s, dict) and s.get("time_limit_only")]
+        failed = step_names([s for s in steps if s not in slow] if slow else entries)
+        flaky, timed_out = step_names(data.get("flaky")), step_names(slow)
+        stopped = f"out of time, with no failed test shown: {', '.join(timed_out)}" if timed_out else ""
+        if stopped and not failed:
+            text = stopped
+        elif flaky and not failed:
             # The names come first: a commit status shows 140 characters.
             text = f"{len(flaky)} step{'s' * (len(flaky) > 1)} passed only on a second try: {', '.join(flaky)}"
         else:
             text = f"ci-local verdict {verdict}" + (f": {', '.join(failed)}" if failed else "")
-        return text[:300], verdict, failed, flaky
+            text += f"; {stopped}" if stopped else ""
+        return text[:300], verdict, {"failed": failed, "flaky": flaky, "timed_out": timed_out}
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
-    return (lines[-1] if lines else "(no output)")[:300], None, [], []
+    return (lines[-1] if lines else "(no output)")[:300], None, {}
 
 
 def run_gate(repo: Path, state: Path, sha: str, gate: str, timeout: int, role: str) -> dict[str, Any]:
@@ -201,30 +223,36 @@ def run_gate(repo: Path, state: Path, sha: str, gate: str, timeout: int, role: s
     log = logs / f"{sha[:8]}-{role}.log"
     started = time.monotonic()
     env = {**os.environ, "MAINLINE_CI_SHA": sha, "MAINLINE_CI_ROLE": role}
+    cut = False
     try:
         out = subprocess.run(["bash", "-c", gate], cwd=str(wt), env=env, capture_output=True,
                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         code, stdout, stderr = out.returncode, out.stdout, out.stderr
     except subprocess.TimeoutExpired as exc:
-        code = 124
-        stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = f"timed out after {timeout} s"
+        code, cut = 124, True
+        stdout, stderr = (part.decode(errors="replace") if isinstance(part, bytes) else (part or "")
+                          for part in (exc.stdout, exc.stderr))
+    summary, verdict, steps = summarize(stdout)
+    out_of_time = bool(steps.get("timed_out")) and not steps["failed"]
+    if cut:
+        summary = f"timed out after {timeout} s"
+        out_of_time = not runner.shows_failure(stdout + "\n" + stderr)
+        stderr = f"{stderr}\n{summary}".strip()
     log.write_text(stdout + ("\n--- stderr ---\n" + stderr if stderr else ""), encoding="utf-8")
-    summary, verdict, failed, flaky = summarize(stdout)
-    if code == 124 and stderr.startswith("timed out"):
-        summary = stderr
     # ci-local exits 2 when nothing failed but its verdict is partial, flaky or
     # none; the verdict says which, so exit 2 alone is not red. Read as red, a
     # flaky run was rerun and bisected, and a partial one on every tick.
     not_green_only = code == 2 and verdict in ("partial", "flaky")
     if (code != 0 and not not_green_only) or verdict in ("fail", "none"):
-        status = "red"
-    elif verdict == "flaky" or flaky:
+        # Out of time is no answer. Read as red, a suite that needs longer than its limit was red
+        # at every commit, and an innocent merge was named each time.
+        status = "unproven" if out_of_time else "red"
+    elif verdict == "flaky" or steps.get("flaky"):
         status = "flaky"
     else:
         status = "green"
     return {"sha": sha, "exit": code, "status": status, "summary": summary,
-            **{k: v for k, v in (("failed", failed), ("flaky", flaky)) if v},
+            **{k: v for k, v in steps.items() if v},
             "seconds": round(time.monotonic() - started, 1), "log": str(log)}
 
 
@@ -240,6 +268,11 @@ def passes(run: dict[str, Any], broken: set[str]) -> bool:
     later, innocent merge."""
     return run["status"] == "green" or (
         run["status"] == "flaky" and bool(broken and run.get("flaky")) and broken.isdisjoint(run["flaky"]))
+
+
+def not_proven(*runs: dict[str, Any]) -> str:
+    """Why these runs of the search give no answer; "" when each ran to its end."""
+    return "; ".join(f"{r['sha'][:12]} is not proven: {r['summary']}" for r in runs if r["status"] == "unproven")
 
 
 def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, Any] | None,
@@ -270,13 +303,15 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
         return finish("unbisected", f"{head[:12]} is the last green commit itself: the same tree passed "
                                     "before, so something outside the tree changed, or the gate flakes")
     broken = set(red.get("failed", []))
-    evidence = ("sha", "exit", "status", "failed", "flaky", "seconds", "log")
+    evidence = ("sha", "exit", "status", *STEP_LISTS, "seconds", "log")
     lo, hi = -1, len(commits) - 1  # commits[lo] (or the last green) passes, commits[hi] fails
     while hi - lo > 1 and len(out["probes"]) < args.max_probes:
         mid = (lo + hi) // 2
         probe = run_gate(repo, state, commits[mid], args.gate, args.timeout, "probe")
         out["probes"].append({k: probe[k] for k in evidence if k in probe})
         write_atomic(path, out)
+        if not_proven(probe):
+            return finish("unbisected", not_proven(probe))
         if passes(probe, broken):
             lo = mid
         else:
@@ -289,6 +324,8 @@ def bisect(repo: Path, state: Path, red: dict[str, Any], last_green: dict[str, A
         before = run_gate(repo, state, out["range"][0], args.gate, args.timeout, "confirm")
         after = run_gate(repo, state, commits[hi], args.gate, args.timeout, "confirm")
         out["confirm"] = [{k: r[k] for k in evidence if k in r} for r in (before, after)]
+        if not_proven(before, after):
+            return finish("unbisected", not_proven(before, after))
         # Red is not enough: it has to be the head's failure, or a merge is blamed for another one.
         shown = broken.intersection(after.get("failed", []))
         if after["status"] == "red" and broken and not shown:
@@ -397,7 +434,8 @@ def cmd_tick(args: argparse.Namespace) -> int:
         newest = history[-1] if history else None
         if newest and newest.get("tree") == tree:
             print(f"mainline-ci: tree of {sha[:12]} already tested ({newest.get('status')} at "
-                  f"{str(newest.get('head'))[:12]}); nothing to run")
+                  f"{str(newest.get('head'))[:12]}); nothing to run"
+                  + (". It has NO RESULT: a time limit stopped it" if newest.get("status") == "unproven" else ""))
             return 0
         started = now()
         forge.post(sha, "pending", f"testing {sha[:12]}")
@@ -406,19 +444,24 @@ def cmd_tick(args: argparse.Namespace) -> int:
         record: dict[str, Any] = {"kind": "mainline", "head": sha, "tree": tree, "branch": branch,
                                   "status": result["status"], "exit": result["exit"], "summary": result["summary"],
                                   "started": started, "ended": now(), "seconds": result["seconds"],
-                                  "log": result["log"], **{k: result[k] for k in ("failed", "flaky") if k in result}}
+                                  "log": result["log"], **{k: result[k] for k in STEP_LISTS if k in result}}
         if result["status"] == "red" and not args.no_rerun:
             rerun = run_gate(repo, state, sha, args.gate, args.timeout, "rerun")
-            record["rerun"] = {k: rerun[k] for k in ("exit", "status", "summary", "log", "flaky") if k in rerun}
-            if rerun["status"] != "red":
+            record["rerun"] = {k: rerun[k] for k in ("exit", "status", "summary", "log", "flaky", "timed_out") if k in rerun}
+            if rerun["status"] not in ("red", "unproven"):  # out of time takes nothing back
                 record["status"] = "flaky"
         record["ended"] = now()
         append_record(state, record)
-        print(f"mainline-ci: {sha[:12]} {record['status']}: {record['summary']}")
+        said = {"unproven": "not proven"}.get(record["status"], record["status"])
+        print(f"mainline-ci: {sha[:12]} {said}: {record['summary']}")
         pending = ""
         if record["status"] == "green":
             forge.post(sha, "success", f"green: {record['summary']}")
             return 0
+        if record["status"] == "unproven":
+            print("mainline-ci: this tree has no result: not green, nobody named, and not tried again until main moves")
+            forge.post(sha, "error", f"not proven: {record['summary']}")
+            return EXIT_UNPROVEN
         if record["status"] == "flaky":
             how = f"flaky (red, then {record['rerun']['status']} on the rerun)" if "rerun" in record else "flaky"
             print(f"mainline-ci: {how}: not green; no bisect")
@@ -484,7 +527,6 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def self_test() -> int:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import merge_then_test_cases as cases
 
     return cases.run_all(cases.MAINLINE_CASES, Path(__file__).resolve())
@@ -495,7 +537,8 @@ def main(argv: list[str] | None = None) -> int:
     if argv == ["--self-test"]:
         return self_test()
     ap = argparse.ArgumentParser(description="Post-merge runner: test each new main tree, bisect a red one.",
-                                 epilog="Exit: 0 green/nothing to do, 1 red, 3 flaky, 4 git failed, 75 locked.")
+                                 epilog="Exit: 0 green/nothing to do, 1 red, 3 flaky, 4 git failed, "
+                                        "5 not proven, 75 locked.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("tick", "status"):
         p = sub.add_parser(name)

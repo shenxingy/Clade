@@ -762,15 +762,17 @@ def mainline_ci_local_exit_2_follows_the_verdict(tmp: Path, script: Path) -> Non
     expect(_history(w)[-1].get("status") == "red", f"recorded red: {_history(w)[-1]}")
 
 
-def _report(verdict: str, *flaky: str, failed: str | tuple[str, ...] = ()) -> str:
-    """A gate that prints ci-local's JSON: `flaky` and `failed` name steps of the job Unit in ci.yml, or
-    in the workflow before the colon ("b.yml:test")."""
+def _report(verdict: str, *flaky: str, failed: str | tuple[str, ...] = (), slow: tuple[str, ...] = ()) -> str:
+    """A gate that prints ci-local's JSON: `flaky`, `failed` and `slow` name steps of the job Unit in ci.yml, or
+    in the workflow before the colon ("b.yml:test"). A `slow` one was stopped by its time limit and showed no failure."""
     def steps(names: tuple[str, ...]) -> list[dict[str, Any]]:
         return [{"job": "Unit", "workflow": workflow or "ci.yml", "step": step, "first_exit": 1}
                 for workflow, _, step in (n.rpartition(":") for n in names)]
 
     text = json.dumps({"verdict": verdict, "passed": ["Unit"], "flaky": steps(flaky),
-                       "failed": steps((failed,) if isinstance(failed, str) else failed)})
+                       "failed": [{**s, "exit_code": 1, "time_limit_only": False}
+                                  for s in steps((failed,) if isinstance(failed, str) else failed)]
+                       + [{**s, "exit_code": 124, "time_limit_only": True} for s in steps(slow)]})
     return f"echo {shlex.quote(text)}; exit {1 if verdict == 'fail' else 2}"
 
 
@@ -894,6 +896,84 @@ def mainline_the_pair_shows_the_heads_failure(tmp: Path, script: Path) -> None:
         _tick(w, script, runner, f'if [ "$MAINLINE_CI_ROLE" != confirm ]; then {head}; fi; [ -e new ] || {{ {before}; }}; {after}')
         red = _red(w, sha)
         expect((red["culprit"] or {}).get("sha") == (sha if named else None), f"{case}: culprit {named}: {red}")
+
+
+def mainline_a_time_limit_is_not_proven(tmp: Path, script: Path) -> None:
+    # A suite that needs longer than its limit was stopped at every commit, and an innocent merge was named each time.
+    slow = _report("fail", slow=("calls",))
+    for case, gate, extra in (("a step's limit", slow, ()),
+                              ("a step's limit beside a flaky step", _report("fail", "lint", slow=("calls",)), ()),
+                              ("the gate's own limit", "echo '..... [ 60%]'; exec sleep 60", ("--timeout", "2"))):
+        w = World(tmp / case.replace(" ", "-").replace("'", ""))
+        _forge(w)
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        merges = [w.merge_pr(n, {f"{n}.txt": "x\n"}) for n in (1, 2, 3)]
+        blockers = w.root / "blockers.md"
+        out = _tick(w, script, runner, f'echo run >> {shlex.quote(str(w.root / "runs"))}; {gate}',
+                    "--github-status", "mainline", "--blockers", str(blockers), *extra)
+        row = _history(w)[-1]
+        expect(out.returncode == 5 and row["status"] == "unproven", f"{case}: its own exit and status: {out.returncode} {row}")
+        expect(_runs(w.root) == 1 and "rerun" not in row, f"{case}: no second run, no search: {_runs(w.root)} {row}")
+        expect(not (w.root / "state" / "red").exists() and not blockers.exists(), f"{case}: nobody is named, no blocker")
+        expect("failed" not in row, f"{case}: nothing is recorded as failed: {row}")
+        last = _statuses(w, merges[-1])[-1]
+        expect(last.get("state") == "error" and "not proven" in last.get("description", ""), f"{case}: never green: {last}")
+        expect("not proven" in out.stdout and " red" not in out.stdout, f"{case}: told as it is: {out.stdout}")
+        if case != "the gate's own limit":
+            expect(row.get("timed_out") == ["Unit > calls (ci.yml)"] and "Unit > calls" in last["description"], f"{case}: {row} {last}")
+        status = json.loads(w.run(script, "status", "--repo", str(runner), "--state-dir", str(w.root / "state"), "--json").stdout)
+        expect(status["green"]["head"] == w.base and status["fell_back"], f"{case}: it is no fresh green: {status}")
+        again = _tick(w, script, runner, "echo ok")
+        expect(again.returncode == 0 and "NO RESULT" in again.stdout, f"{case}: the next tick says so: {again.stdout}")
+
+
+def mainline_a_failure_beside_a_time_limit_is_red(tmp: Path, script: Path) -> None:
+    w = World(tmp / "step")
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"BROKEN": "x"}, {"c": "3"}), 1)]
+    out = _tick(w, script, runner, f'if [ -e BROKEN ]; then {_report("fail", failed="build", slow=("calls",))}; fi; echo ok')
+    row, red = _history(w)[-1], _red(w, merges[-1])
+    expect(out.returncode == 1 and row["status"] == "red", f"the real failure keeps it red: {out.returncode} {row}")
+    expect(row["failed"] == ["Unit > build (ci.yml)"] and row["timed_out"] == ["Unit > calls (ci.yml)"], f"each in its own list: {row}")
+    expect((red["culprit"] or {}).get("sha") == merges[1], f"and it is traced: {red}")
+    # The gate's own limit, with a failed test in what it had printed by then.
+    w = World(tmp / "gate")
+    runner = w.clone("runner")
+    out = _tick(w, script, runner, "echo 'FAILED tests/test_a.py::test_b'; exec sleep 60", "--timeout", "2")
+    expect(out.returncode == 1 and _history(w)[-1]["status"] == "red", f"a failed test is a failure: {out.returncode} {out.stdout}")
+
+
+def mainline_a_time_limit_in_the_search_names_nobody(tmp: Path, script: Path) -> None:
+    # Red at the head for a real reason; at another commit the run is stopped by a limit. That run says neither
+    # that the commit is good nor that it is bad.
+    build, slow = _report("fail", failed="build"), _report("fail", slow=("calls",))
+    both = _report("fail", failed="build", slow=("calls",))
+    for case, role, where, at_head in (("a probe", "probe", "true", build), ("the commit before", "confirm", "[ ! -e BROKEN ]", build),
+                                       ("the merge itself", "confirm", "[ -e BROKEN ]", build),
+                                       ("a probe stopped where the head was too", "probe", "true", both)):
+        w = World(tmp / case.replace(" ", "-"))
+        runner = w.clone("runner")
+        expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+        merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"BROKEN": "x"}, {"c": "3"}, {"d": "4"}), 1)]
+        out = _tick(w, script, runner, f'if [ "$MAINLINE_CI_ROLE" = {role} ] && {where}; then {slow}; fi; '
+                                       f'if [ -e BROKEN ]; then {at_head}; fi; echo ok')
+        red = _red(w, merges[-1])
+        expect(out.returncode == 1 and red["culprit"] is None and red["classification"] == "unbisected", f"{case}: nobody is named: {red}")
+        expect("not proven" in red["reason"] and "Unit > calls" in red["reason"], f"{case}: the reason says why: {red['reason']}")
+
+
+def mainline_a_rerun_out_of_time_takes_no_red_back(tmp: Path, script: Path) -> None:
+    w = World(tmp)
+    runner = w.clone("runner")
+    expect(_tick(w, script, runner, "echo ok").returncode == 0, "the base is green")
+    merges = [w.merge_pr(n, f) for n, f in enumerate(({"a": "1"}, {"BROKEN": "x"}, {"c": "3"}), 1)]
+    out = _tick(w, script, runner, f'if [ "$MAINLINE_CI_ROLE" = rerun ]; then {_report("fail", slow=("calls",))}; fi; '
+                                   f'if [ -e BROKEN ]; then {_report("fail", failed="build")}; fi; echo ok')
+    row, red = _history(w)[-1], _red(w, merges[-1])
+    expect(out.returncode == 1 and row["status"] == "red" and row["rerun"]["status"] == "unproven", f"{out.returncode} {row}")
+    expect((red["culprit"] or {}).get("sha") == merges[1], f"the failure is traced: {red}")
 
 
 def mainline_odd_flaky_lists_leave_a_record(tmp: Path, script: Path) -> None:
@@ -1077,6 +1157,10 @@ MAINLINE_CASES: list[tuple[str, Case]] = [
     ("a flaky probe is not the break", mainline_a_flaky_probe_is_not_the_break),
     ("a break that flakes when probed is not passed over", mainline_the_break_itself_flakes),
     ("the pair shows the head's failure, not another", mainline_the_pair_shows_the_heads_failure),
+    ("a run stopped only by a time limit is not proven", mainline_a_time_limit_is_not_proven),
+    ("a failure beside a time limit is red", mainline_a_failure_beside_a_time_limit_is_red),
+    ("a time limit in the search names nobody", mainline_a_time_limit_in_the_search_names_nobody),
+    ("red, then a rerun out of time, stays red", mainline_a_rerun_out_of_time_takes_no_red_back),
     ("an odd flaky list leaves a record", mainline_odd_flaky_lists_leave_a_record),
     ("rewritten history is unbisected", mainline_rewritten_history_is_unbisected),
     ("a held lock exits 75", mainline_lock_held_exits_75),
