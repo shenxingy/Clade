@@ -85,6 +85,7 @@ FAILURES = {
 }
 OTHERS = {
     "pass": lambda i, t: f"  ✓ {i} {t}",
+    "passed, named after a failure": lambda i, t: f"tests/a.py::t{i}[AssertionError {t}] PASSED [ 15%]",
     "log": lambda i, t: f"log {i} {t}",
     "detail": lambda i, t: f"    → {i} {t}",
 }
@@ -242,8 +243,8 @@ MUTATIONS = [
      'return "\\n".join(filter(None, [note, "\\n".join(footer), "\\n".join(kept)]))'),
     ("colour codes left in", 'line = _ANSI.sub("", raw).rstrip()', 'line = raw.rstrip()'),
     ("the detail line under a failure ignored",
-     "if FAILURE_LINE.search(line) or (after_failure and FAILURE_DETAIL.match(line)):",
-     "if FAILURE_LINE.search(line):"),
+     "if failed or (after_failure and FAILURE_DETAIL.match(line)):", "if failed:"),
+    ("a passed test's name read as a failure", " and not PASSED_TEST.search(line)", ""),
     ("a detail line under a passing line listed",
      "        else:\n            after_failure = False", "        else:\n            pass"),
     ("the kept lines searched too",

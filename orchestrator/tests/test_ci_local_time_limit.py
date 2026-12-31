@@ -75,6 +75,19 @@ Test Case '-[ATests testB]' passed (0.123 seconds).
 3 × 4 tiles
 EOF
 sleep 40""", BASE, True),
+    "passed tests named after failures": (None, None, """cat <<'EOF'
+tests/a.py::test_undone[AssertionError not a failure] PASSED [ 15%]
+tests/a.py::test_told[AssertionError] SKIPPED (no Traceback (most recent call last) here) [ 16%]
+[gw1] [ 17%] PASSED tests/a.py::test_told[AssertionError]
+test_AssertionError_is_told (a.B) ... ok
+  ✓ throws an AssertionError (3 ms)
+ok 4 - throws an AssertionError
+--- PASS: TestAssertionError (0.00s)
+  Passed Core.Tests.Tells_AssertionError [1 s]
+EOF
+sleep 40""", BASE, True),
+    "an assertion under a passed test": (
+        None, None, "echo 'tests/a.py::a PASSED [ 1%]'; echo 'E   AssertionError: a::b PASSED'; sleep 40", BASE, False),
     "a failed test far above the tail": (None, None, "echo 'FAILED a'; seq 200; sleep 40", BASE, False),
     "failed, then ran out of time on its rerun": (
         None, None, "test -e again || { touch again; exit 1; }; sleep 40", BASE, False),
@@ -182,6 +195,12 @@ MUTATIONS = [
     ("a result at the end of its line", r"(?<!\b0 )\b(?:FAIL(?:ED)?|ERROR)(?:", r"(?<!\b0 )\b(?:NEVER)(?:", "a failed test, cargo"),
     ("a count of zero", r"(?<!\b0 )\b(?:FAIL", r"\b(?:FAIL", "an earlier suite passed"),
     ("pytest-xdist's line", r"\s+(?:FAILED|ERROR)\b", r"\s+(?:NEVER)\b", "a failed test, pytest-xdist"),
+    *[(f"a passed test, {what}", old, new, "passed tests named after failures") for what, old, new in (
+        ("its mark first", r"[✓✔]\s", r"[!]\s"), ("TAP", r"|ok \d", ""), ("go", r"|--- PASS\b", ""),
+        ("dotnet", r"|Passed\b)", ")"), ("pytest -v", r"^\S+::.*\s(?:PASSED", r"^\S+::.*\s(?:NEVER"),
+        ("a skip and its reason", r"(?: \(.*\))?(?:", "(?:"),
+        ("pytest-xdist", r"\s+(?:PASSED|SKIPPED", r"\s+(?:NEVER|SKIPPED"), ("unittest -v and cargo", r"|\.\.\. ok$", ""))],
+    ("a passed test's line only", r"|^\S+::.*\s(?:PASSED", r"|^.*::.*\s(?:PASSED", "an assertion under a passed test"),
     ("the first attempt's failure", "first_exit is None and not runner", "not runner",
      "failed, then ran out of time on its rerun"),
 ]

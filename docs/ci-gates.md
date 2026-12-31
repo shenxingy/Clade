@@ -159,7 +159,7 @@ jobs run at once load the host after the start. A step gets at least the
 workflow's own `timeout-minutes`: its own, else its job's (a `${{ }}` one counts
 as not written). `--timeout N` sets the limit outright, and then
 it never moves. A step the limit stopped, with no failed test in what it had
-printed, is told as **not proven**: the run stays `fail` with exit 1, and its
+printed (a passed one never counts, whatever its name), is told as **not proven**: the run stays `fail` with exit 1, and its
 entry under `failed` says `time_limit_only: true`. `mainline-ci.py` records a run
 where nothing else failed as `unproven` (exit 5), and neither bisects it nor names
 a merge. A fixed 900 s killed this repository's pytest step at load ~80

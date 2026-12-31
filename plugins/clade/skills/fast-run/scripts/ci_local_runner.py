@@ -905,6 +905,14 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # `not ok`; go's `--- FAIL`; and a Python assertion or traceback.
 FAILURE_LINE = re.compile(r"^\s*(?:[✗✕✖]|[×✘]\s|FAIL(?:ED)?\b|not ok\b|--- FAIL\b)"
                           r"|AssertionError|Traceback \(most recent call last\)")
+# A test that passed, whatever its name says: a suite about failures has names like
+# `test_undone[AssertionError not a failure]`. The mark or word comes first (Jest,
+# node, Vitest, Playwright; TAP; go; dotnet test), or the result last (pytest -v;
+# unittest -v and cargo), and pytest-xdist puts it before the name.
+PASSED_TEST = re.compile(r"^\s*(?:[✓✔]\s|ok \d|--- PASS\b|Passed\b)"
+                         r"|^\S+::.*\s(?:PASSED|SKIPPED|XFAIL|XPASS)(?: \(.*\))?(?:\s+\[\s*\d+%\])?$"
+                         r"|^\[gw\d+\]\s+\[\s*\d+%\]\s+(?:PASSED|SKIPPED|XFAIL|XPASS)\b"
+                         r"|\.\.\. ok$")
 # The detail line a shell suite prints under its ✗: `    → want='1' got='7'`.
 FAILURE_DETAIL = re.compile(r"^\s+→")
 FAILURE_LINES_SHOWN = 10
@@ -917,7 +925,8 @@ def failure_lines(lines: list[str]) -> list[str]:
     after_failure = False
     for raw in lines:
         line = _ANSI.sub("", raw).rstrip()
-        if FAILURE_LINE.search(line) or (after_failure and FAILURE_DETAIL.match(line)):
+        failed = FAILURE_LINE.search(line) and not PASSED_TEST.search(line)
+        if failed or (after_failure and FAILURE_DETAIL.match(line)):
             found.append(line[:FAILURE_LINE_CHARS])
             after_failure = True
         else:
