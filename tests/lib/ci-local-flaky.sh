@@ -332,7 +332,7 @@ ci_local_flaky_mutations() {
   mutation red "--timeout overriding the default" \
     'if args.timeout is not None:' 'if False:'
   mutation red "the flag named in a timeout failure" \
-    '+ " (--timeout N raises it)",' '+ "",'
+    '+ " (--timeout N raises it)")' '+ "")'
   mutation red "the default limit following the load (the call site)" \
     'follow_load=args.timeout is None)))' 'follow_load=False)))'
   mutation red "--timeout keeping its limit fixed" \
@@ -346,7 +346,7 @@ ci_local_flaky_mutations() {
     'self.seconds = max(self.seconds, default_step_timeout(*host_load())[0])' \
     'self.seconds = default_step_timeout(*host_load())[0]'
   mutation red "a raised limit named in its failure" \
-    'if limit.seconds > timeout else "")' 'if False else "")'
+    'if self.seconds > self.start else "")' 'if False else "")'
   mutation red "the line stating the step timeout" \
     '        print(f"step timeout {step_timeout} s' '        if False: print(f"step timeout {step_timeout} s'
   mutation red "step_timeout in the JSON" '"step_timeout": step_timeout,' ''

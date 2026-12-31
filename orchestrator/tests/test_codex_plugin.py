@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import re
@@ -309,6 +310,18 @@ def test_artifact_helpers_run_outside_clade_without_claude_install(tmp_path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     checks = {f["check"]: f["severity"] for f in json.loads(result.stdout)["findings"]}
     assert checks["source.spacing.grid"] == "WARN"
+
+
+def test_every_bundled_script_has_the_modules_it_starts_with() -> None:
+    """A module of ours that a bundled script imports at its top lies beside it, or the script cannot start."""
+    ours = {path.stem for path in (REPO_ROOT / "configs" / "scripts").glob("*.py")}
+    needs = {(script, name) for script in (PLUGIN_ROOT / "skills").glob("*/scripts/*.py")
+             for node in ast.parse(script.read_text(encoding="utf-8")).body if isinstance(node, (ast.Import, ast.ImportFrom))
+             for name in ([node.module] if isinstance(node, ast.ImportFrom) else [n.name for n in node.names]) if name in ours}
+    assert ("mainline-ci.py", "ci_local_runner") in {(script.name, name) for script, name in needs}
+    missing = [f"{script.relative_to(PLUGIN_ROOT)} needs {name}.py" for script, name in sorted(needs)
+               if not script.with_name(f"{name}.py").is_file()]
+    assert not missing, missing
 
 
 def test_fast_run_dispatcher_runs_from_the_plugin_without_a_clade_install(tmp_path) -> None:

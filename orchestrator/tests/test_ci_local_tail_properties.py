@@ -63,7 +63,7 @@ RUNNER = _load("clade_ci_local_tail_properties")
 
 # ─── Labelled output ──────────────────────────────────────────────────────────
 # Lower-case text cannot spell a failure shape: each shape needs an upper-case
-# word (FAIL, AssertionError, Traceback), a mark (✗ ✕ ✖) or `not ok` / `--- FAIL`
+# word (FAIL, AssertionError, Traceback), a mark (✗ ✕ ✖ × ✘) or `not ok` / `--- FAIL`
 # at the start of the line, and the text is never placed there.
 ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789 _-./:=()'中文"
 SHORT = st.text(alphabet=ALPHABET, max_size=40)
@@ -74,6 +74,8 @@ FAILURES = {
     "shell": lambda i, t: f"  ✗ {i} {t}",
     "jest": lambda i, t: f"  ✕ {i} {t}",
     "node": lambda i, t: f"  ✖ {i} {t}",
+    "vitest": lambda i, t: f"   × {i} {t}",
+    "playwright": lambda i, t: f"  ✘  {i} {t}",
     "fail": lambda i, t: f"FAIL: {i} {t}",
     "failed": lambda i, t: f"FAILED {i} {t}",
     "tap": lambda i, t: f"not ok {i} - {t}",

@@ -5,8 +5,8 @@
 #   loginctl enable-linger "$USER"     # so the timer runs while you are logged out
 # A tick on a tree already tested exits 0 at once; a red tree is tested once, bisected and
 # recorded under <git common dir>/clade-mainline/ (red/<sha8>.json, history.jsonl, latest.json).
-# Exit 1 (red) and 3 (flaky) leave the unit failed on purpose, so `systemctl --user --failed` shows
-# them; 75 means another tick holds the lock.
+# Exit 1 (red), 3 (flaky) and 5 (not proven: a time limit stopped it) leave the unit failed on
+# purpose, so `systemctl --user --failed` shows them; 75 means another tick holds the lock.
 # To show each result on the commit as a GitHub status too, add `--github-status mainline` to
 # ExecStart (any context name); it needs `gh` logged in with a token that may write commit statuses.
 [Unit]
@@ -21,7 +21,9 @@ Environment=REPO=%h/src/your-repo
 # Environment=MAINLINE_CI_GATE=./scripts/gate.sh
 ExecStart=/usr/bin/env python3 %h/.claude/scripts/mainline-ci.py tick --repo ${REPO} --blockers ${REPO}/.claude/blockers.md
 Nice=10
-# Covers the gate, its one rerun, up to --max-probes bisect runs and two more on the pair it ends on.
-TimeoutStartSec=4h
+# Covers the gate, its one rerun, up to --max-probes bisect runs and two more on the pair it ends on: ten runs
+# at most, so runs of up to 72 minutes. Raise it for longer ones (tick --timeout allows a run 3 h): a search this
+# limit cuts short names nobody, and that tree is not tried again.
+TimeoutStartSec=12h
 MemoryMax=8G
 SuccessExitStatus=75

@@ -70,7 +70,7 @@ It parses `.github/workflows/*.yml` and executes the same `run:` blocks, so it
 works on any repository and **cannot drift from CI by construction**. A
 hand-maintained "run these before committing" list is the thing that drifts:
 one such list in this toolkit was wrong twice, covering 4 of 7 gates and later
-7 of 11 plus 0 of 17 suites, both times looking authoritative.
+7 of 11 plus 0 of 17 suites.
 
 **Reading its output honestly.** Every job and step that did not run is listed
 as `not tested` with its reason (JSON `not_tested`), save actions known only to
@@ -119,16 +119,16 @@ their services exist) before reading a local run as a merge signal. Either
 exits 2 (a failure is 1); `--no-strict` exits 0.
 
 **A pass on rerun is FLAKY, not green.** A step that exits non-zero runs once
-more, with the same command, env and directory. Red again, it failed. Green the
-second time, the summary reads `FLAKY` and a line names each such step as
-`Job › Step (first exit N)`, with the first attempt's output above it; the JSON
-lists them under `flaky`. Its job does not count as failed, and the run is not
-green: the first failure is real and unexplained, so investigate it, and never
-read the rerun as the fix. A step that hit the step timeout is not rerun (a hang
-is not a flake, and a second wait doubles the cost). A run with an unproven lane
-as well reads `PARTIAL` and still lists the flaky steps. FLAKY exits 2 too
-(`--no-strict`: 0); `--no-rerun` makes the first failure final. The step timeout scales
-with load (900-3,600 s) and is printed; `--timeout N` sets it.
+more, same command, env and directory. Red again, it failed. Green the second
+time, the summary reads `FLAKY` (exit 2) and names each step as
+`Job › Step (first exit N)`, the first attempt's output above it; the JSON lists
+them under `flaky`. Its job does not count as failed, and the run is not green:
+the first failure is unexplained: investigate it; the rerun is no fix. A run
+with an unproven lane as well reads `PARTIAL` and lists the flaky steps.
+`--no-rerun` makes the first failure final. The step timeout scales with load
+(900-3,600 s), is at least the workflow's `timeout-minutes`, and `--timeout N`
+sets it. A step it stops is not rerun; with no failed test shown it is not
+proven (`time_limit_only`): not green, and no evidence against a commit.
 
 **Cross-platform work goes to the machine that has the platform.** A macOS job
 belongs on your Mac and a Windows job on your Windows box — over SSH or by
@@ -182,9 +182,9 @@ tested after it merges.
   new tree, re-runs a red one to tell a flake, bisects the first-parent
   merges since the last green record (log2 n runs, at most `--max-probes`)
   and names the culprit in `red/<sha8>.json` only if the pair it ends on
-  reproduces. Fix forward. A red main blocks no PR while
-  `mainline-ci.py status` finds a green record in its window (36 h by
-  default).
+  reproduces; a run a time limit stopped is `unproven`, never bisected. Fix
+  forward. A red main blocks no PR while `mainline-ci.py status` finds a green
+  record in its window (36 h by default).
 - **Select tests from the diff** (changed modules and their direct callers);
   a full run needs a stated reason. The mainline run is the backstop:
   `land-pr.py --allow-narrowed` lands a narrowed record only while main is

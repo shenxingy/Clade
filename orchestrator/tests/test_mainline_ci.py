@@ -52,6 +52,23 @@ def test_the_real_gates_flaky_step_is_named(tmp_path):
     assert (out.returncode, row["status"], row["flaky"]) == (3, "flaky", ["Unit > bot tests (ci.yml)"]), out.stdout + out.stderr
 
 
+def test_the_real_gates_time_limit_is_not_proven(tmp_path):
+    """ci-local.py itself behind the tick: a suite that needs longer than its limit, with no failed test in its dots."""
+    w = cases.World(tmp_path)
+    runner = w.clone("runner")
+    here = "macos-latest" if sys.platform == "darwin" else "ubuntu-latest"
+    (w.work / ".github" / "workflows").mkdir(parents=True)
+    w.merge_pr(1, {".github/workflows/ci.yml": (
+        "name: CI\non: [push]\njobs:\n"
+        f"  unit:\n    name: Unit\n    runs-on: {here}\n    steps:\n"
+        "      - name: calls\n        run: |\n          echo '......... [ 85%]'\n          exec sleep 60\n")})
+    gate = f"{sys.executable} {SCRIPT.with_name('ci-local.py')} --json --timeout 2"
+    out = w.run(SCRIPT, "tick", "--repo", str(runner), "--branch", "main", "--state-dir", str(tmp_path / "state"), "--gate", gate)
+    row = cases.json.loads((tmp_path / "state" / "latest.json").read_text())
+    assert (out.returncode, row["status"], row["timed_out"]) == (5, "unproven", ["Unit > calls (ci.yml)"]), out.stdout + out.stderr
+    assert "rerun" not in row and not (tmp_path / "state" / "red").exists(), row
+
+
 # ─── Every small history ─────────────────────────────────────────────────────
 
 def test_no_history_of_three_merges_blames_an_innocent_one(tmp_path, monkeypatch):

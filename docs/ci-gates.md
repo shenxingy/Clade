@@ -155,8 +155,14 @@ names each one as `Job › Step (first exit N)`, and the JSON lists it under
 the first failure final. The step timeout is 900 s scaled by the host's load per
 CPU (1x-4x, so 3,600 s at most). The run prints it at the start, then rechecks it
 every 30 s while a step runs, raising it with the load and never lowering it:
-jobs run at once load the host after the start. `--timeout N` sets it, and then
-it never moves. A fixed 900 s killed this repository's pytest step at load ~80
+jobs run at once load the host after the start. A step gets at least the
+workflow's own `timeout-minutes`: its own, else its job's (a `${{ }}` one counts
+as not written). `--timeout N` sets the limit outright, and then
+it never moves. A step the limit stopped, with no failed test in what it had
+printed, is told as **not proven**: the run stays `fail` with exit 1, and its
+entry under `failed` says `time_limit_only: true`. `mainline-ci.py` records a run
+where nothing else failed as `unproven` (exit 5), and neither bisects it nor names
+a merge. A fixed 900 s killed this repository's pytest step at load ~80
 on 32 cores, where it took 1,914 s. A run that is PARTIAL, FLAKY or NOTHING RAN
 exits 2 (a failure is 1); `--no-strict` exits 0 there, as every run did through
 the report-only week of 2026-11-06 to 11-13. This repository has no unproven
