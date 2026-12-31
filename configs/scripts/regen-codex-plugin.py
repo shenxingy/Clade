@@ -328,6 +328,11 @@ DECLARED_RESOURCES = {
             REPO_ROOT / "configs" / "scripts" / "mainline-ci.py",
             Path("scripts/mainline-ci.py"),
         ),
+        # mainline-ci.py imports it from beside itself.
+        (
+            REPO_ROOT / "configs" / "scripts" / "ci_local_runner.py",
+            Path("scripts/ci_local_runner.py"),
+        ),
         (
             REPO_ROOT / "configs" / "scripts" / "branch-sweep.py",
             Path("scripts/branch-sweep.py"),
