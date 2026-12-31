@@ -351,6 +351,16 @@ def test_a_blocked_background_session_needs_the_leader(fleet):
     assert "1 need you" in fleet.text()
 
 
+def test_a_background_session_without_a_record_says_when_it_started(fleet):
+    began = {"kind": "background", "state": "blocked", "startedAt": int((time.time() - 3 * 86400) * 1000)}
+    fleet.session("old", "", None, **began)
+    fleet.session("known", "", [said(300, "Which one?")], **began)
+    fleet.session("undated", "", None, **{**began, "startedAt": "?"})
+    old, known, undated = (fleet.one(name) for name in ("old", "known", "undated"))
+    assert (old["state"], old["minutes"], known["minutes"], undated["minutes"]) == ("blocked", 3 * 1440, 300, None)
+    assert ["since its start" in row["detail"] for row in (old, known, undated)] == [True, False, False]
+
+
 def test_a_session_that_calls_itself_finished_is_listed_apart(fleet):
     fleet.config(finished="ready to close")
     fleet.session("done", "idle", [said(2, "Finished: Ready to close.")])

@@ -9,6 +9,7 @@ semantic versioning。
 
 ### 变更
 
+- `agent-patrol.py` 对没有记录可读的后台会话，给出它的启动时间，并说明这一点。以前这一栏是空的，一个卡了几个月的会话看起来像是新的。
 - 通过的测试不再因为名字而被当作失败。`ci-local.py` 曾把 `tests/a.py::test_undone[AssertionError not a failure] PASSED` 这一行当成失败的测试，于是一次只是到时间被停掉的运行被报成失败，`mainline-ci.py` 还可能去找"肇事者"。现在，pytest、unittest、Jest、node、Vitest、Playwright、TAP、go、cargo 和 dotnet 报告测试通过的行都不再算作失败。本仓库四个较长的测试 job 写明了 `timeout-minutes: 30`：它们要跑 950 到 1,290 秒，而 `ci-local.py` 在空闲主机上到 900 秒就把它们停掉。
 - `ci-local.py` 现在给每个步骤的时间至少等于 workflow 自己写的 `timeout-minutes`（先看步骤的，没有再看 job 的）。以前它两个都不读，每个步骤到 900 秒就被停掉（主机负载高时最多 3,600 秒），所以在 hosted 上能跑完的测试套件在这里永远跑不完。写成 `${{ }}` 表达式的数字按没写处理；`--timeout N` 仍然直接决定上限，负载仍然只会把它调高。
 - 步骤因为到时间被停掉、而输出里没有失败的测试时，不再算作失败。`ci-local.py` 称它为"未证实"：整次运行仍是 `fail`、退出码 1，JSON 里那一条写着 `time_limit_only: true`。`mainline-ci.py` 把除此之外没有任何失败的运行记为 `unproven`，退出码是单独的 5：不算绿色，不重跑，不二分，不写 blocker，不点名任何人，发布的状态是 `error` 而不是 `success`。查找过程中有一次运行这样结束，查找就到此为止，不给出肇事合并；门禁自己的 `--timeout` 到时也一样。截至 2026-12-30 在一个仓库的合并后运行中实测：一个约 23 分钟的套件，workflow 允许 60 分钟，每次都在 900-1,278 秒被停掉。还留着的 13 份红色日志里都有这一条，其中 10 份没有别的失败，一个无辜的合并被点名十一次。能认出 pytest、unittest、cargo、go、Jest、node、Vitest、Playwright、dotnet test、XCTest 和 Swift Testing 在运行中打印的失败。示例 unit 给整次查找的时间从 4 小时改为 12 小时：套件拿到足够时间后，十次运行可能超过 4 小时，而被中途停掉的查找不点名任何人。
