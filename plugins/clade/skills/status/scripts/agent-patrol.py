@@ -500,9 +500,13 @@ def read_claude(entry: dict[str, Any], config: Path, options: argparse.Namespace
                   last_words=tail.last_words if tail else "", where=windows.get(int(entry.get("pid") or 0), ""))
     if entry.get("kind") == "background":
         state = str(entry.get("state") or entry.get("status") or "")
+        started = entry.get("startedAt")        # milliseconds
         row.since = tail.last_event if tail else None
         row.state = BLOCKED if state == "blocked" else WORKING if state in ("working", "busy") else UNKNOWN
         row.detail = f"background session, {state or 'no state given'}"
+        if row.since is None and isinstance(started, (int, float)):
+            row.since = started / 1000
+            row.detail += ", no record of it, so the time is since its start"
         return row
     row.state, row.since, row.detail = classify(str(entry.get("status") or ""), str(entry.get("waitingFor") or ""),
                                                 tail, now, options.quiet_min, options.finished_re)
