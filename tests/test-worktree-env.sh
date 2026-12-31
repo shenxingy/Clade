@@ -206,12 +206,14 @@ assert_contains "$OUT" "SUCCESS" "run 3: task still spawns and succeeds"
 assert_contains "$MARKER" "venv-symlink" "run 3: symlinks still applied after bootstrap failure"
 
 # ── Run 3b: a merged task leaves no checkpoints; one that merged nothing keeps them ──
-SHADOW_OF_1="$WTREPO/logs/claude-tasks/shadow/task-1.git"
-assert_contains "$(ls -d "$SHADOW_OF_1" 2>&1)" "$SHADOW_OF_1" "run 3b: a task that merged nothing keeps its checkpoints"
+KEPT_BEFORE=$(ls "$WTREPO/logs/claude-tasks/shadow")
+assert_contains "$KEPT_BEFORE" "task-1-" "run 3b: a task that merged nothing keeps its checkpoints"
 MARKER_FILE="$TMP/marker-3b"
+sleep 1   # runs are told apart by the second they start in
 OUT=$(WRITE_FILE=merged.txt run_parallel)
 assert_contains "$OUT" "Merged task 1 successfully" "run 3b: the task's work is merged"
-assert_contains "$(ls -d "$SHADOW_OF_1" 2>&1)" "No such file" "run 3b: and its checkpoints are removed"
+# Equal lists: this run's are gone, and task 1 of the runs before keeps its own.
+assert_eq "$KEPT_BEFORE" "$(ls "$WTREPO/logs/claude-tasks/shadow")" "run 3b: its checkpoints are removed, an earlier run's stay"
 
 # ── Run 4: concurrent tasks never race each other's worktree setup ──
 # Two git races lose a task here. A `git worktree add` reads every sibling's

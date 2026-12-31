@@ -81,7 +81,8 @@ MAIN_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 REPO_ROOT=$(git rev-parse --show-toplevel)
 REPO_NAME=$(basename "$REPO_ROOT")
 WORKTREE_BASE="${WORKTREE_BASE:-$(dirname "$REPO_ROOT")/.worktrees-${REPO_NAME}}"
-# Where the checkpoint hook keeps each task's per-write snapshots.
+# Where the checkpoint hook keeps each task's per-write snapshots, named by task and run
+# like the branch: a merge in this run must not remove an earlier run's failed task.
 SHADOW_BASE="${CLADE_WORKER_SHADOW_DIR_BASE:-$REPO_ROOT/$LOG_DIR/shadow}"
 
 # ─── Task parsing (shared with run-tasks.sh via run_tasks_common.sh) ─
@@ -415,7 +416,7 @@ run_task_in_worktree() {
   # commits, and it survives cleanup_worktree; a clean merge removes it.
   export_worker_task_id "$task_idx"
   export CLADE_WORKER_WORKTREE="$wt_dir"
-  export CLADE_WORKER_SHADOW_DIR="$SHADOW_BASE/task-${task_idx}.git"
+  export CLADE_WORKER_SHADOW_DIR="$SHADOW_BASE/task-${task_idx}-${TIMESTAMP}.git"
 
   local succeeded=false verified_after_timeout=false
   for attempt in $(seq 1 "$max_attempts"); do
@@ -504,7 +505,7 @@ merge_worktree() {
     echo "Merged task $task_idx successfully"
     cleanup_worktree "$task_idx"
     # Merged work needs no answer to "when did it go wrong". Every other task keeps its checkpoints.
-    local shadow="$SHADOW_BASE/task-${task_idx}.git"
+    local shadow="$SHADOW_BASE/task-${task_idx}-${TIMESTAMP}.git"
     [[ -d "$shadow" ]] && rm -rf -- "$shadow"
     return 0
   else

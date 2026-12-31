@@ -73,9 +73,11 @@ if [[ ! -d "$SHADOW" ]]; then
   # then writes no project file again. Without this every worker's shadow was a
   # full copy of the project; 117 of them in one repository came to 160 GiB
   # (measured 2026-12-30). What a snapshot adds, the shadow still writes itself.
-  # The price: a file version the worker had also put into that repository stays
+  # The price: what the worker had already put into that repository itself stays
   # readable only while git keeps it there — for good while a branch holds it,
-  # else until a gc past gc.pruneExpire (two weeks by default).
+  # else until a gc past gc.pruneExpire (two weeks by default). That can be one
+  # file version, or a whole step when one command wrote and committed; the
+  # steps before and after it stay readable.
   OBJECTS=$(clade_git -C "$WORKTREE" rev-parse --git-path objects 2>/dev/null)
   # Absolute: rev-parse answers relative to the worktree, and git would read a
   # relative entry against the shadow's own objects folder.
