@@ -123,8 +123,7 @@ ci_local_failure_lines_mutations() {
   mutation red "colour codes removed before a line is matched" \
     'line = _ANSI.sub("", raw).rstrip()' 'line = raw.rstrip()'
   mutation red "the detail line under a failure" \
-    'if FAILURE_LINE.search(line) or (after_failure and FAILURE_DETAIL.match(line)):' \
-    'if FAILURE_LINE.search(line):'
+    'if failed or (after_failure and FAILURE_DETAIL.match(line)):' 'if failed:'
   mutation red "only the lines above the tail being searched" \
     'found = failure_lines(every[:len(every) - len(kept)])' 'found = failure_lines(every)'
   mutation red "the cut of a long failure line" \
