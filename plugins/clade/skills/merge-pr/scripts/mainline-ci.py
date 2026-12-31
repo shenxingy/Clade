@@ -33,7 +33,8 @@ One tick:
      no failed test shown by then is `unproven`, exit 5: it says nothing about the
      commit. It is not green, and it is not red either: no rerun, no bisect, no
      blocker, nobody named, and like every tree it is not tried again. A real
-     failure beside it is red as ever.
+     failure beside it is red as ever. (ci-local --json prints at its end only, so
+     of a run that --timeout stopped nothing is seen, a failure neither.)
   4. Red: runs it once more. Nothing failed then: `flaky`, exit 3, no bisect: a
      failure nobody explained, never a culprit. Out of time then: still red.
   5. Still red: bisects the first-parent commits after the newest green record

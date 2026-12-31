@@ -58,6 +58,23 @@ STOPPED = {
     "a failed test, pytest-xdist": (None, None, "echo '[gw3] [ 12%] FAILED tests/test_a.py::test_b'; sleep 40", BASE, False),
     "a failed test, cargo": (None, None, "echo 'test parse::empty ... FAILED'; sleep 40", BASE, False),
     "a failed test, jest": (None, None, "echo '  ✕ adds (3 ms)'; sleep 40", BASE, False),
+    "a failed test, vitest": (None, None, "echo '   × adds 3ms'; sleep 40", BASE, False),
+    "a file with a failed test, vitest": (
+        None, None, "echo ' ❯ src/a.test.ts (3 tests | 1 failed | 1 skipped) 12ms'; sleep 40", BASE, False),
+    "a failed test, playwright": (None, None, "echo '  ✘  1 [chromium] › a.spec.ts:3:1 › adds (1.2s)'; sleep 40", BASE, False),
+    "a failed test, dotnet": (None, None, "echo '  Failed Core.Tests.Adds [< 1 ms]'; sleep 40", BASE, False),
+    "a failed test, xctest": (None, None, """echo "Test Case '-[ATests testB]' failed (0.123 seconds)."; sleep 40""", BASE, False),
+    "every runner's lines of a passing suite": (None, None, """cat <<'EOF'
+ ❯ src/a.test.ts (0/3)
+ ❯ src/b.test.ts (3 tests | 0 failed)
+ ✓ src/a.test.ts (3 tests | 2 skipped) 12ms
+  ✓  1 [chromium] › a.spec.ts:3:1 › a failed upload is told (1.2s)
+  Passed Core.Tests.Failed_login [1 s]
+Passed!  - Failed:     0, Passed:    12, Skipped:     0
+Test Case '-[ATests testB]' passed (0.123 seconds).
+3 × 4 tiles
+EOF
+sleep 40""", BASE, True),
     "a failed test far above the tail": (None, None, "echo 'FAILED a'; seq 200; sleep 40", BASE, False),
     "failed, then ran out of time on its rerun": (
         None, None, "test -e again || { touch again; exit 1; }; sleep 40", BASE, False),
@@ -155,7 +172,13 @@ MUTATIONS = [
     ("a plain number only", "text) else 0", "text) else 3600", "an expression is no number"),
     ("the failures shown before the stop", "not runner.shows_failure(out)", "True", "a failed test in bare dots"),
     ("a summary's failure lines", "bool(failure_lines(lines)) or any(", "any(", "a failed test, jest"),
-    ("the dots", r"[.sxXFE]*[FE][.sxXFE]*(?:", r"[.sxX]*[!][.sxX]*(?:", "an error in bare dots"),
+    ("Vitest's mark", r"[×✘]\s", r"[✘]\s", "a failed test, vitest"),
+    ("Playwright's mark", r"[×✘]\s", r"[×]\s", "a failed test, playwright"),
+    ("Vitest's line of a file", r"[1-9]\d* failed\b", r"[1-9]\d* never\b", "a file with a failed test, vitest"),
+    ("a file with no failed test", r"[1-9]\d* failed\b", r"\d+ failed\b", "every runner's lines of a passing suite"),
+    ("dotnet's line", r"^\s+Failed \S", r"^\s+Never \S", "a failed test, dotnet"),
+    ("XCTest's line", r"^Test Case '.*' failed", r"^Test Case '.*' never", "a failed test, xctest"),
+    ("the dots", r"[.sxX]*[FE][.sxXFE]*(?:", r"[.sxX]*[!][.sxX]*(?:", "an error in bare dots"),
     ("a result at the end of its line", r"(?<!\b0 )\b(?:FAIL(?:ED)?|ERROR)(?:", r"(?<!\b0 )\b(?:NEVER)(?:", "a failed test, cargo"),
     ("a count of zero", r"(?<!\b0 )\b(?:FAIL", r"\b(?:FAIL", "an earlier suite passed"),
     ("pytest-xdist's line", r"\s+(?:FAILED|ERROR)\b", r"\s+(?:NEVER)\b", "a failed test, pytest-xdist"),

@@ -900,10 +900,10 @@ def attempt(script: str, cwd: Path, env: dict[str, str],
 # the 40 it kept, and fast-run hands a worker only that tail. So the tail ends
 # with the lines above it that look like a failure, colour codes removed.
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-# The mark a shell suite (✗), Jest (✕) or node's test runner (✖) puts before a
-# failed case; FAIL or FAILED (pytest, unittest, go, a self-test); TAP's
+# The mark a shell suite (✗), Jest (✕), node's test runner (✖), Vitest (×) or
+# Playwright and Swift Testing (✘) puts before a failed case; FAIL or FAILED (pytest, unittest, go, a self-test); TAP's
 # `not ok`; go's `--- FAIL`; and a Python assertion or traceback.
-FAILURE_LINE = re.compile(r"^\s*(?:[✗✕✖]|FAIL(?:ED)?\b|not ok\b|--- FAIL\b)"
+FAILURE_LINE = re.compile(r"^\s*(?:[✗✕✖]|[×✘]\s|FAIL(?:ED)?\b|not ok\b|--- FAIL\b)"
                           r"|AssertionError|Traceback \(most recent call last\)")
 # The detail line a shell suite prints under its ✗: `    → want='1' got='7'`.
 FAILURE_DETAIL = re.compile(r"^\s+→")
@@ -928,11 +928,15 @@ def failure_lines(lines: list[str]) -> list[str]:
 # A failed test as runners print it while the suite still runs. FAILURE_LINE knows
 # the lines of a summary, and a suite its time limit stopped never got that far.
 # pytest's and unittest's dots with an F or E among them; then one line per test
-# with the result last (pytest -v, cargo, unittest -v), and pytest-xdist's.
+# with the result last (pytest -v, cargo, unittest -v), and pytest-xdist's; then
+# Vitest's line of a file, dotnet test's `  Failed A.B [1 s]` and XCTest's.
 _RUNNING_FAILURE = re.compile(
-    r"^(?:\S+\.py )?[.sxXFE]*[FE][.sxXFE]*(?:\s+\[\s*\d+%\])?$"
+    r"^(?:\S+\.py )?[.sxX]*[FE][.sxXFE]*(?:\s+\[\s*\d+%\])?$"
     r"|(?<!\b0 )\b(?:FAIL(?:ED)?|ERROR)(?:\s+\[\s*\d+%\])?$"
-    r"|^\[gw\d+\]\s+\[\s*\d+%\]\s+(?:FAILED|ERROR)\b")
+    r"|^\[gw\d+\]\s+\[\s*\d+%\]\s+(?:FAILED|ERROR)\b"
+    r"|^\s*❯ .*\|\s*[1-9]\d* failed\b"
+    r"|^\s+Failed \S.*\[[^\]]*\bm?s\]$"
+    r"|^Test Case '.*' failed \(")
 
 
 def shows_failure(output: str) -> bool:

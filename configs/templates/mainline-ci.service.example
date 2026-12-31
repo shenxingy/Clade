@@ -21,7 +21,8 @@ Environment=REPO=%h/src/your-repo
 # Environment=MAINLINE_CI_GATE=./scripts/gate.sh
 ExecStart=/usr/bin/env python3 %h/.claude/scripts/mainline-ci.py tick --repo ${REPO} --blockers ${REPO}/.claude/blockers.md
 Nice=10
-# Covers the gate, its one rerun, up to --max-probes bisect runs and two more on the pair it ends on.
-TimeoutStartSec=4h
+# Covers the gate, its one rerun, up to --max-probes bisect runs and two more on the pair it ends on: ten runs,
+# each as long as the slowest suite's own timeout-minutes allow. Stopped before its end, the search names nobody.
+TimeoutStartSec=12h
 MemoryMax=8G
 SuccessExitStatus=75
