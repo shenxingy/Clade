@@ -81,6 +81,9 @@ MAIN_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 REPO_ROOT=$(git rev-parse --show-toplevel)
 REPO_NAME=$(basename "$REPO_ROOT")
 WORKTREE_BASE="${WORKTREE_BASE:-$(dirname "$REPO_ROOT")/.worktrees-${REPO_NAME}}"
+# Where the checkpoint hook keeps each task's per-write snapshots, named by task and run
+# like the branch: a merge in this run must not remove an earlier run's failed task.
+SHADOW_BASE="${CLADE_WORKER_SHADOW_DIR_BASE:-$REPO_ROOT/$LOG_DIR/shadow}"
 
 # ─── Task parsing (shared with run-tasks.sh via run_tasks_common.sh) ─
 # is_new_format, get_task_field, get_task_model, get_task_retries,
@@ -410,10 +413,10 @@ run_task_in_worktree() {
   # worker's intermediate states, and "correct at call 14, wrong at 15" was
   # unrecoverable because the worktree is force-removed below. The shadow repo
   # lives OUTSIDE the worktree so its index never contends with the worker's own
-  # commits, and it survives cleanup_worktree.
+  # commits, and it survives cleanup_worktree; a clean merge removes it.
   export_worker_task_id "$task_idx"
   export CLADE_WORKER_WORKTREE="$wt_dir"
-  export CLADE_WORKER_SHADOW_DIR="${CLADE_WORKER_SHADOW_DIR_BASE:-$REPO_ROOT/$LOG_DIR/shadow}/task-${task_idx}.git"
+  export CLADE_WORKER_SHADOW_DIR="$SHADOW_BASE/task-${task_idx}-${TIMESTAMP}.git"
 
   local succeeded=false verified_after_timeout=false
   for attempt in $(seq 1 "$max_attempts"); do
@@ -501,6 +504,9 @@ merge_worktree() {
   if git merge --no-edit "$branch_name" 2>/dev/null; then
     echo "Merged task $task_idx successfully"
     cleanup_worktree "$task_idx"
+    # Merged work needs no answer to "when did it go wrong". Every other task keeps its checkpoints.
+    local shadow="$SHADOW_BASE/task-${task_idx}-${TIMESTAMP}.git"
+    [[ -d "$shadow" ]] && rm -rf -- "$shadow"
     return 0
   else
     echo "MERGE CONFLICT for task $task_idx — aborting merge, running serially"

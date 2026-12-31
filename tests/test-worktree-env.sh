@@ -134,6 +134,8 @@ cat > "$TMP/bin/claude" << 'EOF'
   [[ -L sub/node_modules ]] && echo "nm-symlink"
   [[ -f .marker-bootstrap ]] && echo "bootstrap-ran"
 } >> "$MARKER_FILE"
+mkdir -p "$CLADE_WORKER_SHADOW_DIR"   # stands for the checkpoint hook's repository
+[[ -n "${WRITE_FILE:-}" ]] && echo work > "$WRITE_FILE"
 cat > /dev/null
 exit 0
 EOF
@@ -202,6 +204,16 @@ MARKER=$(cat "$MARKER_FILE" 2>/dev/null || true)
 assert_contains "$OUT" "WARNING: Env bootstrap failed" "run 3: failed bootstrap warns"
 assert_contains "$OUT" "SUCCESS" "run 3: task still spawns and succeeds"
 assert_contains "$MARKER" "venv-symlink" "run 3: symlinks still applied after bootstrap failure"
+
+# ── Run 3b: a merged task leaves no checkpoints; one that merged nothing keeps them ──
+KEPT_BEFORE=$(ls "$WTREPO/logs/claude-tasks/shadow")
+assert_contains "$KEPT_BEFORE" "task-1-" "run 3b: a task that merged nothing keeps its checkpoints"
+MARKER_FILE="$TMP/marker-3b"
+sleep 1   # runs are told apart by the second they start in
+OUT=$(WRITE_FILE=merged.txt run_parallel)
+assert_contains "$OUT" "Merged task 1 successfully" "run 3b: the task's work is merged"
+# Equal lists: this run's are gone, and task 1 of the runs before keeps its own.
+assert_eq "$KEPT_BEFORE" "$(ls "$WTREPO/logs/claude-tasks/shadow")" "run 3b: its checkpoints are removed, an earlier run's stay"
 
 # ── Run 4: concurrent tasks never race each other's worktree setup ──
 # Two git races lose a task here. A `git worktree add` reads every sibling's

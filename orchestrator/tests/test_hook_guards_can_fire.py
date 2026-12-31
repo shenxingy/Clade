@@ -238,6 +238,12 @@ HOOK_SUITES: dict[str, dict] = {
              [('case "$SHADOW" in /*) ;; *) SHADOW="$PWD/$SHADOW" ;; esac', ":")]),
             ("a caller's repository variables dropped before any git call",
              [('unset $(clade_git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null', ":")]),
+            ("borrowing the objects the worktree's repository has",
+             [('> "$SHADOW/objects/info/alternates"', "> /dev/null")]),
+            ("the borrowed folder made absolute",
+             [('cd "$WORKTREE" 2>/dev/null && cd "$OBJECTS"', 'cd "$OBJECTS"')]),
+            ("the shadow made in the worktree's object format",
+             [('--object-format="$FORMAT" "$SHADOW"', '--object-format=sha1 "$SHADOW"')]),
         ],
     },
     "configs/hooks/pre-tool-guardian.sh": {

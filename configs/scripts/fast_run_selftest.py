@@ -819,6 +819,7 @@ def blocked_task_strands_only_its_dependents(root: Path) -> None:
     run_dir = w.start(w.plan([{"key": "a"}, {"key": "b"}, {"key": "c", "depends_on": ["b"]}]))
     e = w.run(run_dir)
     check(phases(e) == {"a": "merged", "b": "blocked", "c": "waiting"}, f"phases {phases(e)}")
+    check([p.name for p in (run_dir / "shadow").iterdir()] == ["b"], "a merged task kept its checkpoints, or a blocked one lost them")
     check("staging password" in (e.state["tasks"]["b"]["reason"] or ""), f"reason {e.state['tasks']['b']['reason']}")
     blockers = (run_dir / "blockers.md").read_text()
     check("- b (blocked)" in blockers and "fast-run.py unblock --run st-blocked --task b" in blockers,

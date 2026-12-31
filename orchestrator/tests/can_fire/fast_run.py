@@ -69,6 +69,8 @@ CLI = "configs/scripts/fast-run.py"
 
 MUTATIONS: dict[str, list[tuple[str, str, str]]] = {
     ENGINE: [
+        ("a merged task's checkpoints are removed with its worktree",
+         "                shutil.rmtree(shadow)\n", "                pass\n"),
         # What the feature is for.
         ("a task starts only once every dependency merged",
          'if t["phase"] == "waiting" and all(tasks[d]["phase"] == "merged" for d in self.spec(key).depends_on):',
@@ -561,6 +563,7 @@ NO_OP_CONTROLS: dict[str, list[tuple[str, str, str]]] = {
 # 2026-12-01). A new mutation needs an entry; its test names the scenario when it has none.
 ONLY: dict[str, dict[str, tuple[str, ...]]] = {
     ENGINE: {
+        "a merged task's checkpoints are removed with its worktree": ('blocked_task_strands_only_its_dependents',),
         'a task starts only once every dependency merged': ('unblock_adds_a_file_to_a_task',),
         'a merge only start_lands sees still queues its dependents before the run can finish': ('merge_seen_late_still_starts_its_dependents',),
         'the slots cap how many workers run at once': ('slots_cap_the_width',),

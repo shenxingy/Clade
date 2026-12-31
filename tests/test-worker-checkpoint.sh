@@ -303,6 +303,46 @@ assert_eq "$(xr_count "$XENV")" "3" "a caller's GIT_INDEX_FILE does not stop the
 assert_eq "$(cksum < "$XIDX")" "$XIDX_BEFORE" "nor make the hook write the worker's own index"
 git -C "$XWT" reset -q 2>/dev/null  # repair the index if that last case failed
 
+# ─── The shadow borrows the project's objects ───
+# Until 2026-12-30 the first snapshot wrote every tracked file again, so each
+# worker's shadow was a full copy of the project.
+section "worker-checkpoint: borrows the objects the worktree's repository has"
+
+BO="$TMP_ROOT/borrow"; mkdir -p "$BO"
+bo_snap() {  # $1 = worktree, $2 = shadow; run from outside the worktree, where a relative path means nothing
+  ( cd / && printf '{"tool_name":"Bash","tool_input":{}}' \
+      | CLADE_WORKER_SHADOW_DIR="$2" CLADE_WORKER_WORKTREE="$1" bash "$CK_HOOK" ) >/dev/null 2>&1
+}
+bo_own() { git --git-dir="$1" count-objects -v 2>/dev/null | awk '$1=="count:"||$1=="in-pack:"{n+=$2} END{print n+0}'; }
+bo_repo() {  # $1 = dir, rest = extra init arguments
+  local d="$1"; shift
+  git init -q "$@" "$d" && git -C "$d" config user.email t@e.com && git -C "$d" config user.name t \
+    && for i in 1 2 3 4 5 6 7 8 9; do echo "project file $i" > "$d/p$i.txt"; done \
+    && git -C "$d" add -A && git -C "$d" commit -q -m base
+}
+bo_repo "$BO/main" >/dev/null 2>&1
+git -C "$BO/main" worktree add -q --detach "$BO/linked" >/dev/null 2>&1
+for BO_KIND in main linked; do
+  echo "worker's file" > "$BO/$BO_KIND/new.txt"
+  bo_snap "$BO/$BO_KIND" "$BO/$BO_KIND.git"
+  # its own: the one new file, the tree that lists it, the commit
+  assert_eq "$(bo_own "$BO/$BO_KIND.git")" "3" "first snapshot of a $BO_KIND worktree writes only what the project lacks"
+  assert_eq "$(git --git-dir="$BO/$BO_KIND.git" show HEAD:p7.txt 2>/dev/null)" "project file 7" "and still reads every project file ($BO_KIND)"
+  assert_eq "$(git --git-dir="$BO/$BO_KIND.git" show HEAD:new.txt 2>/dev/null)" "worker's file" "and the worker's ($BO_KIND)"
+done
+git -C "$BO/main" worktree remove --force "$BO/linked" >/dev/null 2>&1
+if git --git-dir="$BO/linked.git" fsck --full >/dev/null 2>&1; then pass "the shadow stays whole after its worktree is removed"
+else fail "the shadow stays whole after its worktree is removed"; fi
+if bo_repo "$BO/s256" --object-format=sha256 >/dev/null 2>&1; then
+  echo "worker's file" > "$BO/s256/new.txt"; bo_snap "$BO/s256" "$BO/s256.git"
+  assert_eq "$(bo_own "$BO/s256.git")" "3" "a SHA-256 project is borrowed from as well"
+else
+  echo "  - SKIPPED: this git makes no SHA-256 repository, that case did not run"
+fi
+bo_repo "$BO/dies" >/dev/null 2>&1
+bo_snap "$BO/dies" "$BO/dies.git"; echo later > "$BO/dies/new.txt"; bo_snap "$BO/dies" "$BO/dies.git"
+assert_eq "$(git --git-dir="$BO/dies.git" rev-list --count HEAD 2>/dev/null)" "2" "later snapshots go on in the same shadow"
+
 # ─── Summary ─────────────────────────────────────────────────────────
 
 echo ""

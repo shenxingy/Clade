@@ -1247,6 +1247,14 @@ class Engine(basecheck.BaseCheck):
         wt = Path(t["worktree"])
         gitops.unlink_env(wt, t.get("env_links") or [])
         problems = gitops.remove_worktree(self.repo, wt, t["branch"], self.remote, self.env)
+        # The per-write checkpoints answer "when did it go wrong"; merged work has no such question.
+        # A blocked or failed task never comes here and keeps its own.
+        shadow = self.run_dir / "shadow" / t["key"]
+        if shadow.exists():
+            try:
+                shutil.rmtree(shadow)
+            except OSError as exc:
+                problems.append(f"checkpoints: {exc}")
         if problems:
             self.event(t["key"], "cleanup-warning", detail="; ".join(problems))
         t["worktree_removed"] = True
