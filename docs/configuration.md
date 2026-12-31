@@ -1071,7 +1071,9 @@ capped at 10/run. Killed mutants drop from the baseline automatically.
      condition plainly rather than around it.
    - `/generate-hook` emits this line for you to fill. A `<…>` or `{…}`
      placeholder left in it is refused.
-2. Add the hook definition to `configs/settings-hooks.json`
+2. Add the hook definition to `configs/settings-hooks.json`. When you take one
+   out, add its script to `retired_scripts` in `configs/other-hooks.jq`, so that
+   an install still removes it
 3. Run `bash tests/test-hook-provenance.sh`: it checks the line on every hook,
    and that every hook the settings wire is among those checked
 4. Run `./install.sh`

@@ -635,6 +635,11 @@ jobs:
       - name: Run uninstall tests
         run: bash tests/test-uninstall.sh
 
+      # configs/other-hooks.jq, the rule by which an install keeps and an
+      # uninstall leaves the hooks in settings.json that are not Clade's.
+      - name: Run other-hooks tests
+        run: bash tests/test-other-hooks.sh
+
       # pre-tool-guardian is the blast door for rm -rf / force-push / DROP, and
       # until now it had no suite here at all. It shipped two defects that a
       # test would have caught the day they landed: per-LINE rm matching blocked

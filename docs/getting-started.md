@@ -56,11 +56,11 @@ python3 configs/scripts/validate-skills.py configs/skills --quiet
 The installer writes framework files under `~/.claude/`, updates the managed
 Clade block in `~/.codex/AGENTS.md`, writes provider-neutral guidance to
 `~/.agents/AGENTS.md`, and adapts Kimi Code files when that runtime is detected.
-With `jq` present, it replaces the `hooks` and `statusLine` fields in
-`~/.claude/settings.json` (keeping a `statusLine.refreshInterval` you set, and
-setting 10 seconds otherwise), adds deny rules, and updates skill settings. Save
-your current configuration if you need to retain custom hooks or a status line;
-review `install.sh` before running it.
+With `jq` present, it puts Clade's hooks into `~/.claude/settings.json` and keeps
+every hook there that is not Clade's, replaces the `statusLine` field (keeping a
+`statusLine.refreshInterval` you set, and setting 10 seconds otherwise), adds
+deny rules, and updates skill settings. Save your current configuration if you
+need to retain a status line of your own; review `install.sh` before running it.
 
 Start a new Claude Code session in the project you want to work on. In agent chat, paste:
 `Use Clade verify to run one documented check in this repository. Report

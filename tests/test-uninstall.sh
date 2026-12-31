@@ -87,6 +87,18 @@ assert_eq "$(jq -c 'has("hooks"), has("statusLine"), .env.KEEP' "$H/.claude/sett
 assert_eq "$(mode_of "$H/.claude/settings.json")" "600" "a 0600 settings.json is still 0600"
 assert_eq "$(leftovers "$H")" "0" "no candidate file is left beside it"
 
+section "settings.json: the user's own hooks stay"
+H="$TMP_ROOT/own-hooks"
+new_home "$H"
+jq --slurpfile clade "$SRC_ROOT/configs/settings-hooks.json" '.hooks = $clade[0].hooks
+  | .hooks.Stop += [{hooks: [{type: "command", command: "bash /opt/mine/stop.sh"}]}]' \
+  "$H/.claude/settings.json" > "$TMP_ROOT/own-hooks.json" && cp "$TMP_ROOT/own-hooks.json" "$H/.claude/settings.json"
+rc=$(run_uninstall "$H" "$TMP_ROOT/own-hooks.log")
+assert_eq "$rc" "0" "uninstall exits 0"
+assert_eq "$(jq -c '.hooks, has("statusLine")' "$H/.claude/settings.json" | tr '\n' ' ')" \
+  '{"Stop":[{"hooks":[{"type":"command","command":"bash /opt/mine/stop.sh"}]}]} false ' "every hook of Clade's is gone, the user's is left"
+assert_contains "$(cat "$TMP_ROOT/own-hooks.log")" "Kept your own hooks: Stop" "the run says so"
+
 section "settings.json that is a link"
 H="$TMP_ROOT/linked"
 new_home "$H"
