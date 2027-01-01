@@ -21,11 +21,13 @@ def names_creation(command: str) -> bool:
     Only options and their values may stand between them. Every place counts, a
     here-document too, so this refuses a creation that is only quoted. The text is
     read three times: as the shell joins it, where "gh" and a word broken by a backslash
-    at the line end are whole; the same with each $(...) as one word, since it may be an
+    at the line end are whole; the same with each $(...) or <(...) as one word, since it may be an
     option's value; and with a space for each quote, where the words after VAR=" are seen.
     """
     joined = re.sub(r"[\"'\\]", "", re.sub(r"\\\r?\n", "", command))
-    one_word = re.sub(r"\$\([^()]*\)|`[^`]*`", "x", joined)
+    one_word = joined
+    for _ in range(5):  # the innermost brackets go first; nobody nests deeper
+        one_word = re.sub(r"\$?\([^()]*\)|`[^`]*`", "x", one_word)
     for text in (joined, one_word, re.sub(r"[\"'\\]", " ", command)):
         want, value = 0, False  # which word comes next, and may this one be an option's value?
         for word in re.findall(r"[^\s;&|()<>`]+|[;&|]", text):

@@ -55,6 +55,9 @@ REFUSED = {
     "with --repo": note("x", after="gh --repo x/y pr create --fill"),
     "with --repo=": note("x", after="gh --repo=x/y pr create --fill"),
     "with a repository another command names": note("x", after='gh -R "$(git config my.repo)" pr create --fill'),
+    "a repository named by a command in a command":
+        note("x", after='gh -R "me/$(basename $(git rev-parse --show-toplevel))" pr create --fill'),
+    "a repository read from <(...)": note("x", after="gh -R <(git config my.repo) pr create --fill"),
     "the same with backticks": note("x", after="gh -R `git config my.repo` pr create --fill"),
     "with an option after pr": note("x", after="gh pr -R x/y create --fill"),
     "over two lines": note("x", after="gh pr\ncreate"),
@@ -145,6 +148,9 @@ FAULTS = [
     ("a creation inside $(...) is seen", "(joined, one_word, ", "(one_word, ", ["a quote inside a word, in a subshell"]),
     ("the output of a command is one value", "(joined, one_word, ", "(joined, ",
      ["with a repository another command names", "the same with backticks"]),
+    ("a command in a command is one value too", "in range(5):", "in range(1):",
+     ["a repository named by a command in a command"]),
+    ("brackets without a dollar sign are one value too", r'r"\$?\(', r'r"\$\(', ["a repository read from <(...)"]),
     ("the text with its quotes as spaces", ', re.sub(r"[\\"\'\\\\]", " ", command)):', ",):", ["in a variable"]),
     ("brackets end a word", r"[^\s;&|()<>`]+", r"[^\s;&|]+", ["in a subshell"]),
     ("signs between commands end a word", r"[^\s;&|()<>`]+|[;&|]", r"[^\s()<>`]+", ["right after another command"]),
@@ -176,7 +182,7 @@ def test_without_a_guard_its_rows_go_wrong(what: str, text: str, instead: str, r
 
 def test_a_very_long_text_is_read_in_a_moment(checkout: Path) -> None:
     """The guardian waits for this script; a search that grows with the square would hang it."""
-    for part in ("gh -R x ", "gh pr -", "gh ", "\\\n", "' ", "$(", "`"):
+    for part in ("gh -R x ", "gh pr -", "gh ", "\\\n", "' ", "$(", "`", "(", ")"):
         command = note(part * (600_000 // len(part)))
         out = subprocess.run([sys.executable, "-BIS", str(SCRIPTS / GUARD), str(checkout)], input=command,
                              capture_output=True, text=True, env=ENV, timeout=30)
