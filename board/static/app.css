@@ -1,0 +1,411 @@
+/* The board's look: monochrome, square, no frames by default. The answer stands first,
+   everything has one left edge, and nothing travels. The accent only on the recommended answer; the verdict hues only
+   on a small mark, beside words that say the same. Sizes: 14 16 20 24, and 32 44 for a number that stands alone: only
+   there the pixel face. Space: the 4 px grid. A link has a line under it, a press has none, a fold has an arrow. */
+
+@font-face { font-family: "Geist Pixel"; src: url("/fonts/GeistPixel-Square.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Instrument Sans"; src: url("/fonts/InstrumentSans-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Instrument Sans"; src: url("/fonts/InstrumentSans-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --ours: #f4f4f6;
+  --read: #1c1c21; /* long texts: a little softer than a title */
+  --muted-foreground: #55555e;
+  --line: #c6c6ce;
+  --primary: #2b50d8;
+  --primary-foreground: #ffffff;
+  --good: #036c4e;
+  --review: #8a5a00;
+  --bad: #c81e1e;
+  --edge: color-mix(in srgb, var(--foreground) 50%, transparent);
+  --edge-quiet: color-mix(in srgb, var(--foreground) 25%, transparent);
+  --press: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --sans: "Instrument Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+  --pixel: "Geist Pixel", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bar: calc(56px + env(safe-area-inset-bottom));
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #040406;
+    --foreground: #ffffff;
+    --ours: #131317;
+    --read: rgb(255 255 255 / 0.86);
+    --muted-foreground: rgb(255 255 255 / 0.68);
+    --line: #3a3a44;
+    --primary: #3b63f5;
+    --good: #2dd4a8;
+    --review: #fbbf24;
+    --bad: #ff5c5c;
+  }
+}
+
+/* ─── Base ─── */
+
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; }
+html { overflow-anchor: none; scroll-padding: 24px 0 calc(var(--bar) + 24px); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  background: var(--background); color: var(--foreground);
+  font: 400 16px/1.625 var(--sans); font-variant-numeric: tabular-nums; text-autospace: normal; overflow-wrap: anywhere;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+h1, h2, h3, h4, b { font-weight: 600; }
+h1, h2 { font-size: 24px; line-height: 32px; }
+h3 { font-size: 20px; line-height: 28px; text-wrap: pretty; }
+h4 { font-size: 16px; line-height: 1.625; }
+[tabindex="-1"]:focus { outline: none; } /* the page led him there: the row says so with a bar */
+ul, ol { list-style: none; padding: 0; }
+a { color: inherit; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; }
+a:hover { text-decoration-color: currentColor; }
+/* The words of a link have the line, its arrow has none. */
+a:has(> .arrow) { text-decoration: none; }
+a:has(> .arrow):not(.btn) > .to { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; }
+a:has(> .arrow):not(.btn):hover > .to { text-decoration-color: currentColor; }
+button, input, textarea { font: inherit; color: inherit; border-radius: 0; }
+button, summary { cursor: pointer; touch-action: manipulation; }
+:where(a, button, input, textarea, summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
+.meta, .quiet, .fresh, .hint { color: var(--muted-foreground); }
+.meta, .fresh, .hint { font-size: 14px; line-height: 1.5; }
+.good { color: var(--good); }
+.bad { color: var(--bad); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; left: 16px; top: -80px; z-index: 3; padding: 8px 16px; background: var(--foreground); color: var(--background); }
+.skip:focus { top: 16px; }
+
+/* ─── Frame: phone first ─── */
+
+.page { max-width: 1184px; margin: 0 auto; padding: 16px 16px calc(var(--bar) + 32px); }
+.top { margin-bottom: 24px; }
+/* As high as one line of the sentence beside it, so that the second one has the whole width; a finger gets 48 px. */
+.top .jot { position: relative; float: right; min-height: 32px; margin-left: 16px; padding: 0 12px; font-size: 14px; text-decoration: none; }
+.jot::before { content: ""; position: absolute; inset: -8px 0; }
+.jot.here { visibility: hidden; } /* he is there; the sentence beside it does not move */
+.rest { margin-top: 4px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); text-wrap: pretty; }
+.offline { position: sticky; top: 0; z-index: 2; background: var(--background); border-bottom: 1px solid var(--line); }
+.offline .btn { flex: none; }
+.offline p { max-width: 1184px; margin: 0 auto; padding: 4px 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 14px; }
+.foot { margin-top: 48px; }
+.tabs {
+  position: fixed; inset: auto 0 0; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  background: var(--background); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
+}
+.tabs a {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-height: 56px; font-size: 14px; line-height: 20px; text-decoration: none; color: var(--muted-foreground);
+  transition: color 150ms, background-color 100ms;
+}
+.tabs a:hover, .tabs a[aria-current] { color: var(--foreground); }
+.tabs a[aria-current] { font-weight: 600; }
+.tabs a[aria-current]::before { content: ""; position: absolute; inset: -1px 16px auto; height: 2px; background: var(--foreground); }
+.tabs a:active { background: var(--press); }
+.tabs a:focus-visible { outline-offset: -4px; }
+.tabs .icon { width: 16px; height: 16px; fill: currentColor; }
+.tabs .count { position: absolute; top: 4px; left: calc(50% + 12px); font-size: 14px; font-weight: 600; line-height: 20px; color: var(--foreground); }
+
+.block { margin-top: 40px; }
+.view > h2 { margin-bottom: 4px; }
+.fresh.behind { color: var(--bad); }
+.whole { white-space: nowrap; }
+.empty { padding: 24px 0; color: var(--muted-foreground); }
+
+/* ─── Controls ─── */
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 16px;
+  background: var(--background); border: 1px solid var(--edge-quiet); text-align: center; line-height: 1.4;
+  transition: background-color 100ms, border-color 150ms, color 150ms, opacity 150ms;
+}
+.btn:hover { border-color: var(--edge); }
+.btn:active { background: color-mix(in srgb, var(--foreground) 10%, var(--background)); }
+.btn small { font-size: 14px; }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); font-weight: 600; }
+.btn.primary small { font-weight: 400; }
+.btn.primary:hover { border-color: var(--foreground); }
+.btn.primary:active { opacity: 0.8; }
+.btn.chosen { background: var(--foreground); border-color: var(--foreground); color: var(--background); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.primary:disabled:not(.chosen) { opacity: 1; background: var(--ours); border-color: var(--edge-quiet); color: var(--muted-foreground); } /* a washed blue looks broken */
+.btn.chosen:disabled { opacity: 1; }
+.btn.ghost { background: none; border-color: transparent; color: var(--muted-foreground); }
+.btn.ghost:hover { color: var(--foreground); background: var(--ours); }
+.btn.ghost:active { background: var(--press); }
+.more { display: block; width: 100%; min-height: 44px; margin-top: 16px; background: none; border: 1px solid var(--edge-quiet); transition: border-color 150ms, background-color 100ms; }
+.more:hover { border-color: var(--edge); }
+.more:active { background: var(--press); }
+textarea, input[type="search"] { display: block; width: 100%; min-height: 44px; padding: 8px 12px; background: var(--background); border: 1px solid var(--edge); }
+textarea { resize: none; overflow: hidden; line-height: 1.625; field-sizing: content; }
+textarea:read-only { color: var(--muted-foreground); }
+textarea:focus-visible, input:focus-visible { outline-offset: -1px; border-color: var(--foreground); }
+
+/* ─── 需要你 ─── */
+
+/* What waits, by its titles, each whole: small, so that the first question stands on the first screen. */
+.toc { margin-bottom: 32px; }
+.toc li { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px; align-items: baseline; } /* the word stands on the first line of its title */
+.toc .when { font-size: 14px; color: var(--muted-foreground); }
+.toc a { display: flex; align-items: center; min-height: 44px; padding: 4px 0; font-size: 16px; line-height: 24px; text-decoration: none; }
+.toc a > span { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; }
+.toc a:hover > span { text-decoration-color: currentColor; }
+.toc a:active { background: var(--press); }
+.toc .over a { color: var(--muted-foreground); }
+.cards > li { scroll-margin-top: 16px; }
+.cards > li + li { margin-top: 40px; }
+.card + .card, .saved + .card, .card + .saved { padding-top: 40px; scroll-margin-top: -16px; border-top: 1px solid var(--line); } /* its own air is enough when he goes to it */
+.group h3 { font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+.group h3 .px { font-weight: 400; }
+.group + .card, .group + .saved { margin-top: 12px; }
+.first { margin-bottom: 12px; font-weight: 600; }
+.top-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+.top-line + h3 { margin-top: 4px; }
+.no { white-space: nowrap; }
+.due, .hand { font-weight: 600; color: var(--foreground); }
+.gone .due { font-weight: 400; color: var(--muted-foreground); text-decoration: line-through; }
+.head dl { margin-top: 12px; }
+.body dl { margin-top: 24px; }
+dl { display: grid; gap: 16px; }
+dt { display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+/* Quiet beside its heading, and never part of the words he copies. On a phone a finger gets 44 px without moving a line. */
+.ask { position: relative; flex: none; padding: 0; background: none; border: 0; font-size: 14px; line-height: 20px; color: var(--muted-foreground); -webkit-user-select: none; user-select: none; transition: color 150ms; }
+.ask::before { content: ""; position: absolute; inset: -20px -8px -4px; } /* the free space is above it, below stands the text */
+.ask:hover { color: var(--foreground); }
+.ask:active { background: var(--press); }
+.long > .ask { display: block; margin: 20px 0 4px auto; } /* the line that shuts the fold keeps all of its height */
+.gone .ask { visibility: hidden; }
+dd { padding: 0; color: var(--read); white-space: pre-line; }
+.links { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; font-size: 14px; }
+.links a { display: inline-flex; align-items: center; min-height: 44px; }
+.ours .links a:has(> .arrow) { display: inline-block; } /* the arrow follows the last word, also of a title in two lines */
+.body .links { margin-top: 8px; }
+.panel { margin-top: 20px; } /* on the page itself: his answers need no box around them */
+.panel label { display: block; margin-bottom: 4px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+.panel > .options { margin-bottom: 16px; }
+.panel .plain { list-style: square; padding-left: 20px; }
+.options { display: flex; flex-wrap: wrap; gap: 8px; }
+.options .btn { flex: 1 1 auto; }
+.options.tall .btn { flex-basis: 100%; } /* on a phone, one long answer gives each a line of its own */
+.panel > .options .btn.primary { flex-basis: 100%; }
+.send { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.send > :not([hidden]):not(:empty) { margin-top: 8px; }
+.keys { display: none; font-size: 14px; line-height: 1.5; color: var(--muted-foreground); white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .btn:not([hidden]) + .keys { display: inline; } }
+.status:not(:empty), .nudge { margin-top: 12px; }
+/* A press that did not count, said where nothing has to move for it. It lies over a text box: with the box's own
+   ground and edge the two would look like one shape. The edge shows where the system sets the colours. */
+.toast { position: fixed; z-index: 3; width: max-content; max-width: min(560px, 100vw - 32px); padding: 12px 16px; background: var(--foreground); color: var(--background); border: 1px solid transparent; }
+.nudge { color: var(--review); }
+.notice + .notice { margin-top: 12px; }
+.row .notice { margin-top: 8px; }
+.busy { display: flex; align-items: center; gap: 12px; }
+.notice { display: grid; gap: 12px; justify-items: start; }
+.loader { display: inline-flex; gap: 4px; }
+.loader i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: blink 900ms infinite; }
+.loader i:nth-child(2) { animation-delay: 150ms; }
+.loader i:nth-child(3) { animation-delay: 300ms; }
+@keyframes blink { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+.saved .line { animation: arrive 200ms ease-out; }
+.saved .line > div { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 16px; }
+.saved .line .what { font-size: 14px; color: var(--muted-foreground); }
+.saved .line p { grid-column: 1; }
+.saved .line .btn { justify-self: start; }
+.saved .line [data-act="change"] { grid-area: 1 / 2 / span 2 / 3; }
+@keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+
+/* A note that waits for his words, behind the questions: what we ask leads, what he wrote is quiet. */
+#cards:not(:empty) + #asks:not(:empty) { margin-top: 40px; }
+.note .q { color: var(--read); }
+.note .q.brief { font-size: 20px; line-height: 28px; font-weight: 600; color: var(--foreground); }
+.note .yours { margin-top: 12px; font-size: 16px; line-height: 1.625; }
+
+/* ─── Notes ─── */
+
+::placeholder { color: var(--muted-foreground); opacity: 1; }
+.pile textarea { min-height: 80px; max-height: 45vh; max-height: 45svh; overflow: auto; }
+.pile { margin: 12px 0 24px; }
+.pile .count { font-size: 14px; }
+.sum p { text-wrap: pretty; } /* no word alone on the last line */
+/* One line, always there: what waits for him, and the way to the next of it. */
+.waits { min-height: 44px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+.waits > span { display: flex; align-items: center; justify-content: space-between; gap: 0 16px; min-height: 44px; }
+.waits b { color: var(--foreground); }
+.waits .n + .n { margin-left: 12px; }
+.waits .go { flex: none; display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; color: var(--foreground); white-space: pre; }
+/* Where a link or a key has led him: a bar beside the row, for as long as he is there. */
+.cards > li, #decided > li, .rows.notes > li { position: relative; }
+:is(.cards, .rows) > li:has([tabindex="-1"]:not(.status):focus)::before { content: ""; position: absolute; inset: 16px auto 16px -12px; width: 2px; background: var(--foreground); }
+.note .top-line { flex-wrap: nowrap; justify-content: space-between; }
+.at { font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+.at::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 1px solid var(--edge); border-radius: 50%; }
+.note .at { flex: none; }
+.note .at:is([data-is="ask"], [data-is="pick"], [data-is="news"]) { font-weight: 600; color: var(--foreground); }
+.note .at[data-is="ask"]::before, .note .at[data-is="pick"]::before { border-color: var(--review); background: var(--review); }
+.note .at[data-is="news"]::before { border-color: var(--foreground); background: var(--foreground); }
+.note .at[data-is="doing"]::before { border-color: var(--foreground); background: linear-gradient(90deg, var(--foreground) 50%, transparent 50%) border-box; }
+.note .meta a, .note .stand a, .pile .good a { position: relative; } /* a number in a sentence: a finger gets 44 px without moving a line */
+.note .meta a::before, .note .stand a::before, .pile .good a::before { content: ""; position: absolute; inset: -14px -2px; }
+.note .what { margin-top: 4px; white-space: pre-line; }
+.note .short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.note .told[open] > summary > .begin { display: none; }
+.note .told > summary > .open { display: block; min-height: 44px; padding-top: 8px; font-size: 14px; }
+.note .told > summary > .begin { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.note .told:not([open], .before, .all) > summary > .open { margin-bottom: -12px; } /* a finger keeps its 44 px, the eye sees the usual gap */
+.note .before > summary { margin: -12px 0; }
+.talk { display: grid; gap: 12px; margin-top: 12px; }
+.talk .said, .before > .said { margin: 0; }
+.talk .said blockquote { margin-top: 4px; }
+.ours { padding: 12px 16px; background: var(--ours); }
+.ours .words { margin-top: 4px; color: var(--read); white-space: pre-line; }
+.ours .links a { padding: 12px 0; } /* a title of several lines keeps its distance too */
+.ours .links:last-child { margin-bottom: -12px; }
+.before > * + * { margin-top: 12px; }
+.stand { margin-top: 12px; font-size: 14px; line-height: 1.5; }
+.note > .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 4px; font-size: 14px; }
+.note > .acts > .ghost:first-child { margin-left: -17px; }
+.note > .acts > a { text-decoration: none; }
+.note > .acts > .ghost:not([data-act="drop"]) { color: var(--foreground); }
+.note > .acts:has(> .btn:not(.ghost)) { margin-bottom: 12px; } /* plain words carry their air inside, a frame does not */
+.news > .acts { margin-top: 12px; } /* a frame under a filled block */
+.note.over .what, .note.over .stand { color: var(--muted-foreground); }
+.cards.notes > .note + .note, .cards.notes > .group + .note { margin-top: 0; }
+.cards.notes > .note { padding: 16px 0 8px; }
+.cards.notes > .note + .note { border-top: 1px solid var(--line); }
+
+/* ─── Lists ─── */
+
+.rows > li { padding: 12px 0; }
+.rows > li + li { border-top: 1px solid var(--line); }
+.row h3 { font-size: 16px; line-height: 26px; }
+#decided h3 { font-weight: 400; color: var(--muted-foreground); }
+.row .meta { margin-top: 4px; }
+.row .meta.links { margin: 0; }
+blockquote { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid color-mix(in srgb, var(--foreground) 40%, transparent); white-space: pre-line; }
+.said { margin-top: 12px; }
+.said blockquote { margin-top: 4px; }
+.told > summary { display: block; min-height: 44px; list-style: none; }
+.told > summary > blockquote + .open { display: block; padding: 4px 0; }
+.told > summary.meta { display: flex; align-items: center; gap: 12px; }
+.told[open] > summary > blockquote { display: none; }
+.told > summary .open { font-size: 14px; white-space: nowrap; }
+.told:not([open]) > summary .shut, .told[open] > summary .open:not(.shut) { display: none; }
+.pick { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.pick .meta:empty { display: none; }
+.pick b { font-size: 14px; }
+.pick .meta, .state .meta { margin: 0; }
+.state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 8px; font-size: 14px; }
+.mark { width: 8px; height: 8px; border: 1px solid var(--foreground); }
+.taken .mark, .started .mark { background: linear-gradient(90deg, var(--foreground) 50%, transparent 50%) border-box; }
+.done .mark, .way.finished .mark { background: var(--foreground); }
+.dropped .mark { border: 0; background: linear-gradient(45deg, transparent 43%, var(--edge) 43% 57%, transparent 57%), linear-gradient(-45deg, transparent 43%, var(--edge) 43% 57%, transparent 57%); }
+.after { margin-top: 4px; }
+.acts > div { display: flex; margin: 0 0 -8px -17px; font-size: 14px; }
+.filter { margin-top: 16px; }
+.filter label { display: block; margin-bottom: 4px; font-size: 14px; color: var(--muted-foreground); }
+
+/* ─── 正在做 ─── */
+
+.dots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--foreground); }
+.dots .stuck { background: var(--bad); }
+.dots .asks { background: var(--review); }
+.dots .idle, .dots .resting, .dots .finished { background: none; border: 1px solid var(--edge); }
+.dots .resting, .dots .finished { opacity: 0.6; }
+.title b { margin-right: 6px; }
+.title .px, .block h3 .px { font-weight: 400; color: var(--muted-foreground); }
+.title.stuck b { color: var(--bad); }
+.title.asks b { color: var(--review); }
+.block > h3 + .rows > li:first-child { padding-top: 8px; }
+.why { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--bad); }
+.asks .why { border-color: var(--review); }
+.resting .why { border-color: var(--edge); }
+.why.his { border-color: var(--review); }
+.why.his a { display: inline-block; padding: 12px 0; }
+.source.screen { white-space: pre-wrap; overflow-wrap: anywhere; }
+.row summary:not(.told > :not(.meta)) { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; margin: 0 0 -12px; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.open { color: var(--muted-foreground); }
+.open::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.open.shut::after { margin-bottom: 0; transform: rotate(225deg); }
+summary:hover .open { color: var(--foreground); }
+.source { margin-top: 12px; padding: 12px; background: var(--ours); }
+.fold { margin-top: 16px; }
+.fold > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; list-style: none; }
+.fold > summary { font-size: 20px; font-weight: 600; }
+.fold.long { margin-top: 12px; }
+.long > summary { font-size: 16px; }
+.long > p { padding-bottom: 8px; color: var(--read); white-space: pre-line; }
+.fold > summary::after { content: ""; flex: none; width: 8px; height: 8px; margin: 0 4px 4px auto; border: solid var(--foreground); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform 200ms; }
+.fold[open] > summary::after { transform: translateY(4px) rotate(225deg); }
+
+/* ─── 接下来 ─── */
+
+.way { display: grid; gap: 4px; }
+.way .state { margin: 0; align-self: start; min-height: 26px; }
+
+/* ─── The short forms beside 需要你 ─── */
+
+.side { display: none; }
+.brief + .brief { margin-top: 32px; }
+.brief .dots { margin-top: 12px; }
+.counts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
+.block > h3 + .quiet { margin-top: 4px; }
+.brief .rows > li { padding: 12px 0; }
+.brief .rows .say { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.go { gap: 4px; display: inline-flex; align-items: center; min-height: 44px; }
+
+/* ─── Tablet and desktop ─── */
+
+@media (max-width: 719.98px) {
+  /* On the other parts their own title leads, and what waits is one quiet line. The tabs stand at the foot: they do not move. */
+  body:not([data-at="need"]) .rest { position: absolute; clip-path: inset(50%); pointer-events: none; } /* still read out */
+  body:not([data-at="need"]) h1 { font-size: 14px; font-weight: 400; color: var(--muted-foreground); }
+  body:not([data-at="need"]) .top { margin-bottom: 8px; }
+  #next { margin-top: 16px; }
+  .toc { margin-bottom: 24px; }
+  .toc a { font-size: 15px; line-height: 22px; } /* whole titles, and still the first answer in the first window */
+}
+@media (min-width: 720px) {
+  html { scroll-padding: 24px 0; }
+  .page { padding: 32px 32px 64px; }
+  .offline p { padding: 4px 32px; }
+  .top { margin-bottom: 12px; }
+  .tabs { position: static; display: flex; gap: 28px; border: 0; border-bottom: 1px solid var(--line); padding: 0; margin-bottom: 32px; }
+  .tabs a { flex-direction: row; gap: 8px; min-height: 44px; }
+  .tabs a[aria-current]::before { inset: auto 0 -1px; }
+  .tabs .icon { display: none; } /* one pixel for each dot: grey noise beside a word that says it */
+  .tabs .count { position: static; }
+  .view > h2 { position: absolute; clip-path: inset(50%); pointer-events: none; } /* the tab above it says it */
+  .panel > .options .btn, .panel > .options .btn.primary { flex: 0 1 auto; }
+  .notice .options .btn { flex: 0 1 auto; }
+  .ask::before { inset: -4px -8px; }
+  #decided > li > div:first-child { padding-right: 144px; }
+  #decided .acts { position: absolute; top: 4px; right: -16px; }
+  .more { width: auto; padding: 0 24px; }
+  /* A note on which nobody has written yet: his words, and what he can press at the right of them. */
+  .note.plain { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+  .cards.notes > .note.plain { padding-bottom: 16px; }
+  .note.plain > div:first-child, .note.plain > div:first-child > div { display: contents; }
+  .note.plain :is(.top-line, .stand, .talk), .note.plain > :is(.status, .slot) { grid-column: 1 / -1; }
+  .note.plain > div:first-child .what { grid-column: 1; }
+  .note.plain > .acts { grid-area: 2 / 2; align-self: start; flex-wrap: nowrap; margin: -5px -17px -9px 0; } /* 44 px high, in the middle of the first line of his words */
+  .note.plain > .acts > .ghost:first-child { margin-left: 0; }
+  .way { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; }
+  .lead, #notes, #doing, #next { max-width: 720px; }
+}
+@media (min-width: 1080px) {
+  /* Every part has the same two columns: what he reads, and beside it what stays in sight. */
+  #doing { max-width: none; }
+  .overview, #notes, #doing > div, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
+  .side { display: block; position: sticky; align-self: start; }
+  #notes > .pile, #doing .sum { grid-area: 1 / 2; position: sticky; top: 24px; align-self: start; margin-top: 0; }
+  #notes > .list, #doing .list { grid-area: 1 / 1; min-width: 0; }
+  #doing .list > .block:first-child, #next > .block { margin-top: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+@media (forced-colors: active) {
+  .dots i, .mark { forced-color-adjust: none; }
+}

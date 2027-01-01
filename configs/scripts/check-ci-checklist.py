@@ -75,6 +75,8 @@ ARTEFACT_PATTERNS = (
     # package.json script, so the word `eslint` never appears in ci.yml and a
     # pattern on it would match nothing — the ruff blind spot again.
     re.compile(r"(npm run lint)"),
+    # The board job. `pytest` alone is the identity of another suite above.
+    re.compile(r"(pytest board)/tests\b"),
 )
 
 # ARTEFACT_PATTERNS is an ALLOWLIST, and that is this check's own blind spot:

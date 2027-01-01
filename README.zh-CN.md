@@ -153,6 +153,7 @@ python3 configs/scripts/check-layers.py
 | [`plugins/clade/`](plugins/clade/) | Codex 原生插件；skills 从 `configs/` 生成 |
 | [`mcp-package/`](mcp-package/) | 发布的 MCP bridge、runtime 选择和生成的 skill bundle |
 | [`templates/`](templates/) | 仓库规则、README 与项目配置的起点 |
+| [`board/`](board/) | 一个网页：在这里回答各个会话问你的事，也给它们留备忘；独立的程序，手动启动 |
 | [`docs/`](docs/) | 上手、架构、参考与贡献文档 |
 | [`orchestrator/`](orchestrator/)、[`adapters/openclaw/`](adapters/openclaw/) | 可选、当前处于 dormant 状态的控制平面及适配器，见[分层状态](docs/layers.json) |
 
@@ -167,6 +168,7 @@ python3 configs/scripts/check-layers.py
 | [Configuration](docs/configuration.md) | 设置、阈值及自定义扩展 |
 | [When to Use What](docs/when-to-use-what.md) | 工作流选择与 skill catalog |
 | [快跑（fast-run）](docs/reference/fast-run.md) | 说一句 `快跑`（`/fast-run`）：目标拆成任务图，交给并行的 Claude Code、Codex、Kimi worker，一直跑到 PR 合入（英文） |
+| [Board](board/README.md) | 等你决定的事都在一个页面上：怎么启动、会话怎么提问、怎么读到你的回答（英文） |
 | [Orchestrator](docs/orchestrator.md) | 可选 web 控制平面及独立启动方式 |
 | [README 图片说明](docs/readme-media.md) | 示意图范围、参考方式与可复现的本地检查（英文） |
 | [Changelog](CHANGELOG.zh-CN.md) | 版本历史与升级说明 |

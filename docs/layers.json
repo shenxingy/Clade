@@ -71,6 +71,16 @@
       "since": "2026-09-12"
     },
     {
+      "name": "board",
+      "status": "load-bearing",
+      "paths": [
+        "board"
+      ],
+      "reason": "The page where a person answers what the sessions ask, and leaves notes for them. Those answers steer the work, so a lost or a wrong one is a defect.",
+      "since": "2026-12-31",
+      "notes": "A program of its own: install.sh does not deploy it, and nothing else in this repository imports it. Its tests run in the board job of ci.yml."
+    },
+    {
       "name": "openclaw-adapter",
       "status": "dormant",
       "paths": [

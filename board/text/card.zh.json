@@ -1,0 +1,18 @@
+{
+  "id": "m-example",
+  "number": "12",
+  "group": "今天",
+  "title": "一句话的问题，不用内部名词",
+  "what": "这是什么东西，谁会碰到它，现在是什么样。",
+  "if_yes": "你点同意之后会发生什么，多久，花多少钱。",
+  "if_nothing": "你不说话会怎样。",
+  "recommend": "我建议同意，因为……",
+  "recommended": "yes",
+  "options": [
+    {"id": "yes", "label": "同意"},
+    {"id": "no", "label": "不同意"},
+    {"id": "later", "label": "先放着"}
+  ],
+  "sources": [{"label": "背景", "url": "https://example.org/background"}],
+  "lane": "page4"
+}

@@ -7,6 +7,10 @@ semantic versioning。
 
 ## Unreleased
 
+### 新增
+
+- `board/`：等你决定的事都在一个页面上。会话把问题、可选的答案和自己的建议放上去，你在页面上回答，会话从命令行或日志里的一行读到。你也可以在那里留备忘，看各个会话在做什么。它只在本机监听，用第一次启动时生成的钥匙打开，全部内容存在一个 SQLite 文件里，界面有英文和中文。用 `board/board.sh serve` 启动；`install.sh` 不会动它。见 [board/README.md](board/README.md)。
+
 ### 变更
 
 - `install.sh` 现在保留 `~/.claude/settings.json` 里不属于 Clade 的 hook，排在 Clade 自己的后面，并说明它们在哪些事件里。以前每次安装都会不声不响地把它们丢掉，`uninstall.sh` 也会一并删除；现在它会留下它们。Clade 自己的 hook 按它运行的脚本或 prompt 的开头来认，早期版本的也认得，所以已经退役的 hook 仍会被清掉。拿不准的就留下（`configs/other-hooks.jq`）。

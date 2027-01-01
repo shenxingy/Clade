@@ -1,0 +1,18 @@
+{
+  "id": "m-example",
+  "number": "12",
+  "group": "Today",
+  "title": "The question in one sentence, without names that only insiders know",
+  "what": "What this is, who meets it, and how it is now.",
+  "if_yes": "What happens after you agree, how long it takes and what it costs.",
+  "if_nothing": "What happens when you say nothing.",
+  "recommend": "I would agree, because …",
+  "recommended": "yes",
+  "options": [
+    {"id": "yes", "label": "Agree"},
+    {"id": "no", "label": "Do not agree"},
+    {"id": "later", "label": "Not now"}
+  ],
+  "sources": [{"label": "Background", "url": "https://example.org/background"}],
+  "lane": "page4"
+}

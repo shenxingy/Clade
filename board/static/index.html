@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{view_need}}</title>
+<meta name="description" content="{{page_about}}">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#040406" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="preload" href="/fonts/InstrumentSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/app.css">
+<script src="/text.js" defer></script>
+<script src="/notes.js" data-part defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">{{skip}}</a>
+<div class="offline" id="offline" data-lost="{{odd_part}}" data-again="{{try_again}}" hidden></div>
+<div class="page">
+  <header class="top">
+    <a class="btn jot" id="jot" href="#/notes" hidden>{{jot}}</a>
+    <h1 id="verdict"></h1>
+    <p class="rest" id="rest"></p>
+  </header>
+  <nav class="tabs" id="tabs" aria-label="{{tabs_label}}"></nav>
+  <main id="main" tabindex="-1">
+    <div class="view overview" data-view="need" hidden>
+      <div class="lead">
+        <section aria-labelledby="h-need">
+          <h2 class="sr" id="h-need" tabindex="-1">{{view_need}}</h2>
+          <ul class="toc" id="toc" aria-label="{{toc_label}}"></ul>
+          <ul class="cards" id="cards"></ul>
+          <ul class="cards notes" id="asks"></ul>
+          <p class="empty" id="no-cards" hidden></p>
+        </section>
+        <section class="block" id="decided-block" aria-labelledby="h-decided">
+          <h2 id="h-decided">{{view_decided}}</h2>
+          <div class="filter" id="filter" hidden>
+            <label for="find">{{find_decided}}</label>
+            <input id="find" type="search" autocomplete="off">
+          </div>
+          <ul class="rows" id="decided"></ul>
+          <p class="quiet" id="decided-none" hidden></p>
+          <button class="more" id="decided-more" type="button" hidden></button>
+        </section>
+      </div>
+      <aside class="side" aria-label="{{side_label}}">
+        <section class="brief" id="brief-doing"></section>
+        <section class="brief" id="brief-next"></section>
+      </aside>
+    </div>
+    <section class="view" data-view="notes" aria-labelledby="h-notes" hidden>
+      <h2 id="h-notes" tabindex="-1">{{view_notes}}</h2>
+      <div id="notes"></div>
+    </section>
+    <section class="view" data-view="doing" aria-labelledby="h-doing" hidden>
+      <h2 id="h-doing" tabindex="-1">{{view_doing}}</h2>
+      <div id="doing"></div>
+    </section>
+    <section class="view" data-view="next" aria-labelledby="h-next" hidden>
+      <h2 id="h-next" tabindex="-1">{{view_next}}</h2>
+      <div id="next"></div>
+    </section>
+  </main>
+  <footer class="foot" id="foot"></footer>
+</div>
+<div class="sr" id="say" role="status" aria-live="polite"></div>
+<p class="toast bad" id="toast" role="alert" hidden></p>
+<noscript><p class="empty">{{no_script}}</p></noscript>
+</body>
+</html>

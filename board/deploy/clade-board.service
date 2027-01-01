@@ -1,0 +1,20 @@
+# The board as a service of your own account, on this machine only. In the checkout:
+#   mkdir -p ~/.config/systemd/user
+#   sed "s|@BOARD@|$PWD/board/board.sh|" board/deploy/clade-board.service > ~/.config/systemd/user/clade-board.service
+#   systemctl --user daemon-reload && systemctl --user enable --now clade-board
+# Logs: journalctl --user -u clade-board -e
+[Unit]
+Description=board: what waits for your decision (this machine only)
+# A wrong setting does not go away by itself: after five starts in two minutes it stays down, and the log says why.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart="@BOARD@" serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
