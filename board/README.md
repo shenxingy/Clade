@@ -249,6 +249,7 @@ Their page is in Chinese (the check of the English one is `english.mjs`), which 
 | `pictures.mjs` | makes the two pictures of this README from `seed_english.py` |
 | `door.mjs` | the first visit: the code leaves the address, works once, and nobody gets in without the key |
 | `check.mjs`, `english.mjs` | how every part looks at phone and desktop size, and an ordinary day of answering |
+| `contents.mjs` | the list of contents and the tabs stay in reach, however far you have scrolled |
 | `clicks.mjs`, `alone.mjs` | lost replies, two screens, two tabs, and what became of a press without a reply |
 | `press.mjs`, `aim.mjs`, `held.mjs` | a press counts for what you aimed at or not at all, also when the page changes under it |
 | `place.mjs`, `still.mjs`, `moves.mjs` | what you look at stays where it is, stays true, and says so when it has changed |

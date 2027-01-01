@@ -1057,17 +1057,20 @@ function tocRow(item) {
     } }, h('span', {}, item.done ? '✓ ' : '', item.title, item.part ? h('span', { class: 'meta' }, ` · ${PART.label}`) : null, item.lost ? h('span', { class: 'bad' }, ` · ${tx('no_reply')}`) : null)));
 }
 function renderNeed() {
-  const list = openList(), items = [], size = {}, asked = new Set(state.cards.map((c) => c.id));
+  const list = openList(), items = [], size = new Map(), asked = new Set(state.cards.map((c) => c.id));
   drawn = list.map((c) => c.id);
-  let group = '';
-  for (const card of list) if (asked.has(card.id)) size[card.group] = (size[card.group] || 0) + 1;
+  let group;
+  for (const card of list) if (asked.has(card.id)) {
+    const key = card.group || '';
+    size.set(key, (size.get(key) || 0) + 1);
+  }
   for (const card of list) {
-    const u = my(card.id);
-    if (card.group && card.group !== group) items.push({ key: `g:${card.group}`, group: card.group, n: size[card.group] || 0 });
-    group = card.group || group;
+    const u = my(card.id), key = card.group || '';
+    if (key !== group) items.push({ key: `g:${key}`, group: key || tx('other_questions'), n: size.get(key) || 0 });
+    group = key;
     items.push(u.saved ? { key: `${card.id}:line`, card, event: u.saved } : { key: `${card.id}:card`, card });
   }
-  sync($('cards'), items, (i) => i.key, (i) => (i.group ? h('li', { class: 'group' }, h('h3', {}, i.group, i.n ? [' ', h('span', { class: 'px' }, i.n)] : null)) : i.event ? savedLine(i) : fullCard(i)));
+  sync($('cards'), items, (i) => i.key, (i) => (i.group ? h('li', { class: 'group' }, h('h3', { 'data-section': i.group, 'data-count': i.n }, i.group, i.n ? [' ', h('span', { class: 'px' }, i.n)] : null)) : i.event ? savedLine(i) : fullCard(i)));
   let word = '';
   const titles = items.filter((i) => i.card).map(({ card: c, event }) => {
     const name = (c.group || '').split(/[，,]/)[0], row = { id: c.id, title: c.title, word: name === word ? '' : name, done: !!event, part: !event && c.comments?.some((e) => e.choice === PART.id), lost: !event && my(c.id).mode === 'failed' && (!!my(c.id).pending?.choice || inDoubt(my(c.id).pending?.after)) };
@@ -1126,6 +1129,7 @@ function renderDecided() {
   // A row with an open box, with words not sent or just saved stays, whatever the filter or the newest eight say.
   const list = all.filter((c, i) => my(c.id).panel || my(c.id).flash || my(c.id).pending || unsent(c.id, c) || (full ? !find || hit(c) : i < SHOWN));
   sync($('decided'), list, (c) => c.id, decidedRow);
+  Object.assign($('h-decided').dataset, { section: tx('view_decided'), count: all.length });
   $('filter').hidden = !full || all.length <= SHOWN;
   $('decided-none').hidden = list.length > 0;
   $('decided-none').textContent = find ? tx('not_found', { text: $('find').value.trim() }) : tx('none_decided');
@@ -1203,9 +1207,9 @@ function renderDoing() {
     b && !b.lanes?.length ? h('p', { class: 'empty' }, tx('lanes_none')) : null,
     b?.incomplete ? h('p', { class: 'quiet' }, tx('lanes_incomplete')) : null,
     LANES.map((g, i) => (!data[i].length ? null
-      : i < 3 ? h('section', { class: 'block' }, h('h3', {}, heading(g, data[i].length)),
+      : i < 3 ? h('section', { class: 'block' }, h('h3', { 'data-section': g[1], 'data-count': data[i].length }, heading(g, data[i].length)),
         i < 2 && !waitsForHim(data[i]) ? h('p', { class: 'quiet' }, tx('lanes_in_hand')) : null, h('ul', { class: 'rows' }, data[i].map((l) => lane(l))))
-        : h('details', { class: 'fold', 'data-k': `group:${g[0]}` }, h('summary', {}, heading(g, data[i].length)), h('ul', { class: 'rows' }, data[i].map((l) => lane(l))))))), nodesOf('doing')));
+        : h('details', { class: 'fold', 'data-k': `group:${g[0]}` }, h('summary', { 'data-section': g[1], 'data-count': data[i].length }, heading(g, data[i].length)), h('ul', { class: 'rows' }, data[i].map((l) => lane(l))))))), nodesOf('doing')));
   const urgent = [...data[1], ...data[0]].slice(0, 2), top = [...urgent, ...data[2].slice(0, 3 - urgent.length)];
   one($('brief-doing'), { top, n: data.map((d) => d.length), f: freshness('lanes') }, () => brief('doing', b ? [laneDots(), counts(data),
     data[0].length + data[1].length && !waitsForHim([...data[0], ...data[1]]) ? h('p', { class: 'quiet' }, tx('lanes_stopped_in_hand')) : null,
@@ -1224,10 +1228,10 @@ function renderNext() {
   const d = byNews(body('directions')?.items || []), root = $('next'), day = dayOf.format(now() * 1000), more = added.filter((p) => p.next);
   if (!root.firstChild) root.append(h('section', { class: 'directions' }), ...more.map((p) => p.next.root));
   const over = d.filter((x) => RANK.indexOf(x.state) > 1), going = d.filter((x) => !over.includes(x));
-  one(root.firstChild, { d, f: state.directions?.error, day, open: opened.has('ways') }, () => h('div', {}, h('h3', {}, tx('ways')),
+  one(root.firstChild, { d, f: state.directions?.error, day, open: opened.has('ways') }, () => h('div', {}, h('h3', { 'data-section': tx('ways'), 'data-count': going.length }, tx('ways')),
     state.directions?.at ? h('p', { class: 'fresh' }, tx('ways_changed', { when: when(state.directions.at) })) : null,
     going.length ? rows('ways', going, way, SHOWN) : h('p', { class: 'quiet' }, tx('ways_none')),
-    over.length ? h('details', { class: 'fold', 'data-k': 'over' }, h('summary', {}, h('span', { class: 'title' }, tx('ways_over'), ' ', h('span', { class: 'px' }, over.length))), h('ul', { class: 'rows' }, over.map(way))) : null));
+    over.length ? h('details', { class: 'fold', 'data-k': 'over' }, h('summary', { 'data-section': tx('ways_over'), 'data-count': over.length }, h('span', { class: 'title' }, tx('ways_over'), ' ', h('span', { class: 'px' }, over.length))), h('ul', { class: 'rows' }, over.map(way))) : null));
   for (const p of more) guard(p.next.render);
   const top = d.filter((x) => x.state !== 'dropped').slice(0, 2);
   one($('brief-next'), { top, more: keysOf('next') }, () => brief('next',
@@ -1273,6 +1277,7 @@ function render() {
     for (const part of [renderTop, renderRest, renderNeed, renderDecided, () => notes?.render(), renderDoing, renderNext, ...added.filter((p) => p.view).map((p) => p.render)]) guard(part);
     one($('foot'), { at: clock(readAt + skew) }, (f) => h('p', { class: 'meta' }, run(tx('foot', { at: f.at }), window.boardZone && tx('foot_zone', { zone: window.boardZone }))));
     show();
+    guard(renderContents);
     sideStop();
     if (!drawnOnce && current === 'notes') setTimeout(() => notes.aim());
     drawnOnce = true;
@@ -1291,8 +1296,80 @@ function render() {
 /** The short column follows the questions; one taller than the window stops at its own end. */
 function sideStop() {
   const side = document.querySelector('.side');
-  side.style.top = `${Math.min(24, innerHeight - side.offsetHeight - 24)}px`;
+  const top = $('offline').offsetHeight + $('tabs').offsetHeight + 16;
+  side.style.top = `${Math.min(top, innerHeight - side.offsetHeight - 24)}px`;
 }
+
+// One list for the current view. A part can opt in by marking its headings
+// with data-section and data-count. Keep the actual nodes out of sync's keys.
+const contents = $('contents'), toggle = $('section-toggle'), links = $('sections');
+let sections = [], chosen = null, frame = 0;
+function expand(open) {
+  toggle.setAttribute('aria-expanded', String(open));
+}
+function markSection() {
+  frame = 0;
+  if (!sections.length) return;
+  const edge = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 4;
+  const end = scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+  // Two headings can stand side by side. Honour a jump to either, and to
+  // a short last section which cannot scroll all the way to the top.
+  const tops = sections.map((node) => node.getBoundingClientRect().top);
+  let at = 0;
+  for (let i = 1; i < tops.length; i++) {
+    if ((end || tops[i] <= edge) && tops[i] > tops[at] + 1) at = i;
+  }
+  if (chosen && Math.abs(chosen.y - scrollY) < 2 && sections.includes(chosen.node)) at = sections.indexOf(chosen.node);
+  else chosen = null;
+  const button = links.children[at]?.firstElementChild;
+  if (!button || button.hasAttribute('aria-current')) return;
+  links.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'location');
+  toggle.replaceChildren(...Array.from(button.children, (c) => c.cloneNode(true)));
+  if (toggle.offsetHeight || links.contains(document.activeElement)) return;
+  const box = links.getBoundingClientRect(), r = button.getBoundingClientRect();
+  if (r.top < box.top) links.scrollTop += r.top - box.top;
+  else if (r.bottom > box.bottom) links.scrollTop += r.bottom - box.bottom;
+}
+function scheduleMark() {
+  if (!frame && sections.length) frame = requestAnimationFrame(markSection);
+}
+function renderContents() {
+  const view = document.querySelector('.view:not([hidden])');
+  sections = view ? [...view.querySelectorAll('[data-section]')].filter((n) => n.getClientRects().length) : [];
+  contents.hidden = !sections.length;
+  sync(links, sections.map(({ dataset: { section, count } }, i) => ({ section, count, i })),
+    (item) => item.section, ({ section, count, i }) => h('li', {}, h('button', { type: 'button', onclick: () => {
+      const target = sections[i];
+      expand(false);
+      if (!target.matches('summary')) target.tabIndex = -1;
+      if (target.matches('summary')) target.parentElement.open = true;
+      target.focus({ preventScroll: true });
+      touchedAt += 1;
+      byHand(() => target.scrollIntoView({ block: 'start' }));
+      chosen = { node: target, y: scrollY };
+      scheduleMark();
+    } }, h('span', {}, section), count == null ? null : h('span', { class: 'px' }, count))), false);
+  scheduleMark();
+}
+toggle.addEventListener('click', () => expand(toggle.getAttribute('aria-expanded') !== 'true'));
+contents.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && toggle.offsetHeight) { expand(false); toggle.focus({ preventScroll: true }); }
+});
+for (const event of ['focusin', 'pointerdown']) document.addEventListener(event, (e) => {
+  if (!contents.contains(e.target)) expand(false);
+});
+addEventListener('scroll', scheduleMark, { passive: true });
+const bars = new ResizeObserver(() => {
+  const style = document.documentElement.style;
+  const height = $('offline').offsetHeight;
+  style.setProperty('--banner', height + 'px');
+  style.setProperty('--tabs', (getComputedStyle($('tabs')).position === 'sticky' ? $('tabs').offsetHeight : 0) + 'px');
+  style.setProperty('--strip', toggle.offsetHeight + 'px');
+  sideStop();
+  scheduleMark();
+});
+for (const node of [$('main'), $('tabs'), $('offline'), toggle]) bars.observe(node);
 
 // ─── Routes: the hash names the part, back works, places are kept ────
 
@@ -1305,6 +1382,8 @@ function show() {
   const to = route();
   if (to === current) return;
   current = to;
+  expand(false);
+  chosen = null;
   for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== to;
   for (const box of document.querySelectorAll('.view:not([hidden]) textarea')) fit(box); // what is hidden has no height to fit
   const { y = 0, id, by, top } = places[to] || {}, then = touchedAt;
