@@ -174,6 +174,7 @@ delivery records; see [How It Works](docs/how-it-works.md) for their boundaries.
 | [`plugins/clade/`](plugins/clade/) | Native Codex plugin; generated skills come from `configs/` |
 | [`mcp-package/`](mcp-package/) | Published MCP bridge, runtime selection, and generated skill bundle |
 | [`templates/`](templates/) | Starting points for repository guidance, README, and project configuration |
+| [`board/`](board/) | A page where you answer what your sessions ask and leave them notes; its own program, started by hand |
 | [`docs/`](docs/) | Setup, architecture, reference, and contribution guidance |
 | [`orchestrator/`](orchestrator/), [`adapters/openclaw/`](adapters/openclaw/) | Optional, currently dormant control-plane and adapter code; see [layer status](docs/layers.json) |
 
@@ -188,6 +189,7 @@ delivery records; see [How It Works](docs/how-it-works.md) for their boundaries.
 | [Configuration](docs/configuration.md) | Settings, thresholds, custom hooks, agents, and skills |
 | [When to Use What](docs/when-to-use-what.md) | Workflow choices and skill catalog |
 | [Fast-run (`快跑`)](docs/reference/fast-run.md) | Say `快跑` (`/fast-run`): the goal becomes a task graph that parallel Claude Code, Codex and Kimi workers run to merged pull requests |
+| [Board](board/README.md) | What waits for your decision, on one page: start it, ask from a session, read the answer |
 | [Orchestrator](docs/orchestrator.md) | Optional web control plane and its separate startup path |
 | [README media](docs/readme-media.md) | Diagram scope, reference patterns, and a reproducible local check |
 | [Changelog](CHANGELOG.md) | Release history and upgrade notes |

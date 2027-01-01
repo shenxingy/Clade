@@ -7,6 +7,10 @@ versioning for the `clade-mcp` Python package and tagged public releases.
 
 ## Unreleased
 
+### Added
+
+- `board/`: one page with what waits for your decision. A session files a question with its choices and a recommendation, you answer on the page, and the session reads the answer from the command line or from one line in a log. You can leave notes the same way, and see what the sessions are doing. It listens on this machine only, opens with a key made at the first start, keeps everything in one SQLite file, and is in English or Chinese. Start it with `board/board.sh serve`; `install.sh` does not touch it. See [board/README.md](board/README.md).
+
 ### Changed
 
 - `install.sh` keeps the hooks in `~/.claude/settings.json` that are not Clade's, after Clade's own, and says in which events. Until now every install threw them away without a word, and `uninstall.sh` deleted them too; it now leaves them. Clade's own are known by the script they run or the way their prompt begins, those of earlier versions included, so a retired hook still goes. When in doubt a hook stays (`configs/other-hooks.jq`).

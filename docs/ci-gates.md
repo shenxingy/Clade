@@ -340,7 +340,7 @@ cd orchestrator && .venv/bin/python -m pytest tests/test_conventions.py -q -k gl
 # 3. Shell syntax check (hooks, scripts, installer). One file per `bash -n`: it
 #    parses only its first argument, so `bash -n a.sh b.sh` never reads b.sh.
 for f in configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh \
-         configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh \
+         configs/kimi-hooks/*.sh configs/scripts/*.sh install.sh uninstall.sh board/*.sh \
          .claude/pre-commit.sh; do
   bash -n "$f" || echo "FAILED: $f"
 done
@@ -506,9 +506,10 @@ python3 configs/scripts/check-sibling-facts.py
 #     required — checks.sh is mode 100644, so invoking it directly exits 126 —
 #     and the file list must match CI's, which is every hook, adapter and
 #     script, the skills' scripts/*.sh and their generated plugin and
-#     mcp-package copies, plus install.sh, uninstall.sh and .claude/pre-commit.sh. The line
-#     here used to be neither: it ran one file, and did not run at all.
-bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
+#     mcp-package copies, plus install.sh, uninstall.sh, board/board.sh and
+#     .claude/pre-commit.sh. The line here used to be neither: it ran one file,
+#     and did not run at all.
+bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh board/*.sh .claude/pre-commit.sh .claude/merge-check.sh
 
 # 12. Every suite the shell-test jobs run — all 52, not a convenient subset
 #     (`loop` also runs test-loop-holdout.sh, and sources test-loop-env.sh, through
@@ -574,6 +575,12 @@ bash tests/test-statusline-eta.sh
 #      each was settled is in orchestrator/web/eslint.config.js.
 (cd orchestrator/web && npm ci && npm run lint)
 
+# 13e. The board job: the board's own tests, in an environment with its own
+#      pins (`pip install -r board/requirements-dev.txt`). Its last file takes
+#      each guard out of a copy in turn and requires red. The browser stories
+#      in board/tests/browser are run by hand (board/README.md, "Tests").
+python -m pytest board/tests -q
+
 # 14. Plugin manifest validator + component resolution (separate workflow;
 #     both need the claude CLI). --strict checks the manifest against a schema
 #     and is blind to a schema-valid manifest that resolves nothing, which is
@@ -623,7 +630,8 @@ On push/PR to `main`, four workflow files fire:
   (tests/test_self_tests_can_fire.py, one third each); Shell Tests split into `shell-tests`
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
   `shell-tests-sync` (52 suites total across the four); `install-test`;
-  `web-lint` (ESLint over orchestrator/web, 13d above).
+  `web-lint` (ESLint over orchestrator/web, 13d above); `board` (the board's
+  tests, 13e above).
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted

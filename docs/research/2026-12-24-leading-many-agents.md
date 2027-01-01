@@ -120,9 +120,14 @@ coordination; how often a stall detector is wrong.
 | reading in circles | the rounds rule in `/review-pr` |
 | the leader as the queue | the guide: sessions land their own changes |
 
-Left out on purpose: another skill beside `/tasks` and `/status`, a service, a
-dashboard, and any automatic action on a session. The patrol shows; it does not
-press a key.
+Left out on purpose: another skill beside `/tasks` and `/status`, and any
+automatic action on a session. The patrol shows; it does not press a key.
+
+A service and a page were left out at first too. On 2026-12-31 one was added,
+[`board/`](../../board/README.md), for the one thing the terminal did badly: a
+question for the person who leads was lost between many windows. It holds
+questions, answers and notes, and shows what the patrol reads. It starts by hand
+and presses no key in a session either.
 
 ## What would change this
 

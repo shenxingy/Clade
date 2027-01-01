@@ -81,7 +81,7 @@ jobs:
       - name: Shellcheck gate (shared checks.sh)
         run: |
           command -v shellcheck >/dev/null || { echo "shellcheck is not installed"; exit 1; }
-          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh .claude/pre-commit.sh .claude/merge-check.sh
+          bash configs/scripts/checks.sh shellcheck configs/hooks/*.sh configs/hooks/lib/*.sh configs/codex-hooks/*.sh configs/kimi-hooks/*.sh configs/scripts/*.sh configs/skills/*/scripts/*.sh plugins/clade/skills/*/scripts/*.sh mcp-package/skills/*/scripts/*.sh install.sh uninstall.sh board/*.sh .claude/pre-commit.sh .claude/merge-check.sh
 
       - name: Install test (dry run)
         run: |
@@ -995,6 +995,27 @@ jobs:
           npm ci
           npm run lint
 
+  # The board has pins of its own (board/requirements.txt), so it gets a job and
+  # an environment of its own. The browser stories in board/tests/browser need
+  # Playwright and are run by hand; board/README.md says how.
+  board:
+    name: Board
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r board/requirements-dev.txt
+
+      - name: Board tests, with each guard taken out in turn
+        run: python -m pytest board/tests -q
+
   # Nothing told this repo when a pinned dependency became vulnerable, and the
   # first run's answer was not "slightly behind": fastapi==0.131.0 required
   # `starlette<1.0.0`, and 0.52.1 is the last 0.x starlette ever published, so
@@ -1028,6 +1049,7 @@ jobs:
           pip-audit --progress-spinner=off \
             -r orchestrator/requirements.txt \
             -r orchestrator/requirements-dev.txt
+          pip-audit --progress-spinner=off -r board/requirements-dev.txt
 
       # Deliberately NOT `npm audit --omit=dev`. Omitting dev is what let a
       # manual check report "0 vulnerabilities" while four highs sat in the
