@@ -28,6 +28,10 @@ EOF
   assert_verdict "dry run" "gh pr create --dry-run" ALLOW "$repo"
   assert_verdict "read PR" "gh pr view 42" ALLOW "$repo"
   assert_verdict "a title is not an option" "gh pr create --title '--dry-run' --body x" BLOCK "$repo"
+  # An apostrophe in a here-document: the words of such a command cannot be split.
+  local note=$'cd . && cat > note.md <<\'EOF\'\nIt\'s a github pr note, create nothing.\nEOF\n'
+  assert_verdict "a text that cannot be split, no creation" "$note" ALLOW "$repo"
+  assert_verdict "a text that cannot be split, and a creation" "$note$create" BLOCK "$repo"
   python3 "$REPO_ROOT/configs/scripts/ci-local.py" --repo "$repo" --json >/dev/null || exit 1
   assert_verdict "passing record" "$create" ALLOW "$repo"
   assert_verdict "unknown named head cannot borrow the current record" "$create --head other" BLOCK "$repo"

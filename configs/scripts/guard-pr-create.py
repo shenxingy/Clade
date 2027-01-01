@@ -15,13 +15,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_record  # noqa: E402
 
 
+def names_creation(command: str) -> bool:
+    """Do the words gh, pr and create stand in this order in a text shlex cannot split?
+
+    Only options and their values may stand between them. Every place counts, a
+    here-document too, so this refuses a creation that is only quoted. The text is
+    read three times: as the shell joins it, where "gh" and a word broken by a backslash
+    at the line end are whole; the same with each $(...) or <(...) as one word, since it may be an
+    option's value; and with a space for each quote, where the words after VAR=" are seen.
+    """
+    joined = re.sub(r"[\"'\\]", "", re.sub(r"\\\r?\n", "", command))
+    one_word = joined
+    for _ in range(5):  # the innermost brackets go first; nobody nests deeper
+        one_word = re.sub(r"\$?\([^()]*\)|`[^`]*`", "x", one_word)
+    for text in (joined, one_word, re.sub(r"[\"'\\]", " ", command)):
+        want, value = 0, False  # which word comes next, and may this one be an option's value?
+        for word in re.findall(r"[^\s;&|()<>`]+|[;&|]", text):
+            if want and word == ("pr", "create")[want - 1]:
+                want, value = want + 1, False
+                if want == 3:
+                    return True
+            elif word.rsplit("/", 1)[-1] == "gh":
+                want, value = 1, False
+            elif word.startswith("-"):
+                value = True
+            elif value and word not in ";&|":
+                value = False
+            else:
+                want = 0
+    return False
+
+
 def creation(command: str, cwd: Path) -> tuple[Path, str | None] | None:
     """Recognize a direct invocation, optionally after a literal cd."""
     if not re.match(r"\s*(?:cd\s|(?:[^\s]*/)?gh\s)", command):
         return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
     lexer.whitespace_split = True
-    args = list(lexer)
+    try:
+        args = list(lexer)
+    except ValueError:
+        # shlex reads here-documents as shell words, so one apostrophe in a text ends here.
+        if names_creation(command):
+            raise
+        return None
     if args[:1] == ["cd"] and args[2:3] == ["&&"]:
         if any(c in args[1] for c in "$`*?"):
             return None
