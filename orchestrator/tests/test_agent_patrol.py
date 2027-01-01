@@ -376,7 +376,10 @@ def test_the_whole_last_message_is_searched_line_by_line(fleet):
     assert (fleet.one("done")["state"], fleet.one("not")["state"]) == ("finished", "free")
 
 
-FINISHED_BEFORE = [asked(90, "go"), said(80, "Ready to close."), turn_over(80)]
+def finished_before() -> list[dict]:
+    """Made when a test asks for it. Made once, at the import, its times grow old while the tests before it run."""
+
+    return [asked(90, "go"), said(80, "Ready to close."), turn_over(80)]
 
 
 @pytest.mark.parametrize("state, what, later", [
@@ -387,7 +390,7 @@ FINISHED_BEFORE = [asked(90, "go"), said(80, "Ready to close."), turn_over(80)]
 ])
 def test_an_older_turn_does_not_make_a_session_finished(fleet, state, what, later):
     fleet.config(finished="ready to close")
-    fleet.session("lane", "idle", [*FINISHED_BEFORE, *later])
+    fleet.session("lane", "idle", [*finished_before(), *later])
     assert fleet.one("lane")["state"] == state, what
 
 
@@ -427,7 +430,7 @@ def damage(path: Path, *lines: bytes) -> None:
 @pytest.mark.parametrize("status", ["idle", "busy"])
 def test_a_transcript_that_cannot_be_read_to_its_end_gives_no_answer(fleet, status, lost):
     fleet.config(finished="ready to close")
-    fleet.session("lane", status, FINISHED_BEFORE)
+    fleet.session("lane", status, finished_before())
     transcript = fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl"
     damage(transcript, lost)
     row = fleet.one("lane")
@@ -440,7 +443,7 @@ def test_nothing_that_comes_later_makes_up_for_a_line_that_is_lost(fleet, after)
     """It can have been the next input, so that the answer before it is an old one, or the start of a job."""
 
     fleet.config(finished="ready to close")
-    fleet.session("lane", "idle", FINISHED_BEFORE)
+    fleet.session("lane", "idle", finished_before())
     damage(fleet.home / ".claude-profiles" / "one" / "projects" / "-work" / "id-lane.jsonl", DAMAGE[0],
            *(json.dumps(record).encode() for record in after))
     assert fleet.one("lane")["state"] == "unknown"
