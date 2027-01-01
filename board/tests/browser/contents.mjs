@@ -4,10 +4,14 @@ import { bench } from './bench.mjs';
 
 const { ok, open, PHONE, shots, counted, finish } = await bench('contents.mjs', 18973);
 try {
-  for (const width of [1440, 1024, 768, 390]) {
+  for (const width of [1440, 1280, 1152, 1024, 768, 390]) {
     const page = await open(width === 390 ? PHONE : { width, height: 720 });
     const rail = page.locator('#contents'), toggle = rail.locator('[aria-expanded]'), groups = rail.locator('li button');
     const phone = width < 1024;
+    if (!phone) {
+      const column = await page.locator('#cards').boundingBox();
+      ok(width + ' leaves space to read beside the rail', column.width >= 600, column.width);
+    }
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
     await page.waitForFunction(() => scrollY > 400);
     const tabs = await page.locator('#tabs').boundingBox();

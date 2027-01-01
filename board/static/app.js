@@ -1050,10 +1050,11 @@ function goTo(row) {
     One he has just answered stays, ticked, as long as its line does. */
 function tocRow(item) {
   return h('li', { class: item.done ? 'over' : null }, h('span', { class: 'when' }, item.word),
-    h('a', { href: '#/', onclick: (e) => {
+    h('a', { href: item.note ? '/notes/' + item.id : '#/', onclick: (e) => {
+      if (stray(e)) { e.preventDefault(); return; }
+      if (item.note) return;
       e.preventDefault(); e.stopPropagation();
-      if (stray(e)) return;
-      goTo(document.querySelector(item.note ? `#asks [data-note="${item.id}"]` : `#cards [data-card="${CSS.escape(item.id)}"]`));
+      goTo(document.querySelector(`#cards [data-card="${CSS.escape(item.id)}"]`));
     } }, h('span', {}, item.done ? '✓ ' : '', item.title, item.part ? h('span', { class: 'meta' }, ` · ${PART.label}`) : null, item.lost ? h('span', { class: 'bad' }, ` · ${tx('no_reply')}`) : null)));
 }
 function renderNeed() {
@@ -1193,7 +1194,7 @@ function lane(l, short) {
     l.why ? h('p', { class: 'why' }, l.why) : null,
     l.his ? h('p', { class: 'why his' }, tx('lane_his'), l.his.card
       ? h('a', { href: '#/', onclick: (e) => lead(e, () => goTo(document.querySelector(`#cards [data-card="${CSS.escape(l.his.card)}"]`))) }, l.his.title)
-      : h('a', { href: `#/notes/${l.his.note}` }, tx('lane_his_note'))) : null,
+      : h('a', { href: `/notes/${l.his.note}` }, tx('lane_his_note'))) : null,
     short ? null : l.doing_source || l.asks_source ? h('details', { 'data-k': `lane:${l.name}` }, h('summary', { class: 'meta' }, meta, h('span', { class: 'open' }, tx('original'))),
       l.asks_source ? h('p', { class: 'source screen', lang: 'en' }, l.asks_source) : null, l.doing_source ? h('p', { class: 'source', lang: 'en' }, l.doing_source) : null) : h('p', { class: 'meta alone' }, meta));
 }
@@ -1375,7 +1376,8 @@ for (const node of [$('main'), $('tabs'), $('offline'), toggle]) bars.observe(no
 
 const OWN = { notes: () => notes && state?.notes }; // what is there for the owner only
 const views = () => VIEWS.filter(([key]) => !OWN[key] || OWN[key]());
-const route = () => (views().find((v) => v[1] === location.hash.replace(/^(#\/notes)\/\d+$/, '$1')) || VIEWS[0])[0];
+const address = () => location.hash || (location.pathname.startsWith('/notes') ? '#/notes' : '#/');
+const route = () => (views().find((v) => v[1] === address().replace(/^(#\/notes)\/\d+$/, '$1')) || VIEWS[0])[0];
 const places = (() => { try { return JSON.parse(sessionStorage.getItem('board.places')) || {}; } catch { return {}; } })();
 let current = null;
 function show() {
@@ -1427,7 +1429,25 @@ addEventListener('hashchange', () => { enter(); entering?.then(poll); if (state)
 /** The same at once, inside his press: only then does a phone bring its keyboard for a box that the page goes to. */
 function lead(e, then) { e.preventDefault(); location.hash = e.currentTarget.getAttribute('href'); go(); then(); }
 let popped = false;
-addEventListener('popstate', () => { popped = !clicked; clicked = false; });
+addEventListener('popstate', () => {
+  popped = !clicked; clicked = false;
+  // Moving between different paths need not fire hashchange, even when the old entry had a hash.
+  if (popped && state && (current === 'notes' || route() === 'notes')) go();
+});
+function visit(path, replace = false) {
+  if (location.pathname !== path || location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', path);
+  popped = clicked = false;
+  go();
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href^="/notes/"]');
+  if (!a || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  visit(a.pathname);
+  // A mouse selection can go straight to typing. Let keyboard users read from
+  // the heading first, and keep the on-screen keyboard down on touch screens.
+  if (a.dataset.id && e.detail && matchMedia('(min-width: 720px) and (hover: hover)').matches) focusOn($('note-say-' + a.dataset.id));
+});
 // A key that is held down is one press, not many.
 let onButton = false; // where it went down: the press may have put the keyboard somewhere else
 document.addEventListener('keydown', (e) => {
@@ -1450,9 +1470,9 @@ addEventListener('pagehide', () => { if (current) places[current] = place(); try
 // ─── Notes, in notes.js ───────────────────────────────────────────────
 
 const notes = window.boardNotes?.({
-  tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote: said1, stray, missed, tell, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS,
-  state: () => state, today: () => dayOf.format(now() * 1000), sent: () => { lastSave = tick(); etag = null; }, REASONS, LINGER, READ, SLIP, MAX_TEXT, SHOWN, REFUSED, MASKED, AWAY,
-  here: () => route() === 'notes' && !document.hidden, readAt: () => readAt * 1000, touched: () => touchedAt,
+  tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote: said1, stray, missed, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS,
+  state: () => state, today: () => dayOf.format(now() * 1000), sent: () => { lastSave = tick(); etag = null; }, REASONS, LINGER, READ, SLIP, MAX_TEXT, REFUSED, MASKED,
+  visit, now, here: () => route() === 'notes' && !document.hidden,
 });
 
 // ─── Parts from other files ──────────────────────────────────────────
@@ -1527,7 +1547,7 @@ addEventListener('storage', (e) => {
 });
 addEventListener('online', () => poll());
 setInterval(leave, 500);
-$('jot').addEventListener('click', (e) => lead(e, () => $('note-new').focus()));
+
 enter();
 render();
 poll();

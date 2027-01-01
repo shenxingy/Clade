@@ -1102,11 +1102,14 @@ def test_a_log_that_was_away_gets_the_lines_later_once(app, cfg, client):
 # ─── The database ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("table", ["notes", "note_events", "note_requests"])
+@pytest.mark.parametrize("table", ["notes", "note_events", "note_requests", "note_titles"])
 def test_the_database_refuses_to_change_what_was_written(app, client, table):
     add(client, "a")
+    if table == "note_titles":
+        us(app, "doing", title="这件事后来怎么样了")
+    change = "title='changed'" if table == "note_titles" else "at=0"
     with sqlite3.connect(app.state.store.path) as db:
-        for what in (f"UPDATE {table} SET at=0", f"DELETE FROM {table}"):
+        for what in (f"UPDATE {table} SET {change}", f"DELETE FROM {table}"):
             with pytest.raises(sqlite3.IntegrityError, match=f"{table} is append-only"):
                 db.execute(what)
 
@@ -1358,3 +1361,84 @@ def test_take_with_words_behind_the_options(store, run, monkeypatch):
     e = store.say(card="q1", actor="kim", request_id=request_id(), choice="yes", rev=1)["event"]["id"]
     assert run("take", "q1", "--answer", str(e), "--lane", "lane-a", "on it")[:2] == (0, "take q1\n")
     assert store.cards()[0]["taken"]["text"] == "on it"
+
+
+def test_answered_card_is_for_the_lane_and_cannot_be_requested_in_plain_text(client, run, asked):
+    # The owner already chose. A later message must not put the same request back on the board.
+    picked = click(client).json()["saved"]["id"]
+    assert note(client)["state"] != "asking"
+    assert "card q1 answered" in run("note", "list")[1]
+    say = ("note", "say", "1", "--read", "3", "--answer", str(picked), "--lane", "demo")
+    for words in ("还在等你点一下这张卡。", "请你去卡片上选一下。", "需要你点击确认。", "等你在卡片上点同意。", "Waiting for your click on the card."):
+        code, _, error = run(*say, "--state", "doing", words)
+        assert code == 1 and "--card" in error, words
+    assert note(client)["last"] == 3
+    asked.go(1)
+    assert run(*say, "--state", "doing", "你已经选过了，不用再点。")[0] == 0
+    assert "card q1 answered" not in run("note", "list")[1]
+
+
+def test_a_permanent_subject_cannot_ask_for_a_click_even_with_a_card(app, asked):
+    refused("bad_title", us, app, "asking", card="q1", title="等你点击卡片")
+
+
+def test_optional_title_survives_a_reply_and_leaves_the_original_words_alone(client, run, app):
+    add(client, "第一句。\n第二句。", "旧备忘没有标题")
+    title = "下周的养护说明要不要重印"
+    say = ("note", "say", "1", "--read", "1", "--state", "doing", "--lane", "demo", "在问印刷厂。")
+    assert run(*say, "--title", title)[0] == 0
+    reply(client)
+    us(app, "doing")
+    assert note(client)["title"] == title and note(client)["text"] == "第一句。\n第二句。"
+    assert "title" not in note(client, 2)
+    assert title in run("note", "list")[1]
+    assert json.loads(run("note", "show", "1", "--json")[1])["title"] == title
+    for bad in ("  ", "太长" * 10, "两行\n标题", "a@example.org"):
+        refused("bad_title", us, app, "doing", title=bad)
+    assert note(client)["title"] == title
+
+
+def test_only_the_board_shell_is_at_note_addresses(client):
+    add(client, "private note text")
+    for path in ("/notes", "/notes/new", "/notes/1", "/notes/100"):
+        page = client.get(path)
+        assert page.status_code == 200 and page.text == client.get("/").text
+        assert "private note text" not in page.text
+        assert client.get(path, headers=headers("stranger")).status_code == 403
+    assert client.get("/notes/other").status_code == 404
+
+
+@pytest.mark.parametrize("words", [
+    "等你点「同意」。", "等你去点那张卡。", "就等你点卡片了。", "请在卡上选一项。", "请点“批准”。",
+    "请你点击下面的按钮。", "还在等你对卡片的选择。", "请你点一下。", "Click the card.", "Please tap Approve.",
+])
+def test_do_not_ask_for_a_click_without_the_card(client, app, words):
+    add(client, "一件事")
+    refused("bad_card", us, app, "doing", text=words)
+
+
+@pytest.mark.parametrize("words", [
+    "不需要你点击确认。", "不用再等你点卡片了。", "已经不等你点了。", "请不要点这个按钮。", "请你明天九点去。", "请你把字体调大一点。", "No need to click the card.",
+])
+def test_a_past_click_or_a_time_is_not_a_request(client, app, words):
+    add(client, "一件事")
+    us(app, "doing", text=words)
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_old_plain_reminder_about_one_card_follows_the_choice_without_changing_the_record(client, app, asked, before):
+    # A database from before --card became mandatory. Only the linked question identifies a card.
+    if before:
+        click(client)
+        asked.go(1)
+    with sqlite3.connect(app.state.store.path) as db:
+        db.execute("INSERT INTO note_events(note,kind,text,actor,at) VALUES(1,'asking','等你点卡片。','demo',?)",
+                   (asked.now,))
+    if not before:
+        asked.go(1)
+        click(client)
+    current = note(client)
+    assert current["state"] == "doing"
+    assert current["thread"][-1]["card"] == "q1" and current["picks"][-1]["label"] == "同意"
+    with sqlite3.connect(app.state.store.path) as db:
+        assert db.execute("SELECT text,card FROM note_events ORDER BY id DESC LIMIT 1").fetchone() == ("等你点卡片。", None)

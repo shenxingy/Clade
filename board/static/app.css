@@ -227,12 +227,6 @@ dd { padding: 0; color: var(--read); white-space: pre-line; }
 .pile { margin: 12px 0 24px; }
 .pile .count { font-size: 14px; }
 .sum p { text-wrap: pretty; } /* no word alone on the last line */
-/* One line, always there: what waits for him, and the way to the next of it. */
-.waits { min-height: 44px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
-.waits > span { display: flex; align-items: center; justify-content: space-between; gap: 0 16px; min-height: 44px; }
-.waits b { color: var(--foreground); }
-.waits .n + .n { margin-left: 12px; }
-.waits .go { flex: none; display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; color: var(--foreground); white-space: pre; }
 /* Where a link or a key has led him: a bar beside the row, for as long as he is there. */
 .cards > li, #decided > li, .rows.notes > li { position: relative; }
 :is(.cards, .rows) > li:has([tabindex="-1"]:not(.status):focus)::before { content: ""; position: absolute; inset: 16px auto 16px -12px; width: 2px; background: var(--foreground); }
@@ -383,24 +377,16 @@ summary:hover .open { color: var(--foreground); }
   #decided > li > div:first-child { padding-right: 144px; }
   #decided .acts { position: absolute; top: 4px; right: -16px; }
   .more { width: auto; padding: 0 24px; }
-  /* A note on which nobody has written yet: his words, and what he can press at the right of them. */
-  .note.plain { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
-  .cards.notes > .note.plain { padding-bottom: 16px; }
-  .note.plain > div:first-child, .note.plain > div:first-child > div { display: contents; }
-  .note.plain :is(.top-line, .stand, .talk), .note.plain > :is(.status, .slot) { grid-column: 1 / -1; }
-  .note.plain > div:first-child .what { grid-column: 1; }
-  .note.plain > .acts { grid-area: 2 / 2; align-self: start; flex-wrap: nowrap; margin: -5px -17px -9px 0; } /* 44 px high, in the middle of the first line of his words */
-  .note.plain > .acts > .ghost:first-child { margin-left: 0; }
   .way { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; }
-  .lead, #notes, #doing, #next { max-width: 720px; }
+  .lead, #doing, #next { max-width: 720px; }
 }
-@media (min-width: 1080px) {
+@media (min-width: 1280px) {
   /* Every part has the same two columns: what he reads, and beside it what stays in sight. */
   #doing { max-width: none; }
-  .overview, #notes, #doing > div, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
+  .overview, #doing > div, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
   .side { display: block; position: sticky; align-self: start; }
-  #notes > .pile, #doing .sum { grid-area: 1 / 2; position: sticky; top: calc(var(--bars) + 16px); align-self: start; margin-top: 0; }
-  #notes > .list, #doing .list { grid-area: 1 / 1; min-width: 0; }
+  #doing .sum { grid-area: 1 / 2; position: sticky; top: calc(var(--bars) + 16px); align-self: start; margin-top: 0; }
+  #doing .list { grid-area: 1 / 1; min-width: 0; }
   #doing .list > .block:first-child, #next > .block { margin-top: 0; }
 }
 /* One index: on narrow screens its current entry opens the same list. */
@@ -452,4 +438,67 @@ html { scroll-padding-top: calc(var(--bars) + var(--strip, 0px) + 12px); }
 }
 @media (forced-colors: active) {
   .dots i, .mark { forced-color-adjust: none; }
+}
+
+/* The list and the conversation each keep their place. The reply stays in reach. */
+body[data-at="notes"] .page { max-width: 1280px; height: calc(100vh - var(--banner, 0px)); height: calc(100dvh - var(--banner, 0px)); display: flex; flex-direction: column; padding-block: 12px 20px; }
+body[data-at="notes"] :is(.top, .foot, #h-notes) { position: absolute; clip-path: inset(50%); pointer-events: none; width: 1px; height: 1px; overflow: hidden; }
+body[data-at="notes"] .tabs { margin: 0; flex: none; }
+body[data-at="notes"] .reading { flex: 1; min-height: 0; }
+body[data-at="notes"] :is(main, [data-view="notes"], #notes) { height: 100%; min-height: 0; }
+#notes { max-width: none; display: grid; grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
+.mail-folder, .mail-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-top: 20px; }
+.mail-folder { border-right: 1px solid var(--line); padding-right: 20px; }
+.mail-tools, .mail-head, .mail-news { display: flex; align-items: center; gap: 12px; }
+.mail-tools input { min-width: 0; width: 100%; flex: 1; padding: 8px 12px; height: 44px; }
+.mail-tools a { flex: none; text-decoration: none; }
+.mail-news { height: 44px; justify-content: space-between; flex: none; white-space: nowrap; }
+.mail-news:has(button:not([hidden])) span { display: none; }
+.mail-news button, .mail-back, #mail-list h3 button { padding: 0; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.mail-news button { color: var(--primary); font-weight: 600; font-size: 14px; min-height: 44px; }
+#mail-list, .mail-body, .mail-pane .pile { overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
+#mail-list { flex: 1; }
+#mail-list section + section { margin-top: 12px; }
+#mail-list h3 { font-size: 14px; line-height: 20px; font-weight: 600; }
+#mail-list h3 > * { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+#mail-list h3 .px { color: var(--muted-foreground); font-size: 16px; }
+#mail-list h3 button { width: 100%; min-height: 44px; }
+#mail-list h3 button::after { content: ''; width: 8px; height: 8px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); margin: -4px 4px 0 auto; }
+#mail-list h3 button[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 4px; }
+#mail-list a { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 12px 12px 12px 20px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); text-decoration: none; }
+#mail-list a:is(:focus-visible, :hover) { background: var(--ours); outline-offset: -2px; }
+#mail-list a[aria-current] { background: var(--ours); box-shadow: inset 3px 0 var(--foreground); }
+.mail-subject, .mail-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-subject { font-size: 16px; line-height: 24px; color: var(--foreground); }
+#mail-list a.unread .mail-subject { font-weight: 600; }
+#mail-list a.unread::before { content: ''; position: absolute; top: 21px; left: 8px; width: 6px; height: 6px; background: var(--primary); border-radius: 50%; }
+#mail-list time, .mail-state { justify-self: end; }
+.mail-pane { padding-left: clamp(20px, 3vw, 48px); }
+.mail-head { min-height: 44px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.mail-head h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mail-back { display: none; }
+.mail-talk, .mail-talk .note { min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.mail-talk .mail-body { flex: 1; padding: 20px 0; }
+.mail-talk .acts { margin: 0; }
+.mail-talk .acts > .ghost:first-child { margin-left: 0; }
+.mail-talk .acts:empty { display: none; }
+.mail-talk .slot { max-height: 48%; overflow-y: auto; }
+.mail-talk .panel { border-top: 1px solid var(--line); padding-top: 12px; margin: 8px 0 0; }
+.mail-talk textarea { min-height: 68px; max-height: 18dvh; }
+.mail-talk .ours summary { padding: 12px 0; min-height: 44px; }
+.mail-pane .pile { margin: auto 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 719.98px) {
+  body[data-at="notes"] .page { padding-block: 0 calc(var(--bar) + 8px); }
+  #notes { grid-template-columns: minmax(0, 1fr); }
+  .mail-folder, .mail-pane { padding: 12px 0 0; border: 0; }
+  /* New mail must not move the row under a finger. */
+  .mail-news { order: 1; height: auto; justify-content: center; }
+  .mail-news span { display: none; }
+  .mail-news:has(button[hidden]) { height: 8px; }
+  .mail-head { padding-bottom: 8px; }
+  .mail-head h3 { font-size: 16px; line-height: 24px; }
+  .mail-back { display: block; flex: none; min-height: 44px; }
+  .mail-talk .mail-body { padding-block: 12px; }
+  .mail-talk textarea { min-height: 44px; }
+  .mail-talk .panel { padding-top: 8px; }
 }

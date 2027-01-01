@@ -52,6 +52,7 @@ try {
     ok(`${width}: every word is English after an answer`, !left.length, JSON.stringify(left));
     await page.screenshot({ path: path.join(shots, `english-${width}-saved.png`), fullPage: true });
     await page.goto(`${url}#/notes`);
+    await page.locator('#notes a[href="/notes/new"]').click();
     await page.fill('#note-new', 'order new labels\ncall the printer');
     await page.locator('.pile [data-act="apart"]').click(); // two lines are one note until he says otherwise
     ok(`${width}: the board says how many notes it becomes`, /becomes 2 notes/.test(await page.innerText('.pile .count')), await page.innerText('.pile'));

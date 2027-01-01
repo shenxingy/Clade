@@ -33,19 +33,23 @@ const framed = async (a, id) => (await row(a, id).locator('.acts .btn:not(.ghost
 const box = (a) => a.locator('#note-new'), pile = (a) => a.locator('.pile'), leave = (a) => pile(a).locator('.btn.primary');
 /** A pile that he wants as several notes. */
 const several = async (a, text) => { await box(a).fill(text); await pile(a).getByRole('button', { name: /^分成 \d+ 条$/ }).click(); };
-/** The part at the foot: what is over, and the search. */
-const fold = (a) => a.locator('#notes > .list > .fold');
+const fold = (a) => a.locator('#mail-list [data-group="finished"]');
+const entry = (a, id) => a.locator('#mail-list a[data-id="' + id + '"]');
+const select = async (a, id) => {
+  if (!await entry(a, id).isVisible() && await row(a, id).isVisible()) return;
+  if (await a.locator('.mail-back').isVisible()) await a.locator('.mail-back').click();
+  await entry(a, id).click();
+  await row(a, id).waitFor();
+};
 const row = (a, id) => a.locator(`#notes [data-note="${id}"]`);
 const button = (a, id, name) => row(a, id).locator('.acts').getByRole('button', { name, exact: true });
 const has = (a, id, text) => a.waitForFunction(([i, t]) => document.querySelector(`#notes [data-note="${i}"]`)?.innerText.includes(t), [id, text])
   .catch(async () => { throw new Error(`#${id} never said "${text}": ${JSON.stringify([await row(a, id).allInnerTexts(), await note(a), a.sent.length])}`); });
 /** Where it stands, the word at the right of its row. */
-const word = async (a, id) => (await row(a, id).locator('.at').innerText()).replace(/\s+/g, ' ').trim();
+const word = async (a, id) => (await (await row(a, id).isVisible() ? row(a, id).locator('.at') : entry(a, id).locator('.mail-state')).textContent()).replace(/\s+/g, ' ').trim();
 /** The same without what it says about our having seen it. */
 const stood = async (a, id) => (await word(a, id)).replace(/^(还没看|看过了)，/, '');
-/** The list from top to bottom, and how far from its top each row stands. */
-const rows = (a) => a.evaluate(() => { const l = document.querySelector('#notes .cards.notes'), top = l.getBoundingClientRect().top; return [...l.querySelectorAll('#notes [data-note]')].map((n) => [Number(n.dataset.note), Math.round(n.getBoundingClientRect().top - top)]); });
-const order = async (a) => (await rows(a)).map(([id]) => id).join();
+const order = (a) => a.locator('#mail-list [data-id]').evaluateAll((rows) => rows.map((n) => n.dataset.id).join());
 const note = (a) => a.evaluate(() => { const n = document.getElementById('toast'); return n.hidden ? '' : n.innerText; });
 const SIX = '- 查一下域名哪天到期\n- 给 Lee 回信\n   他问的是合同那一页\n\n1. 订会议室\n2、看看新的打印机\n• 把上周的数字发我\n（3）记得买牛奶';
 const SPLIT = ['- 查一下域名哪天到期', '- 给 Lee 回信\n   他问的是合同那一页', '1. 订会议室', '2、看看新的打印机', '• 把上周的数字发我', '（3）记得买牛奶'];
@@ -53,7 +57,12 @@ const DESK = { viewport: { width: 1440, height: 900 } };
 /** A story that starts and ends without live notes. */
 const tale = (name, tell) => story(name, async (own) => {
   for (const x of await disk()) if (!['closed', 'withdrawn'].includes(x.state)) await elsewhere({ do: x.can.includes('ok') ? 'ok' : 'drop', note: x.id, seen: x.last });
-  await tell(async (o = DESK) => { const a = await own({ hash: '#/notes', ...o }); await a.waitForSelector('#note-new', { state: 'attached' }); return a; });
+  await tell(async (o = DESK) => {
+    const newest = Math.max(0, ...(await disk()).filter((x) => !['closed', 'withdrawn'].includes(x.state)).map((x) => x.id));
+    const a = await own({ hash: 'notes/' + (newest || 'new'), ...o });
+    if (!o.hash) await a.waitForSelector(newest ? '#note-say-' + newest : '#note-new');
+    return a;
+  });
 });
 
 try {
@@ -74,7 +83,7 @@ try {
       ok(`a pile of six, ${where}: six notes in his order`, JSON.stringify(items.map((x) => x.text)) === JSON.stringify(SPLIT) && (await disk()).length === known + 6, JSON.stringify(items.map((x) => x.text)));
       ok(`a pile of six, ${where}: saved with one request, and the box is empty`, a.sent.length === 1 && await box(a).inputValue() === '' && await a.evaluate(() => localStorage.getItem('board.note.draft') === null && localStorage.getItem('board.note.try') === null));
       ok(`a pile of six, ${where}: it says which they are`, new RegExp(`✓ 已记下 \\d\\d:\\d\\d，6 条：#${items[0].id} 到 #${items[5].id}。`).test((await pile(a).locator('.good').innerText()).replace(/\s+/g, ' ')), await pile(a).locator('.good').innerText());
-      ok(`a pile of six, ${where}: each stands alone, and is not called read`, await word(a, items[5].id) === '还没看，排第 6 个', await row(a, items[5].id).innerText());
+      ok(`a pile of six, ${where}: each stands alone, and is not called read`, await word(a, items[5].id) === '还没看，排第 6 个', await entry(a, items[5].id).textContent());
       ok(`a pile of six, ${where}: none waits for him`, (await a.locator('#tabs a', { hasText: '备忘' }).innerText()).trim() === '备忘');
       await a.screenshot({ path: path.join(shots, `pile-${where}-after.png`) });
     });
@@ -106,7 +115,8 @@ try {
     const live = (await disk()).filter((x) => x.state === 'new');
     ok('what nobody can see: inside his words it stays', live.map((x) => x.text).join('|') === '第一件|第\u200b二件', JSON.stringify(live.map((x) => x.text)));
     await look();
-    await button(a, live[0].id, '回一句').click();
+    await select(a, live[0].id);
+    await row(a, live[0].id).locator('textarea').click();
     await a.locator(`#note-say-${live[0].id}`).fill('\u200b');
     ok('what nobody can see: nor is it a reply', await row(a, live[0].id).getByRole('button', { name: '发出去' }).isDisabled());
   });
@@ -274,8 +284,8 @@ try {
   });
 
   await tale('two tabs, and a save that fails', async (own) => {
-    const [id] = await leaves('看看哪家能印贴纸'), a = await own(), b = await own({ context: a.context() });
-    const opens = async (p) => { await look(); await button(p, id, '回一句').click(); await p.locator(`#note-say-${id}`).waitFor(); };
+    const [id] = await leaves('看看哪家能印贴纸'), a = await own({ hash: 'notes/new' }), b = await own({ hash: 'notes/new', context: a.context() });
+    const opens = async (p) => { await select(p, id); await p.locator('#note-say-' + id).waitFor(); };
     for (const [what, box, send, bad] of [['a new note', '#note-new', leave(a), pile(a).locator('.bad:not(.hint)')],
       ['a reply', `#note-say-${id}`, row(a, id).getByRole('button', { name: '发出去' }), row(a, id).locator('.slot .bad')]]) {
       const area = a.locator(box), name = `two tabs, and a save that fails: ${what}`;
@@ -285,6 +295,7 @@ try {
       let cut;
       const held = new Promise((r) => { cut = r; });
       await a.route(/\/api\/note$/, async (r) => { await held; await r.abort(); });
+      await look(); // the reply button moved into place when he opened the thread
       await send.click();
       await b.locator(box).fill('先写的，后来又加了一句');
       await sleep(200);
@@ -308,7 +319,7 @@ try {
     ok('he answers: the line on top tells of it on every tab', (await a.locator('#verdict').innerText()) === '1 件事等你。', await a.locator('#verdict').innerText());
     ok('he answers: his words and ours, with the time', /看看哪家能印贴纸[\s\S]*助手 · 问你 · 今天 \d\d:\d\d[\s\S]*急着要吗？/.test(await row(a, id).innerText()), await row(a, id).innerText());
     await look();
-    await button(a, id, '回一句').tap();
+    await row(a, id).locator('textarea').tap();
     ok('he answers: the box opens with the cursor in it', await a.evaluate((i) => document.activeElement?.id === `note-say-${i}`, id));
     await a.keyboard.type('不急，要便宜的');
     a.how = 'lost';
@@ -325,23 +336,26 @@ try {
     ok('he answers: saved once, and it is ours again', now.thread.filter((e) => e.kind === 'reply').length === 1 && now.state === 'seen' && now.unread, JSON.stringify(now));
     await a.deaf(false);
     ok('he answers: his line stands in the thread, and is not called read', /你 · 今天 \d\d:\d\d\s+不急，要便宜的/.test(await row(a, id).innerText()) && (await row(a, id).innerText()).includes('你说的收到了，还没看') && await stood(a, id) === '排第 2 个', await row(a, id).innerText());
-    ok('he answers: the box is shut and empty', await a.locator(`#note-say-${id}`).count() === 0 && await a.evaluate((i) => localStorage.getItem(`board.note.draft.${i}`) === null, id));
+    ok('he answers: the reply box is ready and empty', await a.locator(`#note-say-${id}`).inputValue() === '' && await a.evaluate((i) => localStorage.getItem(`board.note.draft.${i}`) === null, id));
     ok('he answers: it stays before his eyes', await row(a, id).evaluate((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), String(first));
   });
   await tale('a draft of a reply', async (own) => {
     const [id] = await leaves('一件小事'), a = await own();
-    await button(a, id, '回一句').click();
+    await row(a, id).locator('textarea').click();
     await a.keyboard.type('写了一半');
     await a.keyboard.press('Escape');
-    ok('a draft of a reply: shut, and named', await a.locator(`#note-say-${id}`).count() === 0 && (await row(a, id).innerText()).includes('写了还没发'));
+    ok('a draft of a reply: Esc returns to its row', await entry(a, id).evaluate((n) => document.activeElement === n));
     await a.reload();
     await a.waitForSelector(`#notes [data-note="${id}"]`);
-    await button(a, id, '回一句').click();
+    await row(a, id).locator('textarea').click();
     ok('a draft of a reply: survives a reload', await a.locator(`#note-say-${id}`).inputValue() === '写了一半');
   });
   await tale('this one first', async (own) => {
     const [one, two, three] = await leaves('第一件', '第二件', '第三件'), a = await own(PHONE);
-    ok('this one first: the first one has no such button', await button(a, one, '先做这条').count() === 0 && await button(a, three, '先做这条').count() === 1);
+    await select(a, one);
+    ok('this one first: the first one has no such button', !await button(a, one, '先做这条').count());
+    await select(a, three);
+    ok('this one first: the third one has the button', await button(a, three, '先做这条').count() === 1);
     await look();
     await button(a, three, '先做这条').tap();
     await has(a, three, '✓ 已记下');
@@ -352,13 +366,14 @@ try {
   });
   await tale('not to be done', async (own) => {
     const [one, two] = await leaves('不要了的', '留着的'), a = await own();
+    await select(a, one);
     await look();
     await button(a, one, '不用做了').click();
     await has(a, one, '✓ 已记下');
-    ok('not to be done: saved, one line, and still in its place', (await disk()).find((x) => x.id === one).state === 'withdrawn' && /不做了/.test(await row(a, one).innerText()) && await word(a, one) === '已了结' && await order(a) === [two, one].join(), `${await row(a, one).innerText()} ${await word(a, one)}`);
+    ok('not to be done: saved and still open beside the list', (await disk()).find((x) => x.id === one).state === 'withdrawn' && /不做了/.test(await row(a, one).innerText()) && await word(a, one) === '已了结' && await order(a) === String(two) && await row(a, one).isVisible(), `${await row(a, one).innerText()} ${await word(a, one)}`);
     await a.screenshot({ path: path.join(shots, 'dropped.png') });
     await look();
-    await button(a, one, '再说一句').click();
+    await row(a, one).locator('textarea').click();
     ok('not to be done: the box says that a word opens it again', (await row(a, one).locator('label').innerText()).includes('重新打开'));
     await a.keyboard.type('还是做吧');
     await look();
@@ -372,27 +387,29 @@ try {
     await lane(id, 'done', '多了两个加急包裹。', '--link', 'https://example.com/bill', '--label', '账单');
     await lane(kept, 'kept', '记在「办公室」那一页了。');
     const a = await own(PHONE);
-    ok('a result: both wait for his eyes', await word(a, id) === '有结果了' && await row(a, id).getByRole('link', { name: '账单' }).getAttribute('href') === 'https://example.com/bill' && (await row(a, kept).innerText()).includes('助手 · 记下了'), await row(a, kept).innerText());
+    ok('a result: the kept note has its outcome', (await row(a, kept).innerText()).includes('助手 · 记下了'));
+    await select(a, id);
+    ok('a result: both wait for his eyes', await word(a, id) === '有结果了' && await row(a, id).getByRole('link', { name: '账单' }).getAttribute('href') === 'https://example.com/bill', await row(a, id).innerText());
     ok('a result: nothing on the line on top asks him', (await a.locator('#verdict').innerText()) === '现在没有事等你。');
     await look();
     await button(a, id, '知道了').tap();
     await has(a, id, '✓ 已记下');
     ok('a result: he has seen it, and it says where it went', (await disk()).find((x) => x.id === id).state === 'closed' && (await row(a, id).innerText()).includes('收进「已了结」'));
     await sleep(8600);
-    ok('a result: the line stays as long as he sees it', await a.locator(`#notes .cards [data-note="${id}"]`).count() === 1);
+    ok('a result: the line stays as long as he sees it', await a.locator(`#notes .mail-talk [data-note="${id}"]`).count() === 1);
     await a.goto(`${url}#/doing`);
     await sleep(1600); // the page looks every half second, and not while it rolls
     await a.goto(`${url}#/notes`);
-    await a.waitForFunction((i) => !document.querySelector(`#notes .cards [data-note="${i}"]`), id);
-    await fold(a).locator('> summary').tap();
-    await row(a, id).waitFor();
-    ok('a result: then it stands folded among those that are over', /^已了结 \d+$/.test((await fold(a).locator('> summary').innerText()).replace(/\s+/g, ' ').trim()));
+    await a.waitForFunction((i) => !document.querySelector(`#notes .mail-talk [data-note="${i}"]`), id);
+    ok('a result: then it stands folded among those that are over', (await fold(a).locator('button').innerText()).includes('已完成') && !await entry(a, id).count());
+    await fold(a).locator('button').tap();
+    await select(a, id);
     await look();
-    await button(a, id, '再说一句').tap();
+    await row(a, id).locator('textarea').tap();
     await a.keyboard.type('这个月也查一下');
     await look();
     await row(a, id).getByRole('button', { name: '发出去' }).tap();
-    await a.waitForFunction((i) => document.querySelector(`#notes .cards [data-note="${i}"]`)?.innerText.includes('✓ 已记下'), id);
+    await a.waitForFunction((i) => document.querySelector(`#notes .mail-talk [data-note="${i}"]`)?.innerText.includes('✓ 已记下'), id);
     ok('a result: a reply opens it again', (await disk()).find((x) => x.id === id).state === 'seen' && await row(a, id).count() === 1 && await stood(a, id) === '排第 1 个', await word(a, id));
   });
   await tale('he signs only for what he has read', async (own) => {
@@ -413,6 +430,7 @@ try {
     const [other] = await leaves('又一件');
     await lane(other, 'done', '好了。');
     await read(a);
+    await select(a, other);
     await has(a, other, '好了。');
     await lane(other, 'done', '不对，是另一个结果。');
     await read(a);
@@ -442,6 +460,7 @@ try {
     a.how = 'lost';
     await read(a);
     await look();
+    await select(a, one); await look();
     await button(a, one, '不用做了').click();
     await has(a, one, '✓ 已记下');
     ok('a press whose reply is lost: a reading finds it', (await disk()).find((x) => x.id === one).state === 'withdrawn');
@@ -459,6 +478,7 @@ try {
   });
   await tale('dropped after it was split', async (own) => {
     const whole = '把旧网站删掉，把域名退掉，把合同也停了', [id, lost] = await leaves(whole, '甲事，乙事'), a = await own();
+    await select(a, id);
     await a.deaf(true);
     splits(id, '把旧网站删掉', '把域名退掉');
     await look();
@@ -467,6 +487,7 @@ try {
     ok('dropped after it was split: refused, and he sees why', (await disk()).find((x) => x.id === id).state === 'seen' && (await row(a, id).innerText()).includes('没有记：这一条刚分成了几条。看一眼再点。') && !(await row(a, id).innerText()).includes('不做了。'), await row(a, id).innerText());
     a.how = 'abort';
     counted.news = true; // the line that says 连不上了
+    await select(a, lost);
     await look();
     await button(a, lost, '不用做了').click();
     await row(a, lost).locator('.retry').waitFor();
@@ -477,7 +498,7 @@ try {
     ok('dropped after it was split: the same for a press that was lost', (await row(a, lost).innerText()).includes('你点的「不用做了」没有记上：这一条刚分成了几条') && await row(a, lost).locator('.retry').count() === 0, await row(a, lost).innerText());
   });
   /** The row stands in the list where he pressed, and he can see the sentence. */
-  const told = async (a, id, text) => ({ at: await word(a, id), listed: await a.locator(`#notes .cards [data-note="${id}"]`).count(), says: await row(a, id).locator('.status').innerText().catch(() => ''),
+  const told = async (a, id, text) => ({ at: await word(a, id), listed: await a.locator(`#notes .mail-talk [data-note="${id}"]`).count(), says: await row(a, id).locator(':scope > .status').innerText().catch(() => ''),
     seen: await row(a, id).locator('.status .bad').evaluate((n) => { const r = n.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }).catch(() => false), text });
   const all = ({ at, listed, says, seen, text }) => at === '已了结' && listed === 1 && seen && says.includes(text);
   const WHOLE = '删掉旧网站，退掉域名', PARTS = ['删掉旧网站', '退掉域名'];
@@ -497,13 +518,13 @@ try {
     ok(`split up whole, then ${what}: the row stays under his finger and says it`, all(now), JSON.stringify(now));
     await a.screenshot({ path: path.join(shots, `split-whole-${what === '不用做了' ? 'drop' : 'first'}.png`) });
     await read(a);
-    await a.waitForSelector(`#notes .cards [data-note="${parts[1]}"]`);
+    await entry(a, parts[1]).waitFor({ state: 'attached' });
     now = await told(a, id, text);
     ok(`split up whole, then ${what}: also after the next reading, with the new ones beside it`, all(now) && (await row(a, id).innerText()).includes('分成了别的几条'), JSON.stringify(now));
     ok(`split up whole, then ${what}: nothing was written`, (await disk()).filter((x) => parts.includes(x.id)).every((x) => x.state === 'seen') && !(await disk()).find((x) => x.id === id).thread.some((e) => e.by === 'you'));
     await look();
     await row(a, id).locator('.meta').getByRole('link', { name: `#${parts[0]}` }).tap();
-    await a.waitForFunction((i) => document.activeElement?.closest('[data-note]')?.dataset.note === String(i), parts[0]);
+    await row(a, parts[0]).waitFor();
     ok(`split up whole, then ${what}: the way to a new one`, await button(a, parts[0], what).count() === 1);
   });
   for (const again of [false, true]) await tale(`split up whole after a lost press${again ? ', and the page is loaded again' : ''}`, async (own) => {
@@ -517,7 +538,7 @@ try {
     splits(id, ...PARTS);
     const parts = (await disk()).find((x) => x.id === id).into;
     await a.deaf(false);
-    if (again) { await a.reload(); await a.waitForSelector(`#notes [data-note="${parts[1]}"]`); } else { await read(a); await a.waitForSelector(`#notes .cards [data-note="${parts[1]}"]`); }
+    if (again) { await a.reload(); await entry(a, parts[1]).waitFor({ state: 'attached' }); } else { await read(a); await entry(a, parts[1]).waitFor({ state: 'attached' }); }
     await sleep(200);
     const now = await told(a, id, `你点的「不用做了」没有记上：这一条刚分成了 #${parts[0]} #${parts[1]}。不要的话，点它们的「不用做了」。`);
     ok(`${name}: the row still stands in the line, and says it`, all({ ...now, seen: now.seen || again }) && await row(a, id).locator('.retry').count() === 0, JSON.stringify(now));
@@ -535,9 +556,10 @@ try {
     splits(id, ...PARTS);
     const parts = (await disk()).find((x) => x.id === id).into;
     await a.deaf(false);
-    const heard = () => a.waitForFunction((i) => document.querySelector(`#notes .cards [data-note="${i}"]`), parts[1], { polling: 100 }).catch(() => { throw new Error('the reading never came'); });
+    const heard = () => a.waitForFunction(() => document.querySelector('#rest span'));
     if (again) { await a.reload(); await heard(); await sleep(8600); await a.reload(); await heard(); } else { await read(a); await heard(); await sleep(9200); }
     await a.locator('#tabs a', { hasText: '备忘' }).tap();
+    await entry(a, id).click(); // the warning is visible even for a finished note
     await sleep(300);
     const now = await told(a, id, `你点的「不用做了」没有记上：这一条刚分成了 #${parts[0]} #${parts[1]}。不要的话，点它们的「不用做了」。`);
     ok(`${name}: the row still stands there, and says it`, all({ ...now, seen: true }), JSON.stringify(now));
@@ -554,10 +576,12 @@ try {
     for (const part of PARTS) {
       splits(id, part);
       const now = (await disk()).find((x) => x.id === id).into.at(-1);
+      const reading = a.waitForResponse((r) => r.url().endsWith('/api/state') && r.status() === 200);
       await read(a);
-      await a.waitForFunction((i) => document.querySelector(`#notes .cards [data-note="${i}"]`), now);
+      ok('the new part is in the reading', (await (await reading).json()).notes.items.some((x) => x.id === now));
     }
     await a.locator('#tabs a', { hasText: '备忘' }).tap();
+    await entry(a, id).click(); // the warning is visible even for a finished note
     await sleep(300);
     const now = await told(a, id, '你点的「不用做了」没有记上：这一条刚分成了几条');
     ok('a lost press, and the note ends before he has read of it: the row still stands there, and says it', all({ ...now, seen: true }), JSON.stringify(now));
@@ -574,7 +598,7 @@ try {
     const last = (await disk()).find((x) => x.id === id).into.at(-1);
     await a.deaf(false);
     await read(a);
-    await a.waitForSelector(`#notes .cards [data-note="${last}"]`);
+    await entry(a, last).waitFor({ state: 'attached' });
     await sleep(300);
     const now = await told(a, id, '没有记：这一条刚分成了几条');
     ok('a press that did not count, and the rest goes too: the row and its sentence stay before his eyes', all(now), JSON.stringify(now));
@@ -591,12 +615,12 @@ try {
     await read(a);
     await has(a, id, '没有记上');
     await sleep(9200);
-    ok('a lost press he has read of: it stays while he sees it', await a.locator(`#notes .cards [data-note="${id}"] .status .bad`).count() === 1);
+    ok('a lost press he has read of: it stays while he sees it', await a.locator(`#notes .mail-talk [data-note="${id}"] .status .bad`).count() === 1);
     ok('a lost press he has read of: the try is not kept any more', await a.evaluate((i) => localStorage.getItem(`board.note.press.${i}`) === null, id));
     await a.goto(`${url}#/doing`);
     await sleep(1600);
     await a.goto(`${url}#/notes`);
-    ok('a lost press he has read of: then it goes', await a.locator(`#notes .cards [data-note="${id}"]`).count() === 0);
+    ok('a lost press he has read of: then it goes', await a.locator(`#notes .mail-talk [data-note="${id}"]`).count() === 0);
   });
   await tale('split up whole, then 知道了', async (own) => {
     const [id] = await leaves(WHOLE);
@@ -644,13 +668,13 @@ try {
   });
   await tale('he writes while everything moves', async (own) => {
     const ids = await leaves('一', '二', '三', '四'), a = await own();
-    await button(a, ids[3], '回一句').click();
+    await row(a, ids[3]).locator('textarea').click();
     await a.keyboard.type('我正在');
     await a.evaluate((i) => { window.box = document.getElementById(`note-say-${i}`); window.top0 = window.box.getBoundingClientRect().top; }, ids[3]);
     await lane(ids[0], 'asking', '有个问题要问你。');
     await lane(ids[1], 'done', '好了。');
     await read(a);
-    await has(a, ids[1], '好了。');
+    await entry(a, ids[1]).getByText('助手：好了。').waitFor();
     await a.keyboard.type('写字');
     const at = await a.evaluate(() => ({ same: document.activeElement === window.box, value: window.box.value, moved: Math.abs(window.box.getBoundingClientRect().top - window.top0), y: scrollY }));
     ok('he writes while everything moves: the box, the words and the place stay', at.same && at.value === '我正在写字' && at.moved < 2, JSON.stringify(at));
@@ -662,7 +686,7 @@ try {
   await tale('he writes at the very top', async (own) => {
     const card = ask(), [id] = await leaves('一件事');
     await lane(id, 'asking', '要哪一种？');
-    const a = await own({ ...PHONE, height: 664 });
+    const a = await own({ ...PHONE, height: 664, hash: 'notes/new' });
     await a.waitForFunction(() => document.getElementById('verdict').innerText.trim() === '2 件事等你。');
     await box(a).tap();
     await a.keyboard.type('我正在写');
@@ -676,12 +700,11 @@ try {
     ok('he writes at the very top: his box stays when the line above gets shorter', Math.abs(now - was) < 1 && await a.evaluate(() => scrollY === 0), `${was} ${now}`);
   });
   await tale('the box he opened', async (own) => {
-    const ids = await leaves(...Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 件`)), a = await own({ ...PHONE, height: 664 });
+    const ids = await leaves(...Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 件`)), a = await own({ ...PHONE, height: 664, hash: '#/notes' });
     for (const [i, up] of [[2, 70], [3, 110], [4, 160]]) {
-      const say = button(a, ids[i], '回一句');
-      await say.evaluate((n, d) => scrollBy(0, n.getBoundingClientRect().bottom - (innerHeight - d)), up);
-      await look();
-      await say.tap();
+      await entry(a, ids[i]).evaluate((n, d) => { const list = n.closest('#mail-list'); list.scrollTop += n.getBoundingClientRect().bottom - (innerHeight - d); }, up);
+      await select(a, ids[i]);
+      await row(a, ids[i]).locator('textarea').tap();
       await sleep(100);
       const at = await a.evaluate((id) => ({ low: document.querySelector(`#notes [data-note="${id}"] .send .btn`).getBoundingClientRect().bottom, bar: document.getElementById('tabs').getBoundingClientRect().top, in: document.activeElement?.id === `note-say-${id}` }), ids[i]);
       ok(`the box he opened: 发出去 stands above the bar, ${up} px`, at.in && at.low <= at.bar, JSON.stringify(at));
@@ -689,14 +712,15 @@ try {
     }
   });
   await tale('a button that has just moved', async (own) => {
-    const [one, two] = await leaves('一', '二'), a = await own();
-    await a.evaluate(() => scrollTo(0, 0));
+    const [, id] = await leaves('一', '二'), a = await own();
+    const drop = button(a, id, '不用做了'), before = await drop.boundingBox();
     await sleep(1000);
-    await lane(two, 'asking', '问一句。');
+    await lane(id, 'asking', '问一句。');
     await read(a);
-    await has(a, two, '问一句。');
-    await button(a, one, '不用做了').click();
-    ok('a button that has just moved takes no press, and says so', (await note(a)).includes('页面刚动过') && (await disk()).find((x) => x.id === one).state === 'new', await note(a));
+    await has(a, id, '问一句。');
+    ok('a button that has just moved: no more promotion button', Math.abs((await drop.boundingBox()).x - before.x) > 4);
+    await drop.click();
+    ok('a button that has just moved takes no press, and says so', (await note(a)).includes('页面刚动过') && (await disk()).find((x) => x.id === id).state === 'asking', await note(a));
   });
 
   // ─── A question on 需要你 that a note led to ───
@@ -704,7 +728,7 @@ try {
     const [id] = await leaves('老客户的价格要不要变'), card = ask();
     await lane(id, 'asking', '会动到 14 个老客户的账单，请你选一下。', '--card', card.id);
     const a = await own(PHONE);
-    ok('a choice: the frame is on the way to the question', (await framed(a, id)).join() === '去选一下' && await button(a, id, '回一句').isVisible(), (await framed(a, id)).join());
+    ok('a choice: the frame is on the way to the question', (await framed(a, id)).join() === '去选一下' && await row(a, id).locator('textarea').isVisible(), (await framed(a, id)).join());
     ok('a choice: the note says so and names the question', (await row(a, id).innerText()).includes('要你选一下') && (await row(a, id).innerText()).includes(card.title));
     ok('a choice: counted once on top, as the question it is', (await a.locator('#verdict').innerText()).trim() === '1 件事等你。', await a.locator('#verdict').innerText());
     const [other] = await leaves('另一件');
@@ -712,7 +736,9 @@ try {
     await read(a);
     await a.waitForFunction(() => document.getElementById('verdict').innerText.trim() === '2 件事等你。');
     ok('a choice: each says what it waits for', await word(a, other) === '等你回一句' && await word(a, id) === '要你选一下', `${await word(a, other)} ${await word(a, id)}`);
-    ok('a choice: a plain question keeps the frame on 回一句', (await framed(a, other)).join() === '回一句');
+    await select(a, other);
+    ok('a choice: a plain question has a reply box', await row(a, other).locator('textarea').isVisible());
+    await select(a, id);
     await a.screenshot({ path: path.join(shots, 'both-kinds.png') });
     await does(other, 'drop');
     await read(a);
@@ -722,7 +748,7 @@ try {
     ok('a choice: the link leads to the question', await there.evaluate((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.top < 200 && location.hash === '#/'; }), await there.evaluate((n) => `${n.getBoundingClientRect().top} ${location.hash}`));
     await there.getByRole('link', { name: `来自备忘 #${id}` }).tap();
     await a.waitForFunction((i) => { const r = document.querySelector(`#notes [data-note="${i}"]`).getBoundingClientRect(); return r.height && r.top >= 0 && r.top < innerHeight - 100; }, id);
-    ok('a choice: and back', await a.evaluate((i) => location.hash === `#/notes/${i}`, id));
+    ok('a choice: and back', await a.evaluate((i) => location.pathname === `/notes/${i}`, id));
     await a.goBack();
     await there.waitFor();
     await look();
@@ -730,6 +756,7 @@ try {
     await a.locator('#cards .saved').waitFor();
     await read(a);
     await a.locator('#tabs a', { hasText: '备忘' }).tap();
+    await select(a, id);
     await has(a, id, '你选了「同意」，还没看'); // the choice stands there at once, the rest with the next reading
     ok('a choice: what he chose is said, and that nobody has read it yet', (await row(a, id).innerText()).includes('你选了「同意」，还没看') && await stood(a, id) === '排第 1 个', await row(a, id).innerText());
     ok('a choice: once chosen it is no step any more', !(await framed(a, id)).length, (await framed(a, id)).join());
@@ -772,13 +799,16 @@ try {
     const [late] = await leaves('后来的');
     await a.deaf(false);
     await read(a);
+    await select(a, late);
     await has(a, late, '排第 2 个');
     await a.deaf(true);
     await a.evaluate((i) => document.querySelector(`#notes [data-note="${i}"]`).scrollIntoView({ block: 'center' }), late);
     await look();
     await button(a, late, '先做这条').tap();
     await has(a, late, '现在它排第一个');
-    ok('a choice that a lane takes up: nor after a press on another one', await stands(a) === '你选了「同意」，有人在做了' && (await row(a, late).innerText()).includes('排第 1 个') && (await row(a, front).innerText()).includes('排第 2 个'), await a.locator('#notes .cards.notes').innerText());
+    ok('a choice that a lane takes up: a press on another one still works', await stood(a, late) === '排第 1 个' && await stood(a, front) === '排第 2 个');
+    await select(a, id);
+    ok('a choice that a lane takes up: nor after a press on another one', await stands(a) === '你选了「同意」，有人在做了');
     await a.deaf(false);
     await elsewhere({ do: 'reply', note: id, text: '要黑的' });
     await read(a);
@@ -788,11 +818,13 @@ try {
     await a.locator('#tabs a', { hasText: '需要你' }).tap();
     await a.waitForFunction((i) => document.querySelector(`#decided [data-card="${i}"]`)?.innerText.includes('买好了。'), card.id);
     await a.locator('#tabs a', { hasText: '备忘' }).tap();
+    await select(a, id);
     ok('a choice that a lane takes up: words of his that nobody has read are still named', (await stands(a)).endsWith('你说的收到了，还没看'), await stands(a));
     const [other] = await leaves('要不要换灯'), more = ask();
     await lane(other, 'asking', '换吗？', '--card', more.id);
     board('done', more.id, '--answer', await chooses(more.id, 'yes'), '--lane', 'demo', '换好了。');
     await read(a);
+    await select(a, other);
     await has(a, other, '做完了');
     const said = await row(a, other).locator('.stand').innerText();
     ok('a choice that a lane takes up: done there, and not called unread', said.replace(/\s*→\s*$/, '') === '你选了「同意」，做完了', said);
@@ -824,6 +856,7 @@ try {
     await a.locator('#find').fill('没有这样的词');
     await a.waitForFunction(() => !document.querySelector('#decided [data-card]'));
     await a.locator('#tabs a', { hasText: '备忘' }).tap();
+    await select(a, id);
     await row(a, id).locator('.stand a').waitFor();
     await look();
     await row(a, id).locator('.stand a').tap();
@@ -876,264 +909,122 @@ try {
     await lane(old, 'done', '河马住在动物园。');
     await does(old, 'ok');
     const a = await own();
-    await fold(a).locator('> summary').click();
+    ok('search: the finished section starts folded', !await entry(a, old).count());
     const find = a.locator('#note-find');
     for (const [word, id] of [['河马住在', old], ['长颈鹿', live], [`#${old}`, old]]) {
       await find.fill(word);
-      const hits = await fold(a).locator('.rows > li').allInnerTexts();
-      ok(`search: ${word} finds the one`, hits.length === 1 && hits[0].includes(`#${id}`), JSON.stringify(hits));
+      const hits = await a.locator('#mail-list [data-id]').evaluateAll((l) => l.map((n) => Number(n.dataset.id)));
+      ok(`search: ${word} finds the one`, hits.length === 1 && hits[0] === id, JSON.stringify(hits));
     }
     await find.fill('长颈鹿');
-    ok('search: one that is not over says where it stands', (await fold(a).locator('.rows > li').innerText()).includes('排第 1 个'));
-    await fold(a).locator('.rows a').click();
+    ok('search: one that is not over says where it stands', (await entry(a, live).innerText()).includes('排第 1 个'));
+    await entry(a, live).click();
     await sleep(200);
-    ok('search: and leads there', await a.evaluate((i) => location.hash === `#/notes/${i}` && document.activeElement.closest('[data-note]')?.dataset.note === String(i), live));
+    ok('search: and leads there', new URL(a.url()).pathname === '/notes/' + live && await row(a, live).isVisible());
     await find.fill('没有这样的词');
-    ok('search: nothing found is said', (await fold(a).innerText()).includes('没有找到「没有这样的词」。'));
+    ok('search: nothing found is said', (await a.locator('#mail-list').innerText()).includes('没有找到「没有这样的词」。'));
     const b = await own({ hash: `#/notes/${old}` });
     await b.waitForFunction((i) => { const r = document.querySelector(`#notes [data-note="${i}"]`)?.getBoundingClientRect(); return r?.height && r.top >= 0 && r.bottom <= innerHeight; }, old);
     ok('the address of a note that is over opens it', (await row(b, old).innerText()).includes('河马住在动物园'));
   });
   await tale('a long line', async (own) => {
-    const ids = await leaves(...Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 件`)), a = await own(PHONE);
-    ok('a long line: the newest twelve, and the rest counted', await order(a) === ids.slice(2).reverse().join() && await a.getByRole('button', { name: '再看更早的 2 条' }).isVisible() && await stood(a, ids[7]) === '排第 8 个');
-    await a.getByRole('button', { name: '再看更早的 2 条' }).tap();
-    ok('a long line: all of them', await a.locator('#notes .cards [data-note]').count() === 14 && await a.getByRole('button', { name: '收起' }).isVisible());
-    const b = await own({ ...PHONE, hash: `#/notes/${ids[0]}` });
-    await b.waitForFunction((i) => { const r = document.querySelector(`#notes [data-note="${i}"]`)?.getBoundingClientRect(); return r?.height && r.top >= 0 && r.top < innerHeight - 100; }, ids[0]);
-    ok('a long line: the address of one far down leads there', await b.locator('#notes .cards [data-note]').count() === 13);
+    const ids = await leaves(...Array.from({ length: 18 }, (_, i) => '第 ' + i + ' 件')), a = await own({ hash: '#/notes' });
+    ok('a long line: every title is in reach in newest order', await order(a) === ids.slice().reverse().join(), await order(a));
+    ok('a long line: only one conversation is mounted', await a.locator('#notes [data-note]').count() === 1);
+    await select(a, ids[0]);
+    ok('a long line: the oldest has its own address', new URL(a.url()).pathname === '/notes/' + ids[0]);
+    const b = await own({ hash: '#/notes/' + ids[0] });
+    ok('a long line: its original link still opens it', await row(b, ids[0]).isVisible());
   });
-  // What he reads must not jump about while others write.
-  await tale('he reads while we write on every note', async (own) => {
-    const ids = await leaves('第一件', '第二件', '第三件', '第四件', '第五件');
-    for (const id of ids) await lane(id, 'seen', '看过了，等一下。');
-    const a = await own(), was = await order(a);
-    ok('he reads while we write on every note: the newest first', was === [...ids].reverse().join(), was);
-    // What stands above a row may grow by the words that are new there, never by a row that came or went.
-    const kept = async (what) => ok(`he reads while we write on every note: no row changes its place, ${what}`, await order(a) === was, await order(a));
-    const at = async (id) => row(a, id).evaluate((n) => n.getBoundingClientRect().top);
-    await row(a, ids[2]).scrollIntoViewIfNeeded();
-    const sees = await a.evaluate(() => [...document.querySelectorAll('#notes .cards.notes > [data-note]')].find((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }).dataset.note), y = await at(sees);
-    for (const [id, to, text] of [[ids[4], 'doing', '在做了。'], [ids[1], 'asking', '要哪一种？'], [ids[3], 'done', '做好了。'], [ids[0], 'kept', '记下了。'], [ids[2], 'asking', '几点？']]) {
-      await lane(id, to, text);
-      await read(a);
-      await has(a, id, text);
-      await kept(`we wrote ${to}`);
-    }
-    ok('he reads while we write on every note: the first whole row he sees stays at its height', Math.abs(await at(sees) - y) <= 1, `${y} ${await at(sees)}`);
-    ok('he reads while we write on every note: the line above counts them', /^等你回一句 2 有结果了 2\s*看下一条/.test((await a.locator('#notes .waits').innerText()).replace(/\s+/g, ' ')), await a.locator('#notes .waits').innerText());
-    for (const [id, text] of [[ids[1], '大的'], [ids[2], '九点']]) {
-      await look();
-      await button(a, id, '回一句').click();
-      await a.keyboard.type(text);
-      await look();
-      const before = await at(id);
-      await a.keyboard.press('Control+Enter');
-      await has(a, id, '✓ 已记下');
-      await kept(`he answered ${text}`);
-      ok(`he reads while we write on every note: the one he answered stays before him, ${text}`, Math.abs(await at(id) - before) <= 1, `${before} ${await at(id)}`);
-    }
-    const all = a.locator('#notes .waits a');
-    await look();
-    await all.click();
-    const first = await a.evaluate(() => location.hash);
-    await all.click();
-    ok('he reads while we write on every note: the one link leads to each that waits in turn', new Set([first, await a.evaluate(() => location.hash)]).size === 2 && await order(a) === was, first);
-  });
-  for (const typing of [false, true]) await tale(`we write above the window, ${typing ? 'he types in the box beside the list' : 'he only reads'}`, async (own) => {
-    const what = `we write above the window, ${typing ? 'he types in the box beside the list' : 'he only reads'}`;
-    const ids = await leaves(...Array.from({ length: 9 }, (_, i) => `第 ${i + 1} 件\n还有一行`)), a = await own();
-    if (typing) { await box(a).click(); await a.keyboard.type('我正在写'); }
-    await a.evaluate((i) => scrollBy(0, document.querySelector(`#notes [data-note="${i}"]`).getBoundingClientRect().top - 120), ids[3]);
-    await sleep(100);
-    const top = (id) => row(a, id).evaluate((n) => n.getBoundingClientRect().top), was = await top(ids[3]), above = await row(a, ids[8]).evaluate((n) => n.getBoundingClientRect().bottom);
-    await lane(ids[8], 'doing', '一行\n两行\n三行\n四行');
+  for (const typing of [false, true]) await tale('he reads while we write on every note, typing ' + typing, async (own) => {
+    const ids = await leaves(...Array.from({ length: 16 }, (_, i) => '问题 ' + i)), a = await own();
+    const was = await order(a), one = ids[5], top = () => entry(a, one).evaluate((n) => n.getBoundingClientRect().top);
+    await select(a, one);
+    if (typing) await row(a, one).locator('textarea').fill('刚才还在写');
+    const before = await top();
+    for (const id of ids.slice(-4)) await lane(id, 'doing', '刚写的。'.repeat(30));
     await read(a);
-    await has(a, ids[8], '四行');
-    ok(`${what}: the row he sees stays`, above < 0 && Math.abs(await top(ids[3]) - was) <= 1, `${was} ${await top(ids[3])}, the other ended at ${above}`);
-    if (typing) ok(`${what}: and the cursor stays in his box`, await a.evaluate(() => document.activeElement.id === 'note-new' && document.activeElement.value === '我正在写'));
-  });
-  await tale('the word at the right of a row', async (own) => {
-    const card = ask(), ids = await leaves('一', '二', '三', '四', '五');
-    await lane(ids[0], 'asking', '几点？');
-    await lane(ids[1], 'asking', '选一个。', '--card', card.id);
-    await lane(ids[2], 'done', '好了。');
-    await lane(ids[3], 'doing', '在做。');
-    for (const [where, size] of [['desk', DESK], ['phone', PHONE]]) {
-      const a = await own(size), marks = await a.evaluate(() => [...document.querySelectorAll('#notes .at')].map((n) => { const r = document.createRange(); r.selectNodeContents(n); const text = r.getBoundingClientRect(), b = getComputedStyle(n, '::before'); return { is: n.dataset.is, high: n.getBoundingClientRect().height, gap: text.left - n.getBoundingClientRect().left, position: b.position, display: getComputedStyle(n).display }; }));
-      ok(`the word at the right of a row, ${where}: the same in every state, its mark before it on one line`, new Set(marks.map((m) => m.is)).size === 5 && marks.every((m) => m.high === 20 && m.position === 'static' && m.display === 'block'), JSON.stringify(marks));
-    }
+    await a.locator('#mail-refresh').waitFor();
+    ok('he reads while we write: every row stays at the same height and in its place', await order(a) === was && Math.abs(await top() - before) < 1);
+    if (typing) ok('he reads while we write: the cursor and draft stay', await a.evaluate(() => document.activeElement.value === '刚才还在写'));
+    await lane(ids[0], 'asking', '要哪一种？');
+    await read(a);
+    await a.waitForFunction((i) => document.querySelector('#mail-list a[data-id="' + i + '"]').innerText.includes('要哪一种'), ids[0]);
+    ok('he reads while we write: an incoming question never moves the list', await order(a) === was && Math.abs(await top() - before) < 1);
+    await a.locator('#mail-refresh').click();
+    ok('he reads while we write: refresh brings the new question to the front', (await order(a)).split(',')[0] === String(ids[0]));
   });
   await tale('what waits for him stands first when he opens the page', async (own) => {
-    const [done, plain, asked, chosen, begun, fresh] = await leaves('查电话费', '买咖啡', '印贴纸', '换打印机', '写周报', '订机票'), card = ask();
-    await lane(done, 'done', '多了两个加急包裹。');
-    await lane(asked, 'asking', '急着要吗？');
-    await lane(chosen, 'asking', '选一台。', '--card', card.id);
-    const a = await own(), was = [asked, chosen, done, fresh, begun, plain].join(), later = (m) => a.evaluate((x) => { const real = Date.now.bind(Date); Date.now = () => real() + x * 60000; }, m);
-    const hides = (yes) => a.evaluate((h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }, yes);
-    const visit = async (hash) => { await a.evaluate((h) => { location.hash = h; }, hash); await sleep(150); };
-    const stays = async (what) => ok(`what waits for him stands first: nothing changes its place, ${what}`, await order(a) === was, `${was} ${await order(a)}`);
-    ok('what waits for him stands first: his words, his choice, what has come, then the newest', await order(a) === was, `${was} ${await order(a)}`);
-    for (const [id, says] of [[asked, '急着要吗？'], [chosen, '选一台。'], [done, '多了两个加急包裹。']]) ok(`what waits for him stands first: our last words are there to read, ${says}`, await row(a, id).getByText(says, { exact: true }).isVisible());
-    await lane(plain, 'asking', '几包？');
+    const [old, fresh, done, card, words] = await leaves('旧的', '新的', '做好了', '选择', '急吗'), c = ask();
+    await lane(words, 'asking', '急着要吗？');
+    await lane(card, 'asking', '选一台。', '--card', c.id);
+    await lane(done, 'done', '有结果了。');
+    await lane(old, 'doing', '旧事有了进展。');
+    const a = await own({ hash: '#/notes' });
+    ok('what waits: one section for both kinds, latest activity first', await order(a) === [card, words, old, done, fresh].join(), await order(a));
+    const count = () => a.locator('[data-group="wait"] .px').textContent();
+    ok('what waits: only a card and a question', await count() === '2');
+    await elsewhere({ do: 'reply', note: words, text: '不急。' });
     await read(a);
-    await has(a, plain, '几包？');
-    await stays('one begins to wait');
-    ok('what waits for him stands first: the line above counts it', /等你回一句 2/.test((await a.locator('#notes .waits').innerText()).replace(/\s+/g, ' ')), await a.locator('#notes .waits').innerText());
-    await look();
-    await button(a, asked, '回一句').click();
-    await a.keyboard.type('不急');
-    await look();
-    await a.keyboard.press('Control+Enter');
-    await has(a, asked, '✓ 已记下');
-    await stays('he answers');
-    await visit('#/doing');
-    await visit('#/notes');
-    await stays('he looks at another part and comes back');
-    await hides(true);
-    await hides(false);
+    await a.waitForFunction(() => document.querySelector('[data-group="wait"] .px')?.textContent === '1');
+    ok('what waits: his words end one request', await count() === '1');
+    withdraw(c.id);
     await read(a);
-    await sleep(200);
-    await stays('he looks at another window and comes back');
-    await visit('#/doing');
-    await later(11);
-    await visit('#/notes');
-    const now = [plain, chosen, done, fresh, begun, asked].join();
-    ok('what waits for him stands first: opened again after 11 minutes, it is the order of now', await order(a) === now, `${now} ${await order(a)}`);
-    await hides(true);
-    await later(11);
-    await lane(begun, 'asking', '几页？');
-    await hides(false);
-    await a.evaluate(() => dispatchEvent(new StorageEvent('storage', { key: 'board.note.apart', newValue: '' }))); // another tab writes: the page is drawn before the news is there
-    await has(a, begun, '几页？');
-    await sleep(200);
-    const then = [begun, plain, chosen, done, fresh, asked].join();
-    ok('what waits for him stands first: a window that comes back after 11 minutes asks for the news before it makes the order', await order(a) === then, `${then} ${await order(a)}`);
-    // Back, and the news comes late: he reads the list that is there, and it stays.
-    const late = async (what, away, wait, touch) => {
-      await a.deaf(true);
-      await hides(true);
-      await later(away);
-      if (touch === 'at once') await a.evaluate(() => { const runs = Date.now, at = runs(); Date.now = () => at; window.goOn = () => { Date.now = runs; }; });
-      await hides(false);
-      if (touch === 'later') await sleep(20);
-      if (touch) await a.keyboard.press('Shift');
-      if (touch === 'at once') await a.evaluate(() => goOn());
-      await later(wait);
-      await a.deaf(false);
+    await has(a, card, '不用选了');
+    ok('what waits: a closed card has no button or pending question', await count() === '0' && !await row(a, card).locator('[data-act="card"]').count());
+    await a.locator('#tabs a[href="#/doing"]').click();
+    await a.locator('#tabs a[href="#/notes"]').click();
+    await a.locator('#mail-list').waitFor();
+    ok('what waits: opening the page again sorts once', (await order(a)).split(',')[0] === String(words), await order(a));
+  });
+  await tale('the word at the right of a row', async (own) => {
+    const [one, two, three] = await leaves('一句很长的话。'.repeat(80), '两句', '三句');
+    await lane(two, 'doing', '在办了');
+    await lane(three, 'asking', '在哪儿？');
+    for (const size of [DESK, PHONE]) {
+      const a = await own({ ...size, hash: '#/notes' });
+      const marks = await a.locator('#mail-list a[data-id]').evaluateAll((nodes) => nodes.map((n) => {
+        const r = n.getBoundingClientRect(), state = n.querySelector('.mail-state').getBoundingClientRect();
+        return { height: r.height, inset: r.right - state.right, width: state.width };
+      }));
+      ok('all states: two lines, a 44 px target and the same right edge', marks.length === 3 && marks.every((m) => m.height >= 44 && m.height <= 76 && m.width && m.inset === marks[0].inset), JSON.stringify(marks));
+      await select(a, one);
+      const first = button(a, one, '不用做了');
+      const hit = await first.evaluate(reach), rect = await first.boundingBox();
+      ok('a quiet row: the action has a full target', rect.height >= 44 && hit >= 43.5, JSON.stringify({ hit, rect }));
+      const was = await first.boundingBox();
+      await lane(two, 'asking', '几点？');
       await read(a);
-      await sleep(200);
-      ok(`what waits for him stands first: the news comes late, ${what}`, await order(a) === then, `${then} ${await order(a)}`);
-    };
-    await lane(fresh, 'asking', '哪一天？');
-    await late('2 minutes away and 9 without a reply are not 11 away', 2, 9);
-    await late('11 minutes away, and he has touched the list since', 11, 1, 'later');
-    await late('11 minutes away, and he touches the list in the very millisecond he is back', 11, 1, 'at once');
-  });
-  await tale('what waits is never behind the button', async (own) => {
-    const ids = await leaves(...Array.from({ length: 15 }, (_, i) => `旧的第 ${i + 1} 件`)), a = await own();
-    await lane(ids[0], 'asking', '还要吗？');
-    await read(a);
-    await a.locator(`#notes .cards [data-note="${ids[0]}"]`).waitFor({ timeout: 4000 }).catch(() => {});
-    ok('what waits is never behind the button: it comes in at its own place', (await order(a)).split(',').at(-1) === String(ids[0]), await order(a));
-    const b = await own({ hash: `#/notes/${ids[0]}` });
-    await sleep(300);
-    ok('what waits is never behind the button: opened anew it is the first, and a link still leads to it', (await order(b)).split(',')[0] === String(ids[0]) && await row(b, ids[0]).evaluate((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), await order(b));
-  });
-  await tale('a quiet row is a low one', async (own) => {
-    const ids = await leaves('买咖啡', '换灯泡', '示例：这一条写得长一些，在手机上和在电脑上都要两行才放得下，按钮还在第一行。'), [seen, , long] = ids;
-    await lane(seen, 'seen');
-    for (const [where, size, most] of [['desk', DESK, 84], ['phone', PHONE, 128]]) {
-      const a = await own(size), at = (id) => row(a, id).evaluate((n) => { const b = (q) => { const r = n.querySelector(q).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, middle: (r.top + r.bottom) / 2 }; }, r = n.getBoundingClientRect(); return { high: r.height, right: r.right, at: b('.at'), what: b('.what'), press: b('.acts [data-act]'), last: b('.acts [data-act]:last-child') }; });
-      const one = await at(seen), two = await at(long);
-      ok(`a quiet row is a low one, ${where}: number and state, words, presses`, one.high <= most, JSON.stringify(one));
-      ok(`a quiet row is a low one, ${where}: where it stands is at the right edge of each row`, [one, two].every((x) => Math.abs(x.at.right - x.right) < 1), JSON.stringify([one, two]));
-      if (where === 'desk') ok('a quiet row is a low one, desk: the presses stand level with the first line of his words, at the right', [one, two].every((x) => Math.abs(x.press.middle - x.what.top - 13) < 2 && x.press.left > x.what.right && Math.abs(x.last.right - 17 - x.right) < 1), JSON.stringify([one, two]));
-      ok(`a quiet row is a low one, ${where}: whether we have seen it is said once`, await word(a, seen) === '看过了，排第 1 个' && (await row(a, seen).innerText()).match(/看过了/g).length === 1 && await word(a, long) === '还没看，排第 3 个', await row(a, seen).innerText());
-      ok(`a quiet row is a low one, ${where}: a finger gets 44 px`, (await a.evaluate(`(${reach})(document.querySelector('#notes [data-note="${seen}"] [data-act="reply"]'))`)) >= 43.5);
+      await a.waitForFunction((id) => document.querySelector('#mail-list a[data-id="' + id + '"]').textContent.includes('几点'), two);
+      ok('a quiet row: another question does not move his action', Math.abs((await first.boundingBox()).y - was.y) < 1);
     }
-    const a = await own(), first = button(a, long, '先做这条'), was = await first.boundingBox();
-    await look();
-    await first.click();
-    await has(a, long, '✓ 已记下');
-    const now = await button(a, long, '回一句').boundingBox();
-    ok('a quiet row is a low one: his press does not send the others away', Math.abs(now.y - was.y) < 1, JSON.stringify([was, now]));
-    await lane(ids[1], 'done', '换好了。');
-    await read(a);
-    await has(a, ids[1], '换好了');
-    const air = await row(a, ids[1]).evaluate((n) => n.getBoundingClientRect().bottom - n.querySelector('.acts .btn:not(.ghost)').getBoundingClientRect().bottom);
-    ok('a framed button keeps its distance from the line under it', air >= 19 && air <= 24, String(air));
-  });
-  await tale('a part stands under its note', async (own) => {
-    const [one, two, three] = await leaves('一', '二，还有三', '四'), a = await own();
-    splits(two, '还有三');
-    await read(a);
-    const part = (await disk()).find((x) => x.id === two).into[0];
-    await a.waitForSelector(`#notes .cards [data-note="${part}"]`);
-    ok('a part stands under its note, not on top', (await order(a)).split(',').filter((n) => n !== String(two)).join() === [three, part, one].join(), await order(a));
-  });
-
-  await tale('a note ends under his eyes', async (own) => {
-    const ids = await leaves(...Array.from({ length: 12 }, (_, n) => `第 ${n + 1} 件\n还有一行`)), a = await own(PHONE);
-    await a.evaluate((i) => scrollBy(0, document.querySelector(`#notes [data-note="${i}"]`).getBoundingClientRect().top - 60), ids[6]);
-    await sleep(100);
-    const was = await order(a), top = (id) => row(a, id).evaluate((n) => n.getBoundingClientRect().top), next = await top(ids[5]);
-    await does(ids[6], 'drop'); // on his other device
-    await read(a);
-    await has(a, ids[6], '不用做了 ·');
-    await sleep(9000); // longer than a line of ours stays
-    ok('a note ends under his eyes: it stands where it stood, and nothing under it moves', await order(a) === was && Math.abs(await top(ids[5]) - next) <= 1, `${next} ${await top(ids[5])} ${await order(a)}`);
-    ok('a note ends under his eyes: its word says that it is over', /^不用做了 · 今天 \d\d:\d\d$/.test(await word(a, ids[6])) && (await row(a, ids[6]).innerText()).match(/不用做了/g).length === 1, await row(a, ids[6]).innerText());
-    await a.evaluate((i) => scrollBy(0, document.querySelector(`#notes [data-note="${i}"]`).getBoundingClientRect().bottom + 10), ids[6]);
-    const at = await top(ids[5]);
-    await a.waitForFunction((i) => !document.querySelector(`#notes .cards.notes > [data-note="${i}"]`), ids[6], { timeout: 12000 }).catch(() => {});
-    ok('a note ends under his eyes: it leaves when he does not see it', !(await order(a)).split(',').includes(String(ids[6])) && Math.abs(await top(ids[5]) - at) <= 1, `${at} ${await top(ids[5])} ${await order(a)}`);
-    await does(ids[11], 'drop'); // above the window
-    await read(a);
-    await a.waitForFunction((i) => !document.querySelector(`#notes .cards.notes > [data-note="${i}"]`), ids[11], { timeout: 4000 }).catch(() => {});
-    ok('a note ends under his eyes: one that he does not see leaves at once', !(await order(a)).split(',').includes(String(ids[11])) && Math.abs(await top(ids[5]) - at) <= 1, await order(a));
-  });
-  await tale('a note ends under his eyes, with a result', async (own) => {
-    const [under, result, begun] = await leaves('买咖啡', '查电话费', '写周报'), a = await own(PHONE), top = () => row(a, under).evaluate((n) => n.getBoundingClientRect().top);
-    await lane(result, 'done', '多了两个加急包裹。');
-    await lane(begun, 'doing', '在写了。');
-    await read(a);
-    await has(a, result, '多了两个');
-    await has(a, begun, '开始做的');
-    const was = await top();
-    await does(result, 'ok'); // on his other device
-    await does(begun, 'drop');
-    await read(a);
-    await has(a, result, '知道了 ·');
-    await has(a, begun, '不用做了 ·');
-    ok('a note ends under his eyes, with a result: nothing under the two moves', Math.abs(await top() - was) <= 1, `${was} ${await top()}`);
   });
   await tale('parts far down', async (own) => {
-    const ids = await leaves(...Array.from({ length: 15 }, (_, i) => `第 ${i + 1} 件，还有一件`)), a = await own(PHONE), last = ids[3]; // the twelfth from the top
-    splits(last, '第 4 件', '还有一件');
+    const ids = await leaves(...Array.from({ length: 14 }, (_, i) => '第 ' + i + ' 件，还有一件')), a = await own();
+    const id = ids[0];
+    await select(a, id);
+    splits(id, '第 0 件', '还有一件');
+    const parts = (await disk()).find((x) => x.id === id).into;
     await read(a);
-    const parts = (await disk()).find((x) => x.id === last).into;
-    await a.waitForSelector(`#notes .cards [data-note="${parts[0]}"]`, { timeout: 4000 }).catch(() => {});
-    const now = (await order(a)).split(',').map(Number);
-    ok('parts far down: they stand behind their note, not behind the button', parts.length === 2 && parts.every((p) => now.includes(p)) && now.indexOf(parts[1]) === now.indexOf(parts[0]) + 1, now.join());
-    ok('parts far down: the button counts the others only', await a.getByRole('button', { name: '再看更早的 3 条' }).isVisible());
+    await entry(a, parts[1]).waitFor();
+    ok('parts far down: both parts have rows, and the original stays open', parts.length === 2 && await entry(a, parts[0]).isVisible() && await row(a, id).isVisible());
+    await row(a, id).getByRole('link', { name: '#' + parts[0], exact: true }).click();
+    ok('a part points back to its original', await row(a, parts[0]).getByRole('link', { name: '#' + id, exact: true }).isVisible());
   });
-  await tale('the one link goes on', async (own) => {
-    const ids = await leaves('一', '二', '三'), a = await own();
-    for (const id of ids) await lane(id, 'done', '好了。');
+  await tale('a note ends under his eyes, with a result', async (own) => {
+    const [other, id] = await leaves('另外一件', '看看电话费');
+    await lane(id, 'done', '对过了。');
+    const a = await own(PHONE);
+    await row(a, id).locator('textarea').fill('还在看');
+    const top = await row(a, id).boundingBox();
+    await does(id, 'ok');
     await read(a);
-    await has(a, ids[2], '好了。');
-    const link = a.locator('#notes .waits a'), at = () => a.evaluate(() => Number(location.hash.split('/').at(-1)));
-    await look();
-    await link.click();
-    await link.click();
-    const second = await at();
-    await look();
-    await button(a, second, '知道了').click();
-    await has(a, second, '✓ 已记下');
-    await link.click();
-    const third = await at();
-    ok('the one link goes on: after the one he has just done, not back at the first', new Set([second, third]).size === 2 && third === ids[0], `${second} ${third} of ${ids}`);
+    await has(a, id, '知道了');
+    ok('a note ends under his eyes: the conversation stays open', (await row(a, id).boundingBox()).y === top.y && await row(a, id).locator('textarea').inputValue() === '还在看');
+    await a.locator('.mail-back').tap();
+    ok('a note ends under his eyes: it goes into Finished when he leaves it', await entry(a, other).isVisible() && !await entry(a, id).count());
+    await fold(a).locator('button').tap();
+    ok('a note ends under his eyes: it is still in reach', await entry(a, id).isVisible());
   });
 
   // ─── The same question under Needs you ───
@@ -1218,6 +1109,7 @@ try {
     await a.waitForFunction(() => document.getElementById('verdict').innerText.trim() === '1 件事等你。');
     ok('a note that asks stands with the questions: answered elsewhere, counted no more', true);
     await a.goto(`${url}#/notes`);
+    await select(a, id);
     await a.waitForSelector(`#notes [data-note="${id}"]`);
     ok('a note that asks stands with the questions: his answer stands in 备忘', (await a.locator(`#notes [data-note="${id}"]`).innerText()).includes('不急'));
     await a.goto(`${url}#/`);
@@ -1236,7 +1128,7 @@ try {
     await a.locator('.view[data-view="next"]:not([hidden])').waitFor();
     await a.screenshot({ path: path.join(shots, 'jot-390.png') });
     await a.locator('#jot').tap();
-    ok('from another part: 记一条 leads to the box, and the cursor is in it', await a.evaluate(() => location.hash === '#/notes' && document.activeElement?.id === 'note-new' && scrollY === 0));
+    ok('from another part: 记一条 leads to the box, and the cursor is in it', await a.evaluate(() => location.pathname === '/notes/new' && document.activeElement?.id === 'note-new' && scrollY === 0));
     await sleep(300);
     ok('from another part: it stays there', await a.evaluate(() => document.activeElement?.id === 'note-new') && !await a.locator('#jot').isVisible());
     await a.keyboard.type('马上记下');
@@ -1257,14 +1149,19 @@ try {
     await pile(a).locator('.good').waitFor();
     await sleep(100);
     ok('keyboard only: Enter makes a new line, both lines are one note, and he can go on writing', await a.evaluate(() => document.activeElement?.id === 'note-new') && (await disk()).filter((x) => x.state === 'new').length === 3 && (await disk()).some((x) => x.state === 'new' && x.text === '键盘写的\n第二行'));
-    ok('keyboard only: to a note', await to(`#notes [data-note="${one}"] [data-act="reply"]`));
+    await a.keyboard.press('Escape');
+    ok('keyboard only: to a note', await to('#mail-list a[data-id="' + one + '"]'));
     await a.keyboard.press('Enter');
+    ok('keyboard only: into its box', await to('#note-say-' + one));
     await a.keyboard.type('多说一句');
     ok('keyboard only: send it', await to(`#notes [data-note="${one}"] .slot .btn`));
     await a.keyboard.press('Enter');
     await has(a, one, '✓ 已记下');
     await sleep(100);
-    ok('keyboard only: back on the button that opened the box', await a.evaluate((i) => document.activeElement?.closest('[data-note]')?.dataset.note === String(i) && document.activeElement.dataset.act === 'reply', one), await a.evaluate(() => document.activeElement?.outerHTML.slice(0, 200)));
+    ok('keyboard only: the reply box keeps the keyboard', await a.evaluate((i) => document.activeElement.id === 'note-say-' + i, one));
+    await a.keyboard.press('Escape');
+    await a.keyboard.press('ArrowUp');
+    await a.keyboard.press('Enter');
     ok('keyboard only: drop another', await to(`#notes [data-note="${two}"] [data-act="drop"]`));
     await sleep(700);
     await a.keyboard.press('Enter');
@@ -1342,7 +1239,7 @@ try {
   });
   await tale('Cmd+Enter in a reply', async (own) => {
     const [id] = await leaves('一件'), a = await own();
-    await button(a, id, '回一句').click();
+    await row(a, id).locator('textarea').click();
     const say = a.locator(`#note-say-${id}`);
     await say.press('Control+Enter');
     ok('Cmd+Enter in a reply: nothing written, nothing sent', !a.sent.length);
@@ -1384,11 +1281,11 @@ try {
     const card = ask(), [id, other] = await leaves(`一件事 https://example.com/${'long'.repeat(30)}`, '两件事');
     await lane(id, 'asking', '要哪一种？');
     await lane(other, 'asking', '在那里选。', '--card', card.id);
-    const a = await own({ ...PHONE, width: 320, height: 568 });
+    const a = await own({ ...PHONE, width: 320, height: 568, hash: 'notes/new' });
     await several(a, '一\n二');
-    for (const hash of ['#/notes', '#/']) {
+    for (const hash of ['#/notes', 'notes/' + id, 'notes/' + other, '#/']) {
       await a.goto(url + hash);
-      await a.waitForSelector(hash === '#/' ? '#cards [data-card]' : '#notes .note');
+      await a.waitForSelector(hash === '#/' ? '#cards [data-card]' : hash === '#/notes' ? '#mail-list' : '#notes .note');
       await a.evaluate(() => document.fonts.ready.then(() => true));
       const out = await a.evaluate(() => [...document.querySelectorAll('.page *')].filter((n) => n.getClientRects().length && !n.closest('.sr,.skip') && n.getBoundingClientRect().right > innerWidth + 0.5).map((n) => n.className || n.tagName));
       ok(`a very small phone: nothing sticks out on ${hash}`, !out.length && await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), out.join());
@@ -1403,12 +1300,13 @@ try {
     for (const colorScheme of ['light', 'dark']) {
       for (const [name, size] of [['390', PHONE], ['1280', { width: 1280, height: 800 }], ['1440', { width: 1440, height: 900 }]]) {
         const a = await open({ ...size, colorScheme, hash: '#/notes' });
-        await a.waitForSelector(`#notes [data-note="${ids.asking}"]`);
+        await entry(a, ids.asking).waitFor();
         await a.evaluate(() => document.fonts.ready.then(() => true));
         const file = path.join(shots, `notes-${name}-${colorScheme}`);
         await a.screenshot({ path: `${file}-fold.png` });
-        await fold(a).locator('> summary').click();
-        await a.locator(`#notes [data-note="${ids.asking}"] [data-act="reply"]`).click();
+        await fold(a).locator('button').click();
+        await select(a, ids.asking);
+        await row(a, ids.asking).locator('textarea').click();
         await a.screenshot({ path: `${file}.png`, fullPage: true });
         await a.evaluate(`window.reach = ${reach}`);
         const m = await a.evaluate(() => {
@@ -1416,7 +1314,7 @@ try {
           for (const d of document.querySelectorAll('details')) d.open = true;
           const small = [...document.querySelectorAll('.view:not([hidden]) :is(button,a,summary,textarea,input)')].filter(seen).filter((n) => n.getBoundingClientRect().height < 43.5 && window.reach(n) < 43.5).map((n) => `${n.tagName} ${n.textContent.slice(0, 20)} ${n.getBoundingClientRect().height}`);
           const out = [...document.querySelectorAll('.page *')].filter(seen).filter((n) => n.getBoundingClientRect().right > innerWidth + 0.5).map((n) => n.className || n.tagName);
-          return { small, out, wide: document.documentElement.scrollWidth > innerWidth, primary: document.querySelectorAll('.view:not([hidden]) .btn.primary').length, sizes: [...new Set([...document.querySelectorAll('.view:not([hidden]) *')].filter(seen).filter((n) => [...n.childNodes].some((t) => t.nodeType === 3 && t.data.trim())).map((n) => getComputedStyle(n).fontSize))] };
+          return { small, out, wide: document.documentElement.scrollWidth > innerWidth, primary: [...document.querySelectorAll('.view:not([hidden]) .btn.primary')].filter(seen).length, sizes: [...new Set([...document.querySelectorAll('.view:not([hidden]) *')].filter(seen).filter((n) => [...n.childNodes].some((t) => t.nodeType === 3 && t.data.trim())).map((n) => getComputedStyle(n).fontSize))] };
         });
         ok(`${name} ${colorScheme}: nothing sticks out`, !m.wide && !m.out.length, JSON.stringify(m.out));
         ok(`${name} ${colorScheme}: every target is 44 px high`, !m.small.length, JSON.stringify(m.small));

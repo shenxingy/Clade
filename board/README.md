@@ -133,15 +133,19 @@ loading the page again, cannot count twice.
 
 ## Notes: what you drop there
 
-Under Notes you write whatever comes to mind: to do, to look up, or just to keep. A text of several
-lines is one note; “Split into N” makes each line a note. Enter is a new line,
-Cmd+Enter or Ctrl+Enter sends. Each note has a number and a thread of its own.
+Open **Notes** and choose **New note**. Enter starts a line. Cmd+Enter or Ctrl+Enter sends.
+“Split into N” makes each line a note. Each note has a number and a link such as `/notes/12`.
+
+The list puts questions first and sorts each group by the latest message when you open it.
+A dot marks unread conversations in this browser. Choose **New messages** to sort again.
+Search includes finished conversations and older replies. Use ↑ and ↓ to select a row,
+Enter to open it and Esc to go back. On a phone, tap a row and use Back to return to the same spot.
 
 ```bash
-board note list                   # what is open, in the page's order; --all, --json
+board note list                   # open notes in work order, also accepts --all and --json
 board note show 12                # the words, the thread, and the number to read by
 board note say 12 --read 345 --state seen --lane NAME              # read, waits its turn
-board note say 12 --read 346 --state doing --lane NAME "Looking it up, an answer today."
+board note say 12 --read 346 --state doing --lane NAME "Looking it up." --title "Label prices"
 board note say 12 --read 350 --state done --lane NAME "It was ..." --link https://... --label "Details"
 board note say 12 --read 350 --state asking --lane NAME "Do you want A or B?" [--card ID]
 board note split 12 pieces.json --read 345 --lane NAME             # one note that is several
@@ -151,7 +155,9 @@ board note stale                  # notes without news for too long; exit 1 when
 - **A session says `seen` as soon as it has read a note.** Until then the page says “not read yet”.
 - `--read` is the newest event the session has read. When you, or another session, wrote since, it is
   refused and has to read again. `show` and the log line name the number.
-- A choice with consequences is a card, and the note points at it (`--card`). A remark stays in the thread.
+- Use `--title` for a short subject of up to 18 characters. Otherwise the first words serve as the title.
+- A request to click needs `--state asking --card ID`. When you choose, the note shows your choice and
+  its time. The session sees `card ID answered` in the list until it follows up on the note.
 - `done` is a result, `kept` is for a pure memo: it says where the thing is kept. Both wait until you press OK.
   A reply of yours opens any note again.
 - `pieces.json` is `{"items": ["...", "..."]}`, each a piece of your own words as you wrote it.
@@ -254,6 +260,7 @@ Their page is in Chinese (the check of the English one is `english.mjs`), which 
 | `press.mjs`, `aim.mjs`, `held.mjs` | a press counts for what you aimed at or not at all, also when the page changes under it |
 | `place.mjs`, `still.mjs`, `moves.mjs` | what you look at stays where it is, stays true, and says so when it has changed |
 | `ask.mjs`, `said.mjs` | a question about one part of a card, and that what the page tells you is true |
+| `mailbox.mjs` | finding notes, new messages, card decisions, drafts, retrying, going back and opening a long conversation |
 | `notes.mjs` | what you write becomes one note, or several when you say so, and none is saved twice |
 
 The rule behind them: a press counts only for the button and the words you aimed at. A button that a

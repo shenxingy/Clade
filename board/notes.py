@@ -29,6 +29,16 @@ OVER = ("closed", "withdrawn")
 PRESS = {"first": WAITS, "drop": (*WAITS, "doing", "asking"), "ok": ("done", "kept")}
 MAX_ITEMS, MAX_PILE = 50, 16_000
 TITLE = 60
+# A plain request to click can outlive the choice. A linked request follows the card instead.
+CLICK = re.compile(
+    r"(?:等(?:待)?你|请(?:你)?|需要你|麻烦你|要你|你得|你去|还差你).{0,16}?"
+    r"(?:(?<![一几\d])点(?:击|一下|开|个|同意|确认|这|那|卡|批准|选|了|[「『“‘\"'\s]|$)|(?:卡片?|问题).{0,5}选|在.{0,5}卡片?)"
+    r"|(?:等|等待)(?:这张|那张)?卡片?(?:上|的|确认|答复|回复|选择|批准|通过|被点|\s|$)"
+    r"|^\s*(?:点击|点一下|点开|去点)(?:卡|这|那|同意|确认|批准)"
+    r"|\b(?:please |you (?:need|have) to |waiting for (?:you to |your )?|need you to )"
+    r"(?:click|tap|press|(?:a |the )?card\b)|\b(?:click|tap|press) (?:on )?(?:this |that |the )?card\b", re.I,
+)
+NEGATED = re.compile(r"(?:不用|无需|不必|不要|不需要|不再|不等|别点|no need|don't|do not|no longer)", re.I)
 UNREAD_FOR, DOING_FOR = 15 * 60, 4 * 3600  # seconds without news from us before `stale` names a note
 # What may stand in front of a line of a list: a dash or a point, a number, a box. The number is no word when a lane
 # splits a note, unless a figure follows it: "2、3 号服务器" are two servers.
@@ -47,7 +57,7 @@ def event_for_page(e: dict, *more: str) -> dict:
 
 def for_page(item: dict, *more: str) -> dict:
     """One note as he sees it: which lane wrote is not told."""
-    return {**{k: item[k] for k in ITEM}, "say": item["say"] and event_for_page(item["say"], *more),
+    return {**{k: item[k] for k in ITEM}, **({"title": item["title"]} if "title" in item else {}), "say": item["say"] and event_for_page(item["say"], *more),
             "thread": [event_for_page(e, *more) for e in item["thread"]]}
 
 
@@ -60,6 +70,10 @@ def for_lane(item: dict) -> dict:
 def to_read(item: dict) -> str:
     """How a lane says that it has read all of this note."""
     return f"--read {item['last']}" + (f" --answer {item['answer']}" if item["answer"] else "")
+
+
+def asks_for_click(text: str) -> bool:
+    return any(CLICK.search(part) and not NEGATED.search(part) for part in re.split(r"[，。！？,;；.!?\n]", text))
 
 
 def one_title(text: str) -> str:
@@ -246,6 +260,10 @@ def _story(note: sqlite3.Row, events: list[dict], cards: dict[str, dict]) -> dic
             n["unread_since"] = None
             if kind == "asking":
                 card = e["card"]
+                if card and card in named and (any(a["at"] <= at for a in _picked(cards[card]))
+                                               or (cards[card]["closed_at"] or float("inf")) <= at):
+                    # A legacy reminder sent after a decision cannot open the same question again.
+                    continue
                 if card and card not in named:
                     named.add(card)
                     c = cards[card]
@@ -267,6 +285,15 @@ def _event(row: sqlite3.Row) -> dict:
 
 
 def _item(note: sqlite3.Row, events: list[dict], cards: dict[str, dict]) -> dict:
+    # Old plain reminders sometimes repeated a linked question without its id. Resolve only a
+    # reference to the one card already named here, never a guess among several cards.
+    linked: set[str] = set()
+    for e in events:
+        if e["card"]:
+            linked.add(e["card"])
+        elif (len(linked) == 1 and e["kind"] in ("asking", "doing", "seen") and e["text"]
+              and re.search(r"卡|\bcard\b", e["text"], re.I) and asks_for_click(e["text"])):
+            e["card"] = next(iter(linked))
     n = _story(note, events, cards)
     ours = [e for e in events if e["by"] == "us"]
     asked = next((cards[e["card"]] if e["card"] else None for e in reversed(ours) if e["kind"] == "asking"), None)
@@ -292,7 +319,7 @@ def _item(note: sqlite3.Row, events: list[dict], cards: dict[str, dict]) -> dict
 
 
 def _in_order(items: list[dict]) -> list[dict]:
-    """The page's order; it also gives each waiting note its place in the line, and each note its presses.
+    """The lanes' work order, with each waiting note's place in the line and each note's presses.
 
     A lane has taken up his choice on the card itself (`begun`): such a note waits no more, and has no place.
     """
@@ -326,6 +353,9 @@ def _read(db: sqlite3.Connection) -> list[dict]:
     asked = any(e["card"] for thread in events.values() for e in thread)
     cards = {c["id"]: c for c in Store._cards(db)} if asked else {}
     items = {r["id"]: _item(r, events[r["id"]], cards) for r in db.execute("SELECT * FROM notes ORDER BY id")}
+    # A title belongs to a lane event. The latest one wins, without editing his words or old events.
+    for r in db.execute("SELECT note, title FROM note_titles JOIN note_events ON event=id ORDER BY event"):
+        items[r["note"]]["title"] = r["title"]
     for i in items.values():
         if i["from"] is not None:
             items[i["from"]]["into"].append(i["id"])
@@ -359,7 +389,7 @@ class Notes:
         self.store = store
 
     def items(self) -> list[dict]:
-        """Every note as it stands now, in the page's order."""
+        """Every note as it stands now, in work order."""
         with self.store._db() as db:
             db.execute("BEGIN")  # one moment for the notes and the cards they point at
             return _read(db)
@@ -494,7 +524,8 @@ class Notes:
             raise Refused("bad_lane", "--lane: the name of your lane; the owner's login is not one")
 
     def say(self, note: int, *, read: int, state: str, lane: str, owner: str, answer: int = 0, text: str | None = None,
-            url: str | None = None, label: str | None = None, card: str | None = None) -> int:
+            url: str | None = None, label: str | None = None, card: str | None = None,
+            title: str | None = None) -> int:
         """A lane's words on a note, and the state it has from now on. The number of the new event."""
         if state not in SAYS:
             raise ValueError(state)
@@ -512,6 +543,15 @@ class Notes:
             if MAIL_RE.search(text or "") or MAIL_RE.search(label or ""):
                 raise Refused("bad_text", "the text holds a mail address, and the page hides every one; say which it is, "
                                           'for example "the company mail address"')
+            if title is not None:
+                if (blank(title) or not _whole(title) or len(title.splitlines()) != 1 or len(title.strip()) > 18
+                        or MAIL_RE.search(title) or not title.isprintable()):
+                    raise Refused("bad_title", "--title needs a single short line, up to 18 characters, without a mail address")
+                if asks_for_click(title):
+                    raise Refused("bad_title", "--title stays after a choice, put the request in a message with --card ID")
+                title = title.strip()
+            if not card and any(asks_for_click(t) for t in (text, label) if t):
+                raise Refused("bad_card", "a request to click needs --state asking --card ID so it ends with the card")
             if (url is None) != (label is None):
                 raise Refused("bad_link", "--link and --label go together")
             if url and (not url.startswith("https://") or MAIL_RE.search(url)):
@@ -524,7 +564,10 @@ class Notes:
                     raise Refused("no_card", f"no card {card}")
                 if stands["state"] != "open":
                     raise Refused("card_closed", f"card {card} is {stands['state']}; it does not wait for the owner any more")
-            return self._add(db, note, state, lane, text=text, url=url, label=label, card=card)
+            event = self._add(db, note, state, lane, text=text, url=url, label=label, card=card)
+            if title is not None:
+                db.execute("INSERT INTO note_titles(event,title) VALUES(?,?)", (event, title))
+            return event
 
     def split(self, note: int, *, read: int, lane: str, owner: str, pieces: Any, answer: int = 0) -> tuple[list[int], list[str]]:
         """Cut pieces of his words out into notes of their own: (their numbers, what is left of #note)."""

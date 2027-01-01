@@ -2,11 +2,11 @@
    Everything shown comes from GET /api/state (`notes`, the owner only); a word or a press is called
    saved only after POST /api/note returned it from the disk, or a reading holds it. This file gets
    its helpers from app.js, which loads after it. Order: his pile, what the page knows, readings,
-   saving, the box on top, one note, the list, the folded part, where he is led to. */
+   saving, the new note box, one conversation, the questions, the mailbox. */
 window.boardNotes = (kit) => {
 'use strict';
-const { tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote, stray, missed, tell, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS, REASONS, LINGER, READ, SLIP, MAX_TEXT, SHOWN, REFUSED, MASKED, AWAY } = kit;
-const MAX_ITEMS = 50, MAX_PILE = 16000, FOLD = 400, TALK = 4, NEWEST = 12;
+const { tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote, stray, missed, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS, REASONS, LINGER, READ, SLIP, MAX_TEXT, REFUSED, MASKED } = kit;
+const MAX_ITEMS = 50, MAX_PILE = 16000, FOLD = 400, TALK = 4;
 const GROUPS = ['ask', 'pick', 'news', 'doing', 'line', 'over'].map((g) => [g, tx(`note_${g}`)]);
 const WHERE = { asking: 'ask', done: 'news', kept: 'news', doing: 'doing', new: 'line', seen: 'line', closed: 'over', withdrawn: 'over' };
 /** Under which heading it stands. One that waits for a choice is counted on top with the questions, not with those that wait for his words. */
@@ -51,12 +51,11 @@ function over(w) { if (w.sent && tried(w.name)?.request_id === w.sent.request_id
     pastes has lines too (a lost try of several says that he did) · flash: what was saved a moment ago · past: the numbers of the tries that
     have arrived, while the words he has changed since still hold some of those lines: they are not saved twice. */
 const pile = { draft: read('draft'), apart: read('apart') === '1' || tried('try')?.items.length > 1, to: way('try'), past: tried('past') || [], flash: null };
-/** What goes on with one note on this screen. open: its box · held: it keeps its place in the list for
-    now, though it is over · since: when we wrote something new under his eyes · bad: why a press did not count ·
-    told: he has had that sentence in sight · whole: held, and drawn as it was while it was not over. */
+/** open: the inline box on the start page. since: when new words came under his eyes.
+    bad: why a press did not count. told: he has had that sentence in sight. */
 const mine = new Map();
 function my(id) {
-  if (!mine.has(id)) mine.set(id, { draft: read(`draft.${id}`), open: false, say: way(`try.${id}`), press: way(`press.${id}`), flash: null, bad: '', told: false, held: false, whole: false, leaveAt: 0, since: -READ });
+  if (!mine.has(id)) mine.set(id, { draft: read(`draft.${id}`), open: false, say: way(`try.${id}`), press: way(`press.${id}`), flash: null, bad: '', told: false, leaveAt: 0, since: -READ });
   return mine.get(id);
 }
 const all = () => kit.state()?.notes?.items || [];
@@ -118,7 +117,6 @@ function take() {
   if (pile.to.sent && pile.to.mode !== 'saving') { const came = arrived(pile.to.sent); if (came) landed(pile.to.sent.items, came); }
   for (const x of all()) {
     const u = my(x.id), was = known.get(x.id), reply = u.say.sent, press = u.press.sent;
-    let lost = false;
     if (was && x.thread.some((e) => !isHis(e) && e.id > was.last)) u.since = tick();
     if (reply) {
       const came = x.thread.find((e) => e.request_id === reply.request_id) || x.thread.find((e) => reply.after.includes(e.request_id) && e.text === reply.text && !e.text.includes(MASKED));
@@ -126,12 +124,7 @@ function take() {
     }
     const hit = press && x.thread.find((e) => e.request_id === press.request_id);
     if (hit) pressed(x, press.do, hit);
-    else if (press) { const why = dead(x, press); if (why !== null) { missedPress(x.id, press, why); lost = true; } }
-    // Ended by a lane or on his phone while he has it in sight: it stays where it stands and as high as it is. So does one that
-    // he writes under, or whose press did not count, or after a reload where such a one stood. leave() lets go of it.
-    const seenEnd = !!was && spot(was) !== 'over' && !document.hidden && inSight(root?.list.querySelector(`[data-note="${x.id}"]`));
-    if (spot(x) !== 'over') Object.assign(u, { held: false, whole: false });
-    else if (was ? spot(was) !== 'over' && (u.open || u.bad || seenEnd) : lost) Object.assign(u, { held: true, whole: seenEnd, leaveAt: Math.max(u.leaveAt, linger()) });
+    else if (press) { const why = dead(x, press); if (why !== null) missedPress(x.id, press, why); }
   }
   known = new Map(all().map((x) => [x.id, x]));
 }
@@ -165,14 +158,12 @@ function replied(id, text, event) {
   if (u.bad) keep(`press.${id}`, '');
   if (u.draft.trim() === text) u.draft = now.trim() === text ? '' : now;
   keep(`draft.${id}`, u.draft);
-  Object.assign(u, { open: !!u.draft, held: false, bad: '', flash: { do: 'reply', at: event.at }, leaveAt: linger() });
+  Object.assign(u, { open: !!u.draft, bad: '', flash: { do: 'reply', at: event.at }, leaveAt: linger() });
 }
 function pressed(x, what, event) {
   const u = my(x.id);
   over(u.press);
-  const stands = known.get(x.id);
   Object.assign(u, { bad: '', flash: { do: what, at: event.at, place: x.place }, leaveAt: linger() });
-  if (spot(x) === 'over' && stands && spot(stands) !== 'over') Object.assign(u, { held: true, whole: false }); // his own press: he sees it close
 }
 /** His press did not count. The try stays on this device until he has had the sentence in sight: a page that is loaded again
     before that says it again. */
@@ -220,7 +211,7 @@ function settle(node, keyed, to) {
     if (top < 16 && !(says?.height && says.top >= 16)) byHand(() => scrollBy(0, top - 16)); // it has become one line, above the window
     tellLow(node.querySelector('.status .bad'), node.querySelector('button'));
   }
-  if (keyed && kept) focusOn(to());
+  if (keyed && kept && node.isConnected) focusOn(to() || node.querySelector('textarea'));
   poll();
 }
 async function add(node, keyed) {
@@ -258,7 +249,7 @@ async function sendReply(id, node, keyed, sent) {
     replied(id, sent.text, got.saved);
     $('say').textContent = tx('saved', { at: clock(got.saved.at) });
   } else u.draft = newest(`draft.${id}`, u.draft);
-  settle(node, keyed, () => node.querySelector(got ? '[data-act="reply"]' : '.retry, .slot button') || node.querySelector('.status'));
+  settle(node, keyed, () => node.querySelector(got ? 'textarea, [data-act="reply"]' : '.retry, .slot button') || node.querySelector('.status'));
 }
 async function press(x, what, node, keyed) {
   const u = my(x.id), w = u.press;
@@ -277,7 +268,6 @@ async function press(x, what, node, keyed) {
     if (out.got) { pressed(now, what, out.got.saved); $('say').textContent = tx('saved', { at: clock(out.got.saved.at) }); }
     else {
       const ended = spot(now) === 'over';
-      if (ended && spot(x) !== 'over') u.held = true; // under his finger, whatever ended it
       const why = there(now, what) ? '' : tx('not_counted', { why: cutUp(now, sent) || tx(ended ? 'just_changed' : spot(now) === spot(x) ? 'new_words_look' : 'just_changed_look') });
       missedPress(x.id, sent, why);
       if (why) $('say').textContent = why;
@@ -298,7 +288,7 @@ function leave() {
     if (unseen(row) && !row?.querySelector(':focus-visible')) { asked.delete(id); gone = true; }
   }
   for (const [id, u] of mine) {
-    if (!(u.flash || u.bad || u.held)) continue;
+    if (!(u.flash || u.bad)) continue;
     const row = document.querySelector(`.view:not([hidden]) [data-note="${id}"]`);
     if (u.bad && !u.told) {
       if (!unseen(row?.querySelector('.status .bad'))) { Object.assign(u, { told: true, leaveAt: linger() }); keep(`press.${id}`, ''); }
@@ -306,8 +296,7 @@ function leave() {
     }
     if (Date.now() < u.leaveAt || u.open || u.press.mode !== 'idle') continue;
     if (!unseen(row) || row?.querySelector(':focus-visible')) continue;
-    if (u.held && row?.getBoundingClientRect().top >= innerHeight) continue; // the next one would slide up into his sight
-    Object.assign(u, { flash: null, bad: '', held: false, whole: false });
+    Object.assign(u, { flash: null, bad: '' });
     gone = true;
   }
   return gone;
@@ -316,14 +305,14 @@ const busy = (mode) => [pile.to, ...[...mine.values()].flatMap((u) => [u.say, u.
 const busyWith = (u) => [u.say, u.press].some((w) => w.mode === 'saving');
 const saving = () => busy(['saving']);
 /** Something of his is on this page that a new version of it may not take away yet. */
-const waiting = () => busy(['saving', 'failed']) || !!pile.flash || (!!pile.draft && !read('draft')) || [...mine].some(([id, u]) => u.open || u.flash || u.held || u.bad || (u.draft && !read(`draft.${id}`)));
+const waiting = () => busy(['saving', 'failed']) || !!pile.flash || (!!pile.draft && !read('draft')) || [...mine].some(([id, u]) => u.open || u.flash || u.bad || (u.draft && !read(`draft.${id}`)));
 
 // ─── The words of an outcome ─────────────────────────────────────────
 
 const mark = (text) => h('p', { class: 'bad' }, h('b', { 'aria-hidden': 'true' }, '! '), text);
 const good = (...text) => h('p', { class: 'good' }, '✓ ', ...text);
 const plain = (cls, label, onclick, act) => h('button', { type: 'button', class: `btn ${cls}`, 'data-act': act, onclick: (e) => { if (!stray(e)) onclick(e.detail === 0, e); } }, label);
-const jump = (id) => h('a', { href: `#/notes/${id}`, class: 'px' }, `#${id}`);
+const jump = (id) => h('a', { href: `/notes/${id}`, class: 'px' }, `#${id}`);
 
 // ─── The box on top ──────────────────────────────────────────────────
 
@@ -398,10 +387,13 @@ function line(e, x) {
   if (e.kind in PRESS) return h('p', { class: 'meta tap' }, `${tx('you_pressed', { press: PRESS[e.kind] })} · ${when(e.at)}`);
   if (e.kind === 'reply') return h('div', { class: 'said' }, h('p', { class: 'meta' }, `${tx('you')} · ${when(e.at)}`), quote({ id: e.id, text: e.text }));
   if (e.kind === 'pick') return h('p', { class: 'meta tap' }, `${tx(x.picks.some((p) => p.card === e.card && p.id < e.id) ? 'picked_again' : 'picked', { label: e.label })}${x.picks.some((p) => p.card !== e.card) ? tx('in_brackets', { text: e.title }) : ''} · ${when(e.at)}`);
-  const card = e.card && (cardOf(e.card) || (x.card?.id === e.card ? x.card : null)), open = card?.state === 'open', picked = card?.answer?.label || (x.card?.id === e.card ? x.card.label : '');
-  return h('div', { class: 'ours' }, h('p', { class: 'meta' }, `${tx('assistant')} · ${SAID[e.kind]} · ${when(e.at)}`), full(e.text, `ours:${e.id}`, 'words'),
-    e.link ? h('p', { class: 'links' }, link(e.link.url, e.link.label)) : null,
-    card && (open || !x.picks.some((p) => p.card === e.card)) ? h('p', { class: 'links' }, open ? [tx('choose'), toCard(e.card, card.title)] : h('span', { class: 'meta' }, picked ? tx('picked', { label: picked }) : tx(card.state === 'closed' ? 'card_gone' : 'card_answered'))) : null);
+  const card = e.card && (cardOf(e.card) || (x.card?.id === e.card ? x.card : null));
+  const closed = e.card && card?.state !== 'open', picked = closed && x.picks.findLast((p) => p.card === e.card);
+  const words = [full(e.text, `ours:${e.id}`, 'words'), e.link ? h('p', { class: 'links' }, link(e.link.url, e.link.label)) : null];
+  return h('div', { class: 'ours' }, h('p', { class: 'meta' }, tx('assistant'), ' · ', closed ? '' : SAID[e.kind] + ' · ', when(e.at)),
+    closed ? [h('p', { class: 'words' }, picked ? tx('mail_picked', { label: picked.label }) + ' · ' + when(picked.at) : tx('card_gone')),
+      h('details', { 'data-k': 'request-' + e.id }, h('summary', { class: 'meta' }, tx('mail_original')), words)] : words,
+    card?.state === 'open' ? h('p', { class: 'links' }, tx('choose'), toCard(e.card, card.title)) : null);
 }
 /** What is worth a line, with what he chose on its cards; the notes split off stand in the head. */
 const talk = (x) => [...x.thread.filter((e) => (e.text && e.kind !== 'split') || e.kind in PRESS), ...x.picks.map((p) => ({ ...p, kind: 'pick' }))].sort((a, b) => a.at - b.at);
@@ -424,7 +416,7 @@ function stand(x) {
   return [];
 }
 function noteRow({ item, at = '' }) {
-  const id = item.id, body = h('div', {}), acts = h('div', { class: 'acts' }), status = h('div', { class: 'status', tabindex: '-1' }), under = h('div', { class: 'slot' });
+  const id = item.id, body = h('div', at ? {} : { class: 'mail-body', tabindex: '0' }), acts = h('div', { class: 'acts' }), status = h('div', { class: 'status', tabindex: '-1' }), under = h('div', { class: 'slot' });
   const node = h('li', { class: 'note', 'data-note': id }, body, acts, status, under);
   let box = null, shownLast = item.last; // a press answers the words on the screen: they wait while he has some of them marked
   const toggle = (open) => {
@@ -440,19 +432,15 @@ function noteRow({ item, at = '' }) {
   };
   node.toggle = toggle;
   node.patch = ({ item: x }) => {
-    const u = my(id), end = spot(x) === 'over' && !at, done = end && !u.whole, rests = at && spot(x) !== 'ask', hold = u.press.mode === 'saving';
-    if (!u.whole) node.style.minHeight = '';
-    else if (!at && !node.style.minHeight && node.offsetHeight) node.style.minHeight = `${node.offsetHeight - under.offsetHeight}px`; // it ends before his eyes, and gives up no line of its place
-    node.classList.toggle('over', done);
-    if (!u.whole) node.classList.toggle('plain', !at && ['line', 'doing'].includes(spot(x)) && !talk(x).some((e) => e.text || e.kind === 'pick')); // a press of his changes nothing under his finger
+    const u = my(id), end = spot(x) === 'over' && !at, rests = at && spot(x) !== 'ask', hold = u.press.mode === 'saving';
     node.classList.toggle('news', spot(x) === 'news' || x.state === 'asking');
-    const data = { ...x, last: 0, can: 0, day: kit.today(), done, cards: x.thread.filter((e) => e.card).map((e) => [cardOf(e.card)?.state, cardOf(e.card)?.title, cardOf(e.card)?.answer?.label]) };
-    one(body, data, () => (at ? askBody(x) : done ? overBody(x) : liveBody(x)));
+    const data = { ...x, last: 0, can: 0, day: kit.today(), cards: x.thread.filter((e) => e.card).map((e) => [cardOf(e.card)?.state, cardOf(e.card)?.title, cardOf(e.card)?.answer?.label]) };
+    one(body, data, () => (at ? askBody(x) : liveBody(x)));
     if (body.rows.get('one')?.sig === JSON.stringify(data)) shownLast = x.last;
     // The frame is for the step that is due: his words, his choice on the card, or 知道了.
     const press1 = x.can.map((k) => ({ k, label: PRESS[k], main: k === 'ok' })), say = { k: 'reply', label: tx(end || rests ? 'say_again' : 'reply'), main: spot(x) === 'ask' };
     const can = rests ? [say] : x.can.includes('ok') ? [...press1, say] : [...(spot(x) === 'pick' ? [{ k: 'card', card: x.card }] : []), say, ...press1];
-    sync(acts, can, (c) => c.k, (c) => (c.card ? toCard(c.card.id, tx('go_choose'), { class: 'btn', 'data-act': 'card', 'aria-label': tx('go_choose_card', { title: c.card.title }) }) : plain(c.main ? '' : 'ghost', c.label, (keyed, e) => {
+    sync(acts, at ? can : can.filter((c) => c.k !== 'reply'), (c) => c.k, (c) => (c.card ? toCard(c.card.id, tx('go_choose'), { class: 'btn', 'data-act': 'card', 'aria-label': tx('go_choose_card', { title: c.card.title }) }) : plain(c.main ? '' : 'ghost', c.label, (keyed, e) => {
       if (c.k === 'reply') return toggle(!my(id).open);
       if (c.k === 'ok' && tick() - my(id).since < READ) return missed(e, tx('not_counted', { why: tx('new_words_look') }));
       return press({ ...noteOf(id), last: shownLast }, c.k, node, keyed);
@@ -461,20 +449,20 @@ function noteRow({ item, at = '' }) {
       b.disabled = hold;
       if (b.dataset.act === 'reply') b.setAttribute('aria-expanded', String(u.open));
     }
-    const left = !u.open && (u.say.sent || u.draft.trim());
+    const left = at && !u.open && (u.say.sent || u.draft.trim());
     one(status, hold ? { is: 'saving' }
       : u.press.mode === 'failed' ? { is: 'failed', what: PRESS[u.press.sent.do], why: u.press.why, unsure: u.press.unsure }
       : u.bad ? { is: 'bad', text: u.bad }
       : left ? { is: 'left', lost: !!u.say.sent }
       : u.flash ? { is: 'flash', ...u.flash, over: end } : null, (o) => rowSays(o, id, node), false);
-    if (u.open !== !!box) { box = u.open ? replyBox(id, node, () => toggle(false), at) : null; under.replaceChildren(...(box ? [box] : [])); if (box) fit(box.area); }
+    if ((!at || u.open) !== !!box) { box = !at || u.open ? replyBox(id, node, at ? () => toggle(false) : backToList, at) : null; under.replaceChildren(...(box ? [box] : [])); if (box) fit(box.area); }
     box?.patch();
   };
   return node;
 }
 /** Its number and when he wrote it; at the right, always in the same place, where it stands. */
 function head(x) {
-  return h('div', { class: 'top-line' }, h('p', { class: 'meta' }, h('span', { class: 'px no' }, `#${x.id}`), ` · ${when(x.at)}`, x.from ? [' · ', txn('cut_from', { note: jump(x.from) })] : null, x.into.length ? [' · ', tx('was_cut'), ' ', x.into.map((n) => [jump(n), ' '])] : null), h('p', { class: 'at', 'data-is': spot(x) }, spot(x) === 'over' && my(x.id).whole && !usedUp(x) ? stand(x) : nameOf(x)));
+  return h('div', { class: 'top-line' }, h('p', { class: 'meta' }, h('span', { class: 'px no' }, `#${x.id}`), ` · ${when(x.at)}`, x.from ? [' · ', txn('cut_from', { note: jump(x.from) })] : null, x.into.length ? [' · ', tx('was_cut'), ' ', x.into.map((n) => [jump(n), ' '])] : null), h('p', { class: 'at', 'data-is': spot(x) }, nameOf(x)));
 }
 function talkOf(x, more = TALK) {
   const list = talk(x), before = list.length > more + 1 ? list.slice(0, -more) : [];
@@ -483,14 +471,8 @@ function talkOf(x, more = TALK) {
     list.slice(before.length).map((e) => line(e, x))) : null;
 }
 function liveBody(x) {
-  const over = spot(x) === 'over', s = over ? [] : stand(x).filter(Boolean); // it ends before his eyes: the head says how, and nothing under it grows
+  const over = spot(x) === 'over', s = stand(x).filter(Boolean);
   return h('div', {}, head(x), full(x.text, 'text'), talkOf(over && x.thread.at(-1)?.kind in PRESS ? { ...x, thread: x.thread.slice(0, -1) } : x), s.length ? h('p', { class: 'stand' }, s.flatMap((t, i) => (i ? [' · ', t] : t))) : null);
-}
-/** One that is over is its first words and how it ended; the rest opens. */
-function overBody(x) {
-  const long = size(x.text) > 80 || x.text.includes('\n'), talked = talk(x).some((e) => e.text || e.kind === 'pick');
-  return h('div', {}, head(x), h('div', { class: long ? 'what short' : 'what' }, x.text), h('p', { class: 'stand' }, stand(x)),
-    long || talked ? h('details', { class: 'told all', 'data-k': 'all' }, h('summary', {}, h('span', { class: 'open' }, tx('see_all')), h('span', { class: 'open shut' }, tx('fold'))), long ? h('div', { class: 'whole-text' }, x.text) : null, talkOf(x, 99)) : null);
 }
 function rowSays(o, id, node) {
   const u = my(id);
@@ -504,13 +486,13 @@ function rowSays(o, id, node) {
 function replyBox(id, node, shut, at) {
   const u = my(id), uid = `note-say-${at}${id}`; // the same note can stand in 需要你 too
   const area = h('textarea', { id: uid, rows: 1, 'aria-describedby': `${uid}-hint`, onkeydown: (e) => sends(go)(e), oninput: () => { u.draft = area.value; keep(`draft.${id}`, u.draft.trim() ? u.draft : ''); fit(area); box.patch(); } });
-  const label = h('label', { for: uid }), go = plain('', '', (keyed, e) => {
+  const label = h('label', { for: uid }), go = plain(at ? '' : 'primary', '', (keyed, e) => {
     if (tick() - u.since < READ) return missed(e, tx('not_counted', { why: tx('new_words_look') })); // what he wrote answers the words before
     return reply(id, node, keyed);
   }), cancel = plain('ghost', tx('no_words'), () => shut());
   go.setAttribute('aria-keyshortcuts', KEYS);
   const hint = h('p', { class: 'hint', id: `${uid}-hint` }), status = h('div', { class: 'status', tabindex: '-1' });
-  const box = h('div', { class: 'panel', onkeydown: (e) => { if (e.key === 'Escape' && !e.isComposing) shut(); } }, label, area, h('div', { class: 'send' }, go, keys(), cancel, hint), status);
+  const box = h('div', { class: 'panel', onkeydown: (e) => { if (at && e.key === 'Escape' && !e.isComposing) shut(); } }, label, area, h('div', { class: 'send' }, go, keys(), at ? cancel : null, hint), status);
   box.area = area;
   area.value = u.draft;
   box.patch = () => {
@@ -571,134 +553,164 @@ function renderAsks() {
     (i) => (i.group ? h('li', { class: 'group' }, h('h3', { 'data-section': i.group, 'data-count': i.n }, i.group, i.n ? [' ', h('span', { class: 'px' }, i.n)] : null)) : noteRow(i)));
 }
 
-// ─── The list, and what is over ──────────────────────────────────────
+// ─── One list and one conversation ──────────────────────────────────
 
-/** One list. What waits for him when he opens this part stands first, then the newest; a part split off a note stands
-    under the note it came from. The order is made once for each opening, and what we write on a note never moves it, nor
-    does what he says or presses there: he finds it where he saw it last. What begins to wait while he is here is counted
-    in the line above. One that is over leaves only when he has had his answer and does not see it go (`held`, leave()). */
-const onTop = new Map(); // the notes on top, by the note at the head of each family: which of WAITS it was
-let here = false, leftAt = 0, backAt = 0, seenAt = 0; // this part has its order · when he went from it · when the window came back · and since when he sees it here, the news not read yet
-const paths = () => {
-  const by = new Map(all().map((x) => [x.id, x]));
-  return function path(x) { const up = by.get(x.from); return [...(up ? path(up) : []), x.id]; }; // a part has a higher number than its note
-};
-function gone() { if (here || seenAt) leftAt = Date.now(); here = false; seenAt = 0; }
-document.addEventListener('visibilitychange', () => { if (document.hidden) return gone(); backAt = Date.now(); if (kit.here()) seenAt = backAt; });
-/** He opens this part: the first time, or after so long that nothing of it is before his eyes. A window that comes back
-    is asked for the news first, so that the order is that of now. News that comes late does not count as time away, and
-    a list he has touched since he is back stays as it is. */
-function arrive() {
-  if (!kit.here()) return gone();
-  if (here || kit.readAt() < backAt) return;
-  const back = seenAt || Date.now(), used = seenAt && kit.touched() >= seenAt; // in the same millisecond too
-  here = true;
-  seenAt = 0;
-  if (leftAt && (used || back - leftAt < AWAY)) return;
-  const path = paths();
-  onTop.clear(); shown.clear();
-  for (const x of all()) {
-    const at = WAITS.findIndex(([g]) => g === spot(x)), [head] = path(x);
-    if (at >= 0) onTop.set(head, Math.min(at, onTop.get(head) ?? at));
-  }
-}
-function lineUp() {
-  const path = paths(), top = ([head]) => onTop.get(head) ?? WAITS.length;
-  const order = (a, b) => { const i = a.findIndex((n, k) => n !== b[k]); return i < 0 ? a.length - b.length : !i ? b[0] - a[0] : i >= b.length ? 1 : a[i] - b[i]; };
-  return all().filter((x) => spot(x) !== 'over' || my(x.id).held).map((x) => [path(x), x]).sort(([a], [b]) => top(a) - top(b) || order(a, b)).map(([, x]) => x);
-}
-const WAITS = GROUPS.slice(0, 3);
-const forHim = (x) => WAITS.some(([g]) => g === spot(x));
 const nameOf = (x) => (spot(x) === 'line' && x.place ? tx(x.state === 'new' ? 'place_new' : x.unread ? 'place' : 'place_seen', { place: x.place }) : GROUPS.find(([g]) => g === spot(x))[1]);
-let wayTo = 0, way0 = []; // the note he was led to last, and those that waited then: the next press leads to the one behind it, also when that one is done
-/** What waits for him, in numbers, and one way to the next of it. The line is always there and always as high,
-    so that nothing under it moves when something comes or goes. */
-function waitsLine(list) {
-  const each = WAITS.map(([g, name]) => ({ g, name, ids: list.filter((x) => spot(x) === g).map((x) => x.id) })), ids = each.flatMap((k) => k.ids);
-  if (ids.includes(wayTo)) way0 = ids;
-  const to = [...way0.slice(way0.indexOf(wayTo) + 1), ...ids].find((id) => id !== wayTo && ids.includes(id)) || ids[0] || 0;
-  one(root.waits, { to, n: each.map((k) => k.ids.length), some: list.length > 0 }, () => h('span', {}, !ids.length ? (list.length ? tx('nothing_waits') : '')
-    : [h('span', {}, each.filter((k) => k.ids.length).map((k) => [h('span', { class: 'n' }, `${k.name} `, h('b', {}, k.ids.length)), ' '])), h('a', { class: 'go', href: `#/notes/${to}` }, h('span', { class: 'to' }, tx('see_next')), arrow())]), false);
+const group = (x) => x.state === 'asking' ? 'wait' : spot(x) === 'over' ? 'finished' : 'active';
+const warning = (x) => my(x.id).bad && !my(x.id).told;
+const groups = { wait: tx('mail_wait'), active: tx('mail_active'), finished: tx('mail_finished') };
+const subject = (x) => x.title || [...x.text.trim().replace(/\s+/g, ' ')].slice(0, 18).join('');
+const latest = (x) => {
+  const e = x.thread.findLast((m) => m.text || m.kind in PRESS), p = x.picks.at(-1);
+  if (p && p.at >= (e?.at || x.at)) return { at: p.at, text: tx('mail_picked', { label: p.label }) };
+  if (e?.card && cardOf(e.card)?.state !== 'open') {
+    const choice = x.picks.findLast((pick) => pick.card === e.card);
+    return { at: e.at, text: choice ? tx('mail_picked', { label: choice.label }) : tx('card_gone') };
+  }
+  const who = tx(!e || isHis(e) ? 'you' : 'assistant');
+  return { at: e?.at || x.at, text: tx('mail_preview', { who, text: e?.text || PRESS[e?.kind] || x.text }) };
+};
+const age = (at) => {
+  const minutes = Math.floor((kit.now() - at) / 60);
+  return minutes < 1 ? tx('mail_now') : minutes < 60 ? tx('mail_minutes', { n: minutes }) : minutes < 1440 ? tx('mail_hours', { n: Math.floor(minutes / 60) }) : tx('mail_days', { n: Math.floor(minutes / 1440) });
+};
+const matches = (x, find) => !find || '#' + x.id === find || [x.title, x.text, ...x.thread.flatMap((e) => [e.text, e.link?.label]), ...x.picks.flatMap((p) => [p.label, p.title])].some((s) => s?.toLowerCase().includes(find));
+const stamp = (x) => [x.last, x.picks.at(-1)?.id, x.card?.state].join('/');
+const selected = () => /^\/?notes\/(\d+|new)$/.exec(location.hash.slice(1) || location.pathname)?.[1];
+const narrow = matchMedia('(max-width: 719.98px)');
+let root, current, first, here = false, listTop = 0;
+const order = new Map(); // id -> last activity at the last explicit sort
+function sortMail() {
+  order.clear();
+  const rows = all().map((x) => ({ id: x.id, at: latest(x).at, version: stamp(x), group: group(x) }));
+  for (const row of rows.sort((a, b) => b.at - a.at || b.id - a.id)) order.set(row.id, row);
 }
-const shown = new Set(); // those that have stood in the list stay, whatever comes above them or changes on them
-let wide = false;        // the whole list is open
-const kept = (x) => { const u = my(x.id); return u.open || u.flash || u.bad || u.held || u.draft.trim() || u.say.sent || u.press.sent || u.led; };
-let root = null, foldNode = null;
+function focusList() {
+  const a = root.list.querySelector('[data-id="' + current + '"]') || root.list.querySelector('[aria-current]');
+  if (a?.getClientRects().length) { a.focus({ preventScroll: true }); a.scrollIntoView({ block: 'nearest' }); }
+  else root.find.focus({ preventScroll: true });
+}
+function backToList() {
+  if (selected()) { first = current; kit.visit('/notes', true); }
+  focusList();
+}
+function move(e) {
+  if (e.isComposing || e.keyCode === 229 || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (e.key === 'Escape' && !e.target.matches('input')) { e.preventDefault(); return backToList(); }
+  if (!['ArrowDown', 'ArrowUp'].includes(e.key) || e.target.matches('textarea') || !root.list.getClientRects().length) return;
+  const rows = [...root.list.querySelectorAll('a[data-id]')], i = rows.indexOf(e.target);
+  const to = i < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)));
+  if (rows[to]) { e.preventDefault(); rows[to].focus({ preventScroll: true }); rows[to].scrollIntoView({ block: 'nearest' }); }
+}
 function build() {
-  const box = pileBox(), waits = h('p', { class: 'waits' }), list = h('ul', { class: 'cards notes' }), none = h('p', { class: 'empty' }, tx('no_notes'));
-  const more = h('button', { type: 'button', class: 'more', 'data-more': 'notes-line' });
-  const find = h('input', { id: 'note-find', type: 'search', autocomplete: 'off', oninput: () => keepStill(render, find, SLIP) }), hits = h('ul', { class: 'rows notes' });
-  const nothing = h('p', { class: 'quiet' }), rest = h('button', { type: 'button', class: 'more', 'data-more': 'notes-over' }), name = h('span', { class: 'title' });
-  foldNode = h('details', { class: 'fold', ontoggle: () => keepStill(render, foldNode, SLIP) }, h('summary', {}, name), h('div', { class: 'filter' }, h('label', { for: 'note-find' }, tx('find_all_notes')), find), hits, nothing, rest);
-  root = { box, waits, list, none, more, find, hits, nothing, rest, name };
-  $('notes').append(box, h('div', { class: 'list' }, waits, list, none, more, foldNode));
-  // The address names this note already: a link to it changes nothing there, and still leads to it.
-  $('notes').addEventListener('click', (e) => { const a = e.target.closest('a[href^="#/notes/"]'); if (a?.getAttribute('href') === location.hash) { e.preventDefault(); aim(); } });
+  const box = pileBox(), list = h('div', { id: 'mail-list' }), talk = h('ul', { class: 'mail-talk' });
+  const find = h('input', { id: 'note-find', type: 'search', autocomplete: 'off', placeholder: tx('find_all_notes'), 'aria-label': tx('find_all_notes'), oninput: () => { list.scrollTop = 0; renderNotes(); } });
+  const refresh = h('button', { type: 'button', id: 'mail-refresh', onclick: () => { sortMail(); renderNotes(); list.scrollTop = 0; focusList(); } }, tx('mail_refresh'));
+  const add = h('a', { class: 'btn', href: '/notes/new' }, tx('mail_new'));
+  const sections = {};
+  for (const [key, label] of Object.entries(groups)) {
+    const count = h('span', { class: 'px' }), rows = h('ul', {});
+    const fold = key === 'finished';
+    const name = fold ? h('button', { type: 'button', 'aria-controls': 'mail-finished', 'aria-expanded': 'false', onclick: () => { root.finished = !root.finished; renderNotes(); } }, label, count) : h('span', {}, label, count);
+    const section = h('section', { 'data-group': key }, h('h3', {}, name), rows);
+    if (fold) rows.id = 'mail-finished';
+    list.append(section);
+    sections[key] = { section, rows, count, name };
+  }
+  const none = h('p', { class: 'empty' }), title = h('h3', { tabindex: '-1', id: 'mail-title' });
+  const back = h('button', { class: 'mail-back', type: 'button', onclick: backToList }, tx('mail_back'));
+  const folder = h('div', { class: 'mail-folder' }, h('div', { class: 'mail-tools' }, find, add), h('div', { class: 'mail-news' }, refresh, h('span', { class: 'meta' }, tx('mail_keys'))), list);
+  const pane = h('section', { class: 'mail-pane', 'aria-labelledby': title.id }, h('div', { class: 'mail-head' }, back, title), talk, box);
+  root = { box, list, talk, none, find, refresh, sections, folder, pane, title, finished: false };
+  list.append(none);
+  $('notes').append(folder, pane);
+  $('notes').addEventListener('keydown', move);
+  narrow.addEventListener('change', () => { if (kit.here()) renderNotes(); });
 }
-/** A note that is not over, found by the search: where it stands, and the way there. */
-const hitRow = (x) => h('li', { class: 'note' }, h('p', { class: 'meta' }, h('span', { class: 'px no' }, `#${x.id}`), ` · ${nameOf(x)}`), h('a', { class: 'what short', href: `#/notes/${x.id}` }, x.text));
+function summaryRow(o) {
+  return h('li', {}, h('a', { href: '/notes/' + o.id, 'data-id': o.id, 'aria-current': o.on ? 'page' : null, class: o.unread ? 'unread' : '' },
+    h('span', { class: 'mail-subject' }, o.title), h('time', { title: when(o.at) }, o.age),
+    h('span', { class: 'mail-snippet' }, o.text), h('span', { class: 'mail-state' }, o.state)));
+}
+/** The latest sentence and the action due always follow the disk. Only an explicit refresh or a
+    new visit sorts by time. New rows come last. A question that ended leaves the waiting count now. */
 function renderNotes() {
   if (!kit.state().notes) return;
+  if (!kit.here()) { if (!document.hidden) here = false; return; }
   if (!root) build();
-  root.box.patch();
-  if (wide && !opened.has('notes-line')) shown.clear();
-  wide = opened.has('notes-line');
-  arrive();
-  const list = lineUp(), items = [], on = new Set();
-  for (const [i, x] of list.entries()) { // a part stands behind its note, and stays with it
-    if (wide || i < NEWEST || shown.has(x.id) || forHim(x) || kept(x) || on.has(x.from) || shown.has(x.from)) { items.push(x); on.add(x.id); }
+  const target = selected(), id = Number(target);
+  if (!here) { sortMail(); first = null; here = true; }
+  const items = new Map(all().map((x) => [x.id, x])), lists = { wait: [], active: [], finished: [] };
+  const find = root.find.value.trim().toLowerCase();
+  let changes = false;
+  for (const x of items.values()) if (!order.has(x.id)) order.set(x.id, { version: '', group: 'active' });
+  for (const [key, before] of order) {
+    const x = items.get(key);
+    if (!x) continue;
+    if (before.version !== stamp(x)) changes = true;
+    // Never sort a new question under his pointer. Ended questions leave the count immediately.
+    // A failed action must remain visible until he has actually seen the reason.
+    const where = group(x);
+    if (matches(x, find)) {
+      if (warning(x)) lists.active.push(x);
+      else if (where === 'wait' && before.group !== 'wait') lists.active.push(x);
+      else lists[where].push(x);
+    }
   }
-  const cut = list.length - items.length;
-  if (!wide) for (const x of items) shown.add(x.id);
-  waitsLine(list);
-  Object.assign(root.waits.dataset, { section: tx('view_notes'), count: list.length });
-  sync(root.list, items.map((item) => ({ item })), (i) => i.item.id, noteRow);
-  root.none.hidden = all().length > 0;
-  root.more.hidden = !cut && !(wide && list.length > NEWEST);
-  root.more.textContent = cut ? tx('older', { n: cut }) : tx('fold');
-  root.more.setAttribute('aria-expanded', String(!cut));
-  const over = all().filter((x) => spot(x) === 'over' && !my(x.id).held), find = root.find.value.trim().toLowerCase();
-  foldNode.hidden = !over.length && all().length <= SHOWN;
-  Object.assign(foldNode.firstChild.dataset, { section: tx(over.length ? 'note_over' : 'find_notes'), count: over.length });
-  one(root.name, over.length, (k) => h('span', {}, k ? [tx('note_over'), ' ', h('span', { class: 'px' }, k)] : tx('find_notes')), false);
-  if (!foldNode.open) return;
-  const has = (x) => `#${x.id}` === find || [x.text, ...x.thread.map((e) => e.text), ...x.picks.map((p) => p.label)].some((t) => t && t.toLowerCase().includes(find));
-  const hit = find ? all().filter(has) : over, whole = opened.has('notes-over');
-  sync(root.hits, hit.filter((x, i) => whole || i < SHOWN || (spot(x) === 'over' && kept(x))).map((x) => ({ item: x, live: spot(x) !== 'over' || !!my(x.id).held })), (i) => `${i.item.id}${i.live ? ':live' : ''}`, (i) => (i.live ? hitRow(i.item) : noteRow(i)));
-  root.nothing.hidden = hit.length > 0;
-  root.nothing.textContent = find ? tx('not_found', { text: root.find.value.trim() }) : tx('none_over');
-  root.rest.hidden = hit.length <= SHOWN;
-  root.rest.textContent = whole ? tx('fold') : tx('show_more', { n: hit.length - SHOWN });
-  root.rest.setAttribute('aria-expanded', String(whole));
+  first ??= lists.wait[0]?.id ?? lists.active[0]?.id;
+  const x = items.get(target ? id : narrow.matches ? null : first);
+  const changed = !root.talk.firstChild || current !== x?.id;
+  if (!root.folder.hidden) listTop = root.list.scrollTop;
+  root.folder.hidden = narrow.matches && !!target;
+  root.pane.hidden = narrow.matches && !target;
+  root.refresh.hidden = !changes;
+  root.box.hidden = !!x || !!id;
+  root.talk.hidden = !x;
+  if (x) {
+    current = x.id;
+    const body = root.talk.querySelector('.mail-body');
+    const end = changed || !body || body.scrollHeight - body.clientHeight - body.scrollTop < 24;
+    if (end) keep('read.' + x.id, stamp(x));
+    root.title.textContent = subject(x);
+    sync(root.talk, [{ item: x }], (i) => i.item.id, noteRow);
+    if (end) requestAnimationFrame(() => {
+      const scroller = root.talk.querySelector('.mail-body');
+      if (current === x.id && scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+  } else {
+    sync(root.talk, [], () => '', noteRow);
+    root.title.textContent = id ? tx('no_such_note', { note: '#' + id }) : tx('mail_new');
+    if (!root.box.hidden) root.box.patch();
+  }
+  for (const [key, rows] of Object.entries(lists)) {
+    const s = root.sections[key], fold = key === 'finished';
+    s.section.hidden = !rows.length;
+    s.count.textContent = rows.length;
+    const folded = fold && !root.finished && !find;
+    if (fold) { s.name.setAttribute('aria-expanded', String(!folded)); s.name.disabled = !!find; }
+    sync(s.rows, folded ? [] : rows.map((item) => {
+      const recent = latest(item);
+      const unread = warning(item) || !!item.say && read('read.' + item.id) !== stamp(item) && !isHis(item.thread.at(-1));
+      return { ...recent, id: item.id, title: subject(item), age: age(recent.at), on: item === x, unread, state: warning(item) ? tx('mail_failed') : nameOf(item) };
+    }), (o) => o.id, summaryRow);
+  }
+  root.none.hidden = Object.values(lists).some((l) => l.length);
+  root.none.textContent = find ? tx('not_found', { text: root.find.value.trim() }) : tx('no_notes');
+  if (!root.folder.hidden) root.list.scrollTop = listTop;
 }
-
-// ─── Where he is led to ──────────────────────────────────────────────
-
-let aimed = '';
-/** The address names a note: it comes into sight, wherever it stands. `back`: he comes back, to the place he left. */
 function aim(back) {
-  const hash = location.hash, id = Number(/^#\/notes\/(\d+)$/.exec(hash)?.[1]);
-  if (hash === aimed && !id) return;
-  aimed = hash;
-  if (back) return;
-  if (!id) { if (!typingIn()) scrollTo(0, 0); return; }
-  const x = noteOf(id);
-  if (!x) return tell(tx('no_such_note', { note: `#${id}` }), root.box);
-  for (const u of mine.values()) u.led = false;
-  my(id).led = true;
-  wayTo = id;
-  if (spot(x) === 'over' && !my(id).held) { root.find.value = ''; foldNode.open = true; }
-  byHand(render);
-  const row = $('notes').querySelector(`[data-note="${id}"]`), rest = row?.querySelector('details.all');
-  if (rest) rest.open = true;
-  goTo(row);
+  if (!kit.here()) return;
+  byHand(renderNotes);
+  if (selected() === 'new' && !back) $('note-new').focus({ preventScroll: true });
+  else if (selected()) focusOn(root.title);
+  else if (back) focusList();
 }
 /** The notes that led to a question, and what he has already said there while it still asks him. */
 const from = (c) => (c.from_notes || []).map((n) => {
   const x = c.state === 'open' && noteOf(n), asked = x && x.thread.findLast((e) => e.card === c.id)?.id;
   return { n, said: !x ? '' : x.state === 'withdrawn' ? 'drop' : x.thread.some((e) => e.kind === 'reply' && e.id > asked) ? 'reply' : '' };
 });
-const behind = (c) => (c.from_notes?.length ? h('p', { class: 'links' }, from(c).map(({ n, said }) => h('a', { href: `#/notes/${n}` }, tx({ drop: 'from_dropped', reply: 'from_replied' }[said] || 'from_note', { note: `#${n}`, press: PRESS.drop })))) : null);
+const behind = (c) => (c.from_notes?.length ? h('p', { class: 'links' }, from(c).map(({ n, said }) => h('a', { href: `/notes/${n}` }, tx({ drop: 'from_dropped', reply: 'from_replied' }[said] || 'from_note', { note: `#${n}`, press: PRESS.drop })))) : null);
 
 return { render: () => { renderAsks(); renderNotes(); }, titles, take, heard, leave, saving, waiting, aim, from, behind };
 };

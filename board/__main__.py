@@ -8,10 +8,10 @@
   board take ID --answer N --lane NAME      "I start on answer N": it cannot be changed any more
   board done ID --answer N --lane NAME "what happened"   one plain sentence, shown on the page
   board direction add FILE.json | close ID  the new directions the lead is choosing
-  board note list [--all] [--json]          what the owner dropped under Notes, in the page's order
+  board note list [--all] [--json]          what the owner dropped under Notes, in work order
   board note show N [--json]                one note: its words, the thread, and the number to read by
   board note say N --read EVENT [--answer ID] --state seen|doing|asking|done|kept --lane NAME
-                 ["one or two plain sentences"] [--link URL --label TEXT] [--card ID]
+                 ["one or two plain sentences"] [--link URL --label TEXT] [--card ID] [--title TEXT]
   board note split N FILE --read EVENT [--answer ID] --lane NAME   one note that is several: {"items": [pieces of its own words]}
   board note stale                          notes without news from us for too long; exit 1 when there are any
   board collect NAME...                     read again what the sessions are doing ("lanes")
@@ -117,13 +117,14 @@ def run_note(args: argparse.Namespace, store: Store, cfg: Config) -> int:
         if args.json:
             print(json.dumps([for_lane(i) for i in items], ensure_ascii=False))
         for i in [] if args.json else items:
-            print(note_head(i), one_title(i["text"]))
+            answered = [f"card {i['picks'][-1]['card']} answered"] if i["answer"] else []
+            print(note_head(i), *answered, i.get("title") or one_title(i["text"]))
     elif args.sub == "show":
         item = notes.item(args.note)
         print(json.dumps(for_lane(item), ensure_ascii=False) if args.json else note_text(item))
     elif args.sub == "say":
         event = notes.say(args.note, read=args.read, answer=args.answer, state=args.state, lane=args.lane, owner=cfg.owner, text=args.text,
-                          url=args.link, label=args.label, card=args.card)
+                          url=args.link, label=args.label, card=args.card, title=args.title)
         print(f"{args.state} #{args.note}, event {event}")
         if args.state == "asking":  # saved all the same: he may have raised it himself
             for line in extra.load().after_question(store, args.text):
@@ -196,6 +197,7 @@ def parser() -> argparse.ArgumentParser:
     n.add_argument("text", nargs="?", help="what the owner reads; only seen can do without")
     n.add_argument("--link")
     n.add_argument("--label", help="the words of the link")
+    n.add_argument("--title", help="short subject for this note, aim for 12 to 18 characters")
     n.add_argument("--card", help="with asking: the open card to choose on")
     n = no.add_parser("split")
     n.add_argument("note", type=int)
