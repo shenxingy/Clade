@@ -356,6 +356,8 @@ DECLARED_RESOURCES = {
     ),
     # The local queue behind `bind --local`; tasks.py looks for it beside itself first.
     "tasks": (
+        (REPO_ROOT / "configs/scripts/task-messages.py", Path("scripts/task-messages.py")),
+        (REPO_ROOT / "configs/scripts/redact.py", Path("scripts/redact.py")),
         (
             REPO_ROOT / "configs" / "scripts" / "task_ledger.py",
             Path("scripts/task_ledger.py"),

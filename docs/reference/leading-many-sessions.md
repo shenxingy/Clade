@@ -19,6 +19,7 @@ evidence behind each rule, with its sources, is in the
 - [Reading](#reading)
 - [Landing](#landing)
 - [Rules, notes and questions](#rules-notes-and-questions)
+- [Which questions still need an answer?](#which-questions-still-need-an-answer)
 - [The leader stops too](#the-leader-stops-too)
 
 ## The one thing to watch
@@ -113,6 +114,62 @@ they meant to do. Read the state from the queue, Git and the patrol.
 - A question to the leader names the decision, a recommendation and what happens
   without an answer. The asker goes on with the rest. A question nobody answered
   comes back louder, not only once.
+
+## Which questions still need an answer?
+
+Use [task-messages.py](../../configs/scripts/task-messages.py) on one machine.
+It shares the relay hook's local message file. The regular install puts it in
+the scripts directory. The Codex plugin ships it beside the tasks helper.
+From a checkout, try the following with invented names in a scratch home.
+
+```bash
+(
+HOME=$(mktemp -d) || exit 1
+export HOME
+messages=configs/scripts/task-messages.py
+export CLADE_MESSAGE_LOG="$HOME/notes.log"   # optional existing text log
+(umask 077 && touch "$CLADE_MESSAGE_LOG")
+
+echo 'Which format should we export?' | python3 "$messages" send \
+  --from editor --to lead --project atlas --task export --kind question --id format-1
+python3 "$messages" read --mine lead --unanswered
+
+echo 'Use CSV.' | python3 "$messages" send \
+  --from lead --to editor --project atlas --task export --kind answer --reply-to format-1
+python3 "$messages" read --mine lead --unanswered   # []
+)
+```
+
+A send puts a record in a local inbox. It never types in a window, starts a
+model, executes an order or changes a claim. Read without `--unanswered` to see
+all messages addressed to you, or add `--sent` to follow questions you asked.
+Filter either view with `--project` and `--task`. Use the queue's project and task
+IDs. Lane names correlate messages and give no authority to act.
+
+A question stays open until a declared answer names its `message_id`, reverses
+the route and matches both project and task. An order, correction, result or
+refusal leaves it open. Stop the refused action. If work itself answered the
+question, send an answer pointing to the evidence. An older hook observation
+gets a stable ID for its position in the append-only file. A guessed answer
+or an answer without a reply ID cannot settle anything. Omit missing project
+or task fields when replying to an old question. An unknown recipient cannot
+appear in a named inbox.
+
+Send 1–4096 characters on standard input. Use `--private` for metadata only.
+Private sessions and replies to private questions also withhold the body.
+Both files keep only redacted text otherwise. Use a separate private channel for sensitive details. The JSON lines
+live in `~/.local/state/clade/orchestration/messages.jsonl` (0600). Keep the
+existing log and sender running during rollout. For a parallel text entry,
+set `CLADE_MESSAGE_LOG` or pass `--log` with an absolute path to a separate,
+existing 0600 file you own. No text log is chosen implicitly. Neither path
+accepts a linked file.
+
+Supply a unique `--id` once per send and reuse it with the same input on retry.
+The receipt reports whether the message already existed and whether the text
+copy was written. If that copy failed after the inbox write, the retry fills
+the gap. A corrupt inbox or incomplete line returns exit 2. Preserve the file
+and reconcile it with the old log before relying on any empty result.
+Unset the text log option to stop mirroring. The old log remains usable.
 
 ## The leader stops too
 
