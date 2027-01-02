@@ -95,7 +95,7 @@ type guard struct {
 	warnings                []string
 	fallback                bool
 	remaining               int
-	files                   map[string]string
+	files                   map[string]stream
 }
 
 func (g *guard) deny(reason string) {
@@ -185,23 +185,55 @@ func (g *guard) legacy(input []byte) answer {
 		return answer{}
 	}
 	var r reply
-	if json.Unmarshal(data, &r) != nil || r.Output.Event != "PreToolUse" {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&r) != nil || decoder.Decode(new(any)) != io.EOF || r.Output.Event != "PreToolUse" {
 		return fail
 	}
 	a := r.Output
-	if a.Decision == "deny" && a.Reason != "" {
+	// Validate the answer from the source protocol first. Otherwise Kimi
+	// could turn a malformed refusal into silence by dropping unknown fields.
+	var wire struct {
+		Fields map[string]json.RawMessage `json:"hookSpecificOutput"`
+	}
+	if json.Unmarshal(data, &wire) != nil {
+		return fail
+	}
+	for _, raw := range wire.Fields {
+		if string(raw) == "null" {
+			return fail
+		}
+	}
+	if a.Decision == "deny" {
+		if strings.TrimSpace(a.Reason) == "" || a.Updated != nil || a.Context != "" {
+			return fail
+		}
 		return a
 	}
-	if g.runtime == "kimi" {
-		if a.Updated != nil {
+	if a.Reason != "" {
+		return fail
+	}
+	if a.Updated != nil {
+		var command string
+		if json.Unmarshal(a.Updated["command"], &command) != nil || strings.TrimSpace(command) == "" {
+			return fail
+		}
+		if g.runtime == "codex" {
+			if a.Decision != "allow" {
+				return fail
+			}
+		} else if a.Decision != "" {
+			return fail
+		}
+		if g.runtime == "kimi" {
 			return answer{Decision: "deny", Reason: "A safer command is required but this tool cannot apply a rewrite."}
 		}
-		return answer{}
-	}
-	if a.Updated != nil && a.Updated["command"] != nil && ((g.runtime == "codex" && a.Decision == "allow") || (g.runtime == "claude" && a.Decision == "")) {
 		return a
 	}
-	if a.Decision == "" && a.Updated == nil && a.Context != "" {
+	if a.Decision == "" && strings.TrimSpace(a.Context) != "" && g.runtime != "codex" {
+		if g.runtime == "kimi" {
+			return answer{}
+		}
 		return a
 	}
 	return fail
@@ -226,7 +258,7 @@ func run(input []byte, runtime, root, config string) (out answer) {
 	}
 	g.policy = p
 	g.remaining = p.Source
-	g.files = make(map[string]string)
+	g.files = make(map[string]stream)
 	g.parse(g.original, 0, false)
 	if g.sharedDeny != "" {
 		g.deny(g.sharedDeny)
@@ -261,6 +293,8 @@ func main() {
 	}
 	if *runtime != "kimi" {
 		a.Event = "PreToolUse"
+	} else {
+		a.Event = ""
 	}
 	if json.NewEncoder(os.Stdout).Encode(reply{a}) != nil {
 		os.Exit(1)

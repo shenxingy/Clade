@@ -265,6 +265,8 @@ func (s *script) walk(f syntax.Node) {
 			if c, ok := node.Cmd.(*syntax.CallExpr); ok {
 				s.active = node
 				s.call(node, c, s.words(c))
+			} else if node.Cmd == nil && len(node.Redirs) > 0 {
+				s.filesWritten(node, []word{{s: ":"}})
 			}
 		}
 		return true

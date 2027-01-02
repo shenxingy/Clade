@@ -98,11 +98,30 @@ func (s *script) file(name string) string {
 	return path.Join(s.cwd, name)
 }
 
+// Preserve an unknown stream as data. Consult the legacy guard only if
+// that stream reaches an interpreter or another policy-sensitive consumer.
+type stream struct {
+	text    string
+	unknown bool
+}
+
+func (s *script) consume(data stream) string {
+	if data.unknown {
+		s.fallback = true
+		return ""
+	}
+	return data.text
+}
+
 func (s *script) stored(name string) string {
-	return s.files[s.file(name)]
+	return s.consume(s.files[s.file(name)])
 }
 
 func (s *script) stdin(st *syntax.Stmt) string {
+	return s.consume(s.input(st))
+}
+
+func (s *script) input(st *syntax.Stmt) stream {
 	for i := len(st.Redirs) - 1; i >= 0; i-- {
 		r := st.Redirs[i]
 		if r.N != nil && r.N.Value != "0" {
@@ -111,18 +130,18 @@ func (s *script) stdin(st *syntax.Stmt) string {
 		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
 			if r.Hdoc == nil {
-				return ""
+				return stream{}
 			}
-			return s.text(r.Hdoc)
+			return stream{text: s.text(r.Hdoc)}
 		case syntax.WordHdoc:
-			return s.word(r.Word).s
+			return stream{text: s.word(r.Word).s}
 		case syntax.RdrIn:
-			return s.stored(s.word(r.Word).s)
+			return s.files[s.file(s.word(r.Word).s)]
 		}
 	}
 	from := s.pipes[st]
 	if from == nil {
-		return s.inherited
+		return stream{text: s.inherited}
 	}
 	for {
 		b, ok := from.Cmd.(*syntax.BinaryCmd)
@@ -133,33 +152,32 @@ func (s *script) stdin(st *syntax.Stmt) string {
 	}
 	c, ok := from.Cmd.(*syntax.CallExpr)
 	if !ok {
-		return ""
+		return stream{}
 	}
 	a := unwrap(s.words(c))
 	if len(a) == 0 {
-		return ""
+		return stream{}
 	}
 	return s.output(from, a)
 }
 
-func (s *script) output(from *syntax.Stmt, a []word) string {
+func (s *script) output(from *syntax.Stmt, a []word) stream {
 	switch path.Base(a[0].s) {
 	case "echo":
-		return join(skipOpts(a[1:], ""))
+		return stream{text: join(skipOpts(a[1:], "")) + "\n"}
 	case "printf":
 		args := skipOpts(a[1:], "")
 		if len(args) == 0 {
-			return ""
+			return stream{}
 		}
 		if len(args) == 1 {
-			return ansi(args[0].s)
+			return stream{text: ansi(args[0].s)}
 		}
 		var b strings.Builder
 		format := ansi(args[0].s)
 		spec := strings.Split(format, "%s")
 		if len(spec) < 2 {
-			s.fallback = true
-			return ""
+			return stream{unknown: true}
 		}
 		for i := 1; i < len(args); {
 			b.WriteString(spec[0])
@@ -167,23 +185,22 @@ func (s *script) output(from *syntax.Stmt, a []word) string {
 				v := at(args, i)
 				i++
 				if len(literal)+b.Len()+len(v) > s.Source {
-					s.fallback = true
-					return ""
+					return stream{unknown: true}
 				}
 				b.WriteString(v)
 				b.WriteString(literal)
 			}
 		}
-		return b.String()
+		return stream{text: b.String()}
 	case "cat":
 		if len(a) > 1 {
-			return s.stored(a[1].s)
+			return s.files[s.file(a[1].s)]
 		}
-		return s.stdin(from)
+		return s.input(from)
 	case "tee":
-		return s.stdin(from)
+		return s.input(from)
 	}
-	return ""
+	return stream{}
 }
 
 func (s *script) filesWritten(st *syntax.Stmt, a []word) {
@@ -203,29 +220,32 @@ func (s *script) filesWritten(st *syntax.Stmt, a []word) {
 		return
 	}
 	s.configFile(st)
-	text := s.output(st, a)
-	if text == "" {
-		return
-	}
+	data := s.output(st, a)
 	if name == "tee" {
 		for _, f := range skipOpts(a[1:], "") {
-			s.files[s.file(f.s)] = text
+			s.save(f.s, data, has(a[1:], "-a --append"))
 		}
 	}
 	for _, r := range st.Redirs {
-		if r.Op != syntax.RdrOut && r.Op != syntax.AppOut && r.Op != syntax.ClbOut {
-			continue
+		if r.Op == syntax.RdrOut || r.Op == syntax.AppOut || r.Op == syntax.ClbOut {
+			s.save(s.word(r.Word).s, data, r.Op == syntax.AppOut)
 		}
-		dst := s.file(s.word(r.Word).s)
-		if r.Op == syntax.AppOut && s.files[dst] != "" {
-			if len(s.files[dst])+len(text) > s.remaining {
-				s.fallback = true
-				return
-			}
-			text = s.files[dst] + "\n" + text
-		}
-		s.files[dst] = text
 	}
+}
+
+func (s *script) save(name string, data stream, appending bool) {
+	dst := s.file(name)
+	previous := s.files[dst]
+	if appending && (previous.text != "" || previous.unknown) {
+		if previous.unknown || data.unknown || len(previous.text)+len(data.text) > s.remaining {
+			data = stream{unknown: true}
+		} else {
+			s.remaining -= len(previous.text) + len(data.text)
+			data.text = previous.text + data.text
+		}
+	}
+	// Even an empty truncating write replaces the previous contents.
+	s.files[dst] = data
 }
 
 func (s *script) shell(st *syntax.Stmt, args []word, remote bool) {
@@ -296,6 +316,9 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		s.parse(s.stdin(st), s.depth+1, s.remote)
 	}
 	if len(a) == 0 {
+		if len(st.Redirs) > 0 {
+			s.filesWritten(st, []word{{s: ":"}})
+		}
 		for _, v := range c.Assigns {
 			s.assign(v)
 		}
@@ -325,7 +348,7 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		s.push(c, a)
 	case "rm":
 		s.remove(a[1:])
-	case "cat", "tee", "echo", "printf":
+	case "cat", "tee", "echo", "printf", ":":
 		s.filesWritten(st, a)
 	case "cd", "pushd":
 		target := at(skipOpts(a[1:], ""), 0)
@@ -352,7 +375,7 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 	case "scp":
 		if len(a) > 2 && strings.Contains(a[len(a)-1].s, ":") {
 			for _, src := range a[1 : len(a)-1] {
-				if text := s.stored(src.s); text != "" {
+				if text, ok := s.files[s.file(src.s)]; ok {
 					s.files[s.file(path.Base(src.s))] = text
 				}
 			}

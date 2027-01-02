@@ -200,3 +200,50 @@ class Guard(unittest.TestCase):
         self.check_guard(prefix + "gh pr -R team/sample create", "deny")
         self.check_guard(prefix + "operation='gh pr create'; eval \"$operation\"", "deny")
         self.check_guard(prefix + "gh pr create --dry-run", "pass")
+
+    def test_fallback_rejects_bad_answers_before_kimi_conversion(self):
+        root = self.home / "fallback"
+        shell = root / "configs/hooks/pre-tool-guardian.sh"
+        python = root / "plugins/clade/hooks/pre_tool_guardian.py"
+        shell.parent.mkdir(parents=True)
+        python.parent.mkdir(parents=True)
+        extra = ("--legacy-root", str(root))
+
+        def respond(fields):
+            wire = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}})
+            shell.write_text("cat >/dev/null\ncat <<'END'\n" + wire + "\nEND\n")
+            python.write_text("import sys\nsys.stdin.read()\nprint(" + repr(wire) + ")\n")
+
+        for runtime in ("claude", "kimi", "codex"):
+            decision = {"permissionDecision": "allow"} if runtime == "codex" else {}
+            for fields in (
+                {}, {"permissionDecision": "deny"}, {"permissionDecision": "bogus"},
+                {"permissionDecision": "deny", "permissionDecisionReason": "stop",
+                 "updatedInput": {"command": "echo wrong"}},
+                {"updatedInput": {"command": None}, **decision},
+                {"updatedInput": {"command": 42}, **decision},
+                {"updatedInput": {"command": " "}, **decision},
+                {"permissionDecisionReason": "stop", "additionalContext": "note"},
+                {"permissionDecision": "allow", "additionalContext": "note"},
+            ):
+                with self.subTest(runtime=runtime, fields=fields):
+                    respond(fields)
+                    self.check_guard("echo '", "deny", runtime, extra=extra)
+            respond({"updatedInput": {"command": "echo okay"}, **decision})
+            self.check_guard("echo '", "deny" if runtime == "kimi" else "rewrite", runtime, extra=extra)
+            respond({"permissionDecision": "deny", "permissionDecisionReason": "stop"})
+            out = self.check_guard("echo '", "deny", runtime, extra=extra)
+            self.assertEqual(out["permissionDecisionReason"], "stop")
+
+    def test_output_is_data_until_consumed(self):
+        script = "cat > demo <<'EOF'\nrm -rf ~\nEOF\n"
+        for text in ("printf '%04d' 3 > note", "printf '%04d' 3 > note; cat note > copy",
+                     script + "printf '' > demo; sh demo",
+                     script + ": > demo; sh demo", script + "> demo; sh demo",
+                     script + "cat > demo <<'EMPTY'\nEMPTY\nsh demo",
+                     script + "printf '%s' '' | tee demo; sh demo"):
+            with self.subTest(text=text):
+                self.check_guard(text, "pass")
+        self.check_guard("printf '%04d' 3 > note; sh note", "deny")
+        self.check_guard(script + "printf '' >> demo; sh demo", "deny")
+        self.check_guard(script + "printf '%s' 'echo ok' | tee -a demo; sh demo", "deny")
