@@ -200,8 +200,13 @@ def mirror(log, row, retry):
             f'project={row["project"] or "-"} task={row["task"] or "-"} id={row["message_id"]}{reply} | {body}\n').encode()
     if retry:
         with os.fdopen(os.dup(log.fileno()), "rb") as reader:
-            if line in reader:
-                return
+            for existing in reader:
+                if existing == line:
+                    return
+                if existing == line[:-1]:
+                    # Only the terminator was lost. Finish the same row.
+                    append(log, b"\n")
+                    return
     end = log.seek(0, os.SEEK_END)
     prefix = b"\n" if end and os.pread(log.fileno(), 1, end - 1) != b"\n" else b""
     append(log, prefix + line)

@@ -62,6 +62,11 @@ class Messages(TestCase):
         assert self.open_ids() == ["first", "other"]
         self.send("answer", "ok", "--reply-to", "first", sender="reed", to="fern", body="Use CSV")
         assert self.open_ids() == ["other"]
+        original = self.log.read_bytes()
+        self.log.write_bytes(original[:-1])
+        self.send("answer", "ok", "--reply-to", "first", sender="reed", to="fern", body="Use CSV")
+        assert self.log.read_bytes() == original
+        assert self.open_ids() == ["other"]
         assert self.cli("read", "--mine", "fern")[-1]["text"] == "Use CSV"
         self.send("answer", "late", "--reply-to", "first", sender="reed", to="fern", error=True)
         assert self.open_ids("--task", "t2") == []
