@@ -186,6 +186,12 @@ Subagents, dispatched workers, dry runs and queued merges get no suggestion.
 The local `handoff-nudges.jsonl` records a timestamp, session digest, count
 and trigger for the follow-up sample. It contains no commands or task text.
 
+## Command decisions
+
+The [command guard inventory](command-guard.md) lists what the Claude and
+Codex hooks refuse, rewrite or warn about, with the tests and history for
+each rule. Start there when the two hooks give different answers.
+
 ## Direct pull requests
 
 In a checkout with GitHub Actions workflows, the Claude Bash guardian
