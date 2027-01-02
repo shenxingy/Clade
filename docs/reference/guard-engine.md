@@ -1,8 +1,8 @@
 # Command guard candidate
 
-This is a standalone comparison tool. Installation, hook registration and
-the existing enforcement path are unchanged. The candidate has no recorder
-and should stay out of live hook configurations.
+The existing hooks still decide every call. Run the candidate directly
+for a synthetic example or enable a private comparison on Linux. Hook
+registration stays unchanged. Never register the observer as a guard.
 
 ## Try a synthetic event
 
@@ -84,6 +84,56 @@ string intact. The scale test also measures the bytes passed to an external
 `tr` process. Go reads the source directly. The harness reports failures
 and exits nonzero even for these cases. Keep both visible when reviewing
 compatibility.
+
+## Record comparisons on Linux
+
+Recording is off by default. Use the hook scripts from this revision,
+Python with Unix socket pairs and `posix_spawn`, and GNU `timeout` in
+`/usr/bin`. In a trusted checkout, build for the current host as above.
+Use a local home directory. These commands stop if the directory already
+exists and enable the observer only after the private key is in place.
+
+```bash
+(
+  set -e
+  umask 077
+  dir="$HOME/.clade-guard-shadow"
+  mkdir -m 700 "$dir"
+  head -c 32 /dev/urandom > "$dir/key"
+  install -m 700 guard/build/clade "$dir/clade"
+)
+```
+
+The hooks send a copy of the event through an anonymous pipe or socket.
+For a rewrite they also supply the replacement to compare in memory.
+The child has no connection to the reply stream and the hook never waits
+for its answer. A missing, slow or broken observer can lose observations.
+The child has a three-second deadline. Oversize input (over 2 MiB or
+beyond the Codex socket buffer) can be dropped. A parse fallback records
+`fallback` without starting another hook. Git and peer checks run after
+the original check, so state can change between observations.
+
+Each client has its own mode 0600 file in the directory, `claude.jsonl`,
+`codex.jsonl` or `kimi.jsonl`. Each line has only `old`, `new` and `hash`.
+The verdicts are `pass`, `warn`, `deny` or `rewrite`. The candidate can also
+report `fallback` or `rewrite-different` when both rewrote the command but
+chose different text. Kimi counts a rewrite as a refusal and a warning as
+a pass. The hash is HMAC-SHA-256 of the decoded command with the local
+key. It reveals repetitions within that installation. Keep the key and
+logs private. No command, reason, prompt, path or timestamp is logged.
+
+Count pairs locally, without displaying hashes, after a client has run.
+
+```bash
+jq -r '[.old,.new] | @tsv' "$HOME/.clade-guard-shadow/claude.jsonl" | sort | uniq -c
+```
+
+Set `CLADE_GUARD_NO_SHADOW=1` in the hook environment to opt out for a
+process. To stop new recordings for the account, remove execute permission
+with `chmod 600 "$HOME/.clade-guard-shadow/clade"`. The records remain
+private and the existing guard keeps deciding. Restore mode 700 to resume.
+Counts alone cannot establish why a decision differed or prove that the
+candidate is ready to enforce rules.
 
 ## Replay offline
 

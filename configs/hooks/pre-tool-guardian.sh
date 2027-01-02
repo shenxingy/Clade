@@ -85,6 +85,27 @@ GD_CMD=$COMMAND
 if (( ${#COMMAND} > GD_CMD_MAX )); then
   GD_CMD="${COMMAND:0:GD_CMD_MAX}… [command clipped: the first $GD_CMD_MAX of ${#COMMAND} characters are shown]"
 fi
+# Optional Linux comparison, only after the reply has been written. Even the
+# pipe writer runs in the background with the caller's descriptors closed.
+gd_shadow() {
+  local dir="${HOME:-}/.clade-guard-shadow" client=claude old=$1 replacement="${2-}"
+  [[ "${OSTYPE:-}" == linux* && "${HOME:-}" == /* && "${CLADE_GUARD_NO_SHADOW:-}" != 1 &&
+     -x "$dir/clade" && -x /usr/bin/timeout ]] || return 0
+  if [[ "${CLADE_GUARD_KIMI:-}" == 1 ]]; then
+    client=kimi
+    if [[ "$old" == warn ]]; then old=pass; fi
+    if [[ "$old" == rewrite ]]; then old=deny; replacement=; fi
+  fi
+  (
+    ulimit -c 0 || exit 0
+    [[ -d "$dir" && -O "$dir" && ! -L "$dir" &&
+       -f "$dir/clade" && -O "$dir/clade" && ! -L "$dir/clade" &&
+       "$(/usr/bin/stat -c %a -- "$dir" "$dir/clade")" == $'700\n700' ]] || exit 0
+    printf '%s\0%s' "$INPUT" "$replacement" |
+      /usr/bin/timeout -k 1s 3s "$dir/clade" hook shadow "$client" "$old"
+  ) </dev/null >/dev/null 2>&1 &
+}
+
 # gd_deny <reason> — refuse the call; Claude sees the reason. When jq cannot
 # write it, a fixed refusal goes out instead: a deny never turns into silence.
 gd_deny() {
@@ -94,6 +115,7 @@ gd_deny() {
     && [[ -n "$out" ]] \
     || out='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"pre-tool-guardian refused this command and could not write why: jq failed. Check it, then run it in your own terminal."}}'
   printf '%s\n' "$out"
+  gd_shadow deny
   exit 0
 }
 # gd_rewrite <new-command> <why> — run a safer command in place of the
@@ -113,13 +135,14 @@ gd_rewrite() {
     && [[ -n "$out" ]] \
     || gd_deny "pre-tool-guardian could not write the safer form of this command, so it refuses it rather than run the original. Command: $GD_CMD"
   printf '%s\n' "$out"
+  gd_shadow rewrite "$1"
   exit 0
 }
 # gd_warn <text> — let the command run unchanged, and tell the model why it
 # should not have been written this way. No permissionDecision, for the same
 # reason a rewrite carries none: "allow" would also skip permission prompts.
 gd_warn() {
-  printf '%s' "$1" | jq -Rs '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:.}}'
+  printf '%s' "$1" | jq -Rs '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:.}}' && gd_shadow warn
   exit 0
 }
 
@@ -799,4 +822,5 @@ source "$GD_LIB/guard-shared-checkout.sh" 2>/dev/null && declare -F gsc_check >/
 # ─── Allow everything else ───────────────────────────────────────────
 # A subagent wait that outlives the cache runs, with the warning attached.
 [[ -n "$GD_WAIT_WARN" ]] && gd_warn "$GD_WAIT_WARN"
+gd_shadow pass
 exit 0

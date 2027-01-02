@@ -1279,6 +1279,47 @@ def evaluate(command: str, branch: str = "") -> dict | None:
     return None
 
 
+def _shadow(event: dict, decision: dict | None) -> None:
+    """Offer one private comparison. The observer cannot answer or hold our pipes."""
+    try:
+        if sys.platform != "linux" or os.environ.get("CLADE_GUARD_NO_SHADOW") == "1":
+            return
+        home = os.environ.get("HOME", "")
+        if not home.startswith("/"):
+            return
+        directory = os.path.join(home, ".clade-guard-shadow")
+        binary = os.path.join(directory, "clade")
+        if not os.access(binary, os.X_OK) or len(event["tool_input"]["command"]) > 2 << 20:
+            return
+        import socket
+        import stat
+
+        for path, mode in ((directory, stat.S_IFDIR), (binary, stat.S_IFREG)):
+            info = os.lstat(path)
+            if info.st_uid != os.geteuid() or info.st_mode != mode | 0o700:
+                return
+        reply = (decision or {}).get("hookSpecificOutput", {})
+        replacement = reply.get("updatedInput", {}).get("command", "")
+        old = "rewrite" if replacement else "deny" if decision else "pass"
+        # Fill the local socket before starting the child. If the event does
+        # not fit, discard it. A stalled reader can never block the hook.
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.setblocking(False)
+            writer.sendall(json.dumps(event).encode() + b"\0" + replacement.encode())
+            writer.shutdown(socket.SHUT_WR)
+            timeout = "/usr/bin/timeout"
+            os.posix_spawn(timeout, [timeout, "-k", "1s", "3s", binary, "hook", "shadow", "codex", old],
+                           os.environ, setsid=True, file_actions=[
+                               (os.POSIX_SPAWN_DUP2, reader.fileno(), 0),
+                               (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                               (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0),
+                           ])
+    except Exception:
+        # Recording is optional even when the OS cannot allocate a descriptor.
+        return
+
+
 def main() -> int:
     try:
         event = json.load(sys.stdin)
@@ -1295,6 +1336,8 @@ def main() -> int:
         return 0
     if decision:
         json.dump(decision, sys.stdout)
+    if command:
+        _shadow(event, decision)
     return 0
 
 

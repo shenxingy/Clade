@@ -110,6 +110,10 @@ trap 'rm -f "$ERR_FILE" 2>/dev/null || true' EXIT
 # without reading its stdin closes the pipe printf is writing, and a payload
 # larger than the pipe buffer always meets it: under pipefail printf's 141 read
 # as a failed hook, and a deny the hook printed was dropped.
+if [[ "$EVENT" == PreToolUse && "${WRAPPED##*/}" == pre-tool-guardian.sh ]]; then
+  # Distinguish Kimi's rewrite refusals and silent warnings in comparisons.
+  export CLADE_GUARD_KIMI=1
+fi
 OUTPUT=$(printf '%s' "$NORMALIZED" | "$WRAPPED" 2>"$ERR_FILE"; exit "${PIPESTATUS[1]}")
 WRAPPED_RC=$?
 

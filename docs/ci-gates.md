@@ -639,7 +639,8 @@ day the ruff step landed. **A new KIND of gate therefore needs its pattern
 added to that script in the same commit too.**
 
 For the [command guard candidate](reference/guard-engine.md), item 13f
-covers the standalone binary. The separate compatibility run keeps
+covers the standalone binary and optional recording through the real
+hook entry points in temporary homes. The separate compatibility run keeps
 differences from the installed hooks visible.
 
 On push/PR to `main`, four workflow files fire:
