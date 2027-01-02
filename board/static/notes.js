@@ -654,12 +654,12 @@ function renderNotes() {
     const x = items.get(key);
     if (!x) continue;
     if (before.version !== stamp(x)) changes = true;
-    // Never sort a new question under his pointer. Ended questions leave the count immediately.
+    // Hold new questions and results in place until refresh. Ended questions leave the count immediately.
     // A failed action must remain visible until he has actually seen the reason.
     const where = group(x);
     if (matches(x, find)) {
       if (warning(x) && where === 'finished') lists.active.push(x);
-      else if (where === 'wait' && before.group !== 'wait') lists.active.push(x);
+      else if ((where === 'wait' && before.group !== 'wait') || (where === 'results' && before.group === 'active')) lists.active.push(x);
       else lists[where].push(x);
     }
   }

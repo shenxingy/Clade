@@ -92,6 +92,28 @@ try {
   await phone.goBack();
   await phone.locator('#mail-list').waitFor();
   ok('back keeps list position', y > 0 && Math.abs(await scroll() - y) < 2, [y, await scroll()]);
+  // A result can arrive under his pointer. Even the other rows must stay put until he sorts.
+  const spots = (page) => page.locator('#mail-list a[data-id]').evaluateAll((rows) =>
+    rows.map((a) => [a.dataset.id, a.closest('section').dataset.group, a.getBoundingClientRect().top]));
+  // Finish the retry scenario first. Its offline banner changes the entire viewport.
+  await read(p);
+  await p.locator('#offline').waitFor({ state: 'hidden' });
+  await link(p, ids.doing).getByText('刚才问过了。', { exact: false }).waitFor();
+  const previous = new Map([[p, await spots(p)], [phone, await spots(phone)]]);
+  await say(ids.told, 'done', '日程已经排好了。');
+  await say(ids.talked, 'kept', '记在周报里。');
+  for (const [page, before] of previous) {
+    await read(page);
+    await link(page, ids.talked).getByText('有结果了').waitFor();
+    const device = page === p ? 'desktop' : 'phone';
+    const after = await spots(page), unread = await link(page, ids.told).evaluate((a) => a.classList.contains('unread'));
+    ok(device + ' incoming results mark the rows without moving any of them',
+      JSON.stringify(after) === JSON.stringify(before) && unread && await page.locator('#mail-refresh').isVisible(),
+      JSON.stringify({ before, after, unread }));
+    await page.locator('#mail-refresh').click();
+    const results = await order(page, 'results');
+    ok(device + ' explicit refresh moves both results into their section', results[0] === ids.talked && results[1] === ids.told);
+  }
   // The old service also accepted a plain reminder *after* the decision.
   const closed = ask();
   await say(ids.read, 'asking', '请点卡片。', '--card', closed.id);
