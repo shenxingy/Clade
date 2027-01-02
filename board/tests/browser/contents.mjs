@@ -4,10 +4,14 @@ import { bench } from './bench.mjs';
 
 const { ok, open, PHONE, shots, counted, finish } = await bench('contents.mjs', 18973);
 try {
-  for (const width of [1440, 1024, 768, 390]) {
+  for (const width of [1440, 1280, 1152, 1024, 768, 390]) {
     const page = await open(width === 390 ? PHONE : { width, height: 720 });
     const rail = page.locator('#contents'), toggle = rail.locator('[aria-expanded]'), groups = rail.locator('li button');
     const phone = width < 1024;
+    if (!phone) {
+      const column = await page.locator('#cards').boundingBox();
+      ok(width + ' leaves space to read beside the rail', column.width >= 600, column.width);
+    }
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
     await page.waitForFunction(() => scrollY > 400);
     const tabs = await page.locator('#tabs').boundingBox();
@@ -46,6 +50,18 @@ try {
     }
     await page.context().close();
   }
+  const single = await open(PHONE);
+  await single.route('**/api/state', async (route) => {
+    const response = await route.fetch(), state = await response.json();
+    state.cards = state.cards.slice(0, 1);
+    delete state.cards[0].group;
+    await route.fulfill({ response, json: state });
+  });
+  await single.reload();
+  await single.waitForSelector('#cards .card');
+  ok('a first question with no group needs no other heading', !await single.locator('#cards .group').count() &&
+    !await single.locator('#sections button', { hasText: '其他问题' }).count());
+  await single.context().close();
   // Unnamed questions can follow the urgent groups. They need their own destination.
   const mixed = await open(PHONE);
   await mixed.route('**/api/state', async (route) => {

@@ -91,10 +91,11 @@ notes      {count, items[]}
 from_notes on every card in cards[] and decided[]: the numbers of the notes with an asking event that named it, ascending; [] for none
 ```
 
-One item. Every key is always there; "null" and "[]" are said where they can be.
+Each item has the following keys. Only `title` can be absent.
 
 ```text
 id         int, shown as #12
+title      optional short subject from the most recent update with --title
 text       the owner's words in full, never edited; line breaks are kept
 at         when it was left; for a note split off, when it was split
 request_id the click that brought it: the items of one pile share it. null for one split off
@@ -126,16 +127,16 @@ by         "you" for the owner's four kinds, "us" for ours. No lane is named to 
 text       string; null for first, drop, ok, and for a seen without words
 at         time
 link       {url, label} or null, only on ours; url begins with https://
-card       id of a card or null, only on asking
+card       id of a card or null, on asking or a legacy reminder about that card
 request_id of the owner's click; null on ours
 ```
 
 ### States
 
-The page shows one list. What waits for the owner at the moment it is opened (“Waiting for your reply”, “Waiting for your choice”, “With a result”) stands first, then the newest note; a
-part split off stands under the note it came from. The order is made when this part is opened, and again when the owner comes back
-after ten minutes or more. Until then no state and no press changes it, and one that is over leaves the list only out of sight, whoever ended it. The word at
-the right of a row says where it stands. A note that waits for a word of the owner stands under Needs you as well, until it is answered in either place.
+The mailbox shows one conversation at a time. A row shows its current state as messages arrive.
+A new question keeps its place until the next sort. An answered or withdrawn question leaves the waiting
+count immediately. Needs you also shows questions waiting for words, with a link to the same conversation.
+The lane's work order and its place numbers are independent of the order in the mailbox.
 
 | state | the word on it | how it gets there | `can` |
 |---|---|---|---|
@@ -231,7 +232,14 @@ where such an item holds [mail address] the page cannot compare and asks with th
 comes back as [mail address]; the store keeps the words as they were written.
 
 In the browser the draft and the try of this part must not lie under `board.draft.` or `board.try.`: the page takes every key there for a
-card. They lie under `board.note.`. Links on the page: `#/notes` for the part, `#/notes/12` for one note.
+card. They lie under `board.note.`. Open `/notes` for the list, `/notes/new` to write and `/notes/12` for note 12.
+Earlier links such as `#/notes/12` still work. All three paths return the same page as `/`. Only the owner gets notes in the state.
+
+The mailbox groups questions first, then results awaiting OK (`done` and `kept`, counted on the Notes tab),
+work in progress, and finished notes (`closed` and `withdrawn`). On entry or explicit refresh the latest message
+or choice comes first in each group. New messages from a session and withdrawn cards offer a refresh.
+The owner's own notes, choices and replies do not trigger this notice.
+The dot tracks what this browser has seen, independently of the lane's `unread` flag. Search also looks in folded conversations.
 
 ### One pile, several items
 
@@ -280,16 +288,16 @@ wrong option exit 2, as with the other commands. The codes are those of `Refused
 
 ```text
 board note list [--all] [--json]
-    without --all: everything but closed and withdrawn. The order is the page's. One line each:
-    <state> #<id> read <last> [answer <id>] [place <n>] <MM-DD HH:MM of since> [unread] [<lane that wrote last>] <title>
+    without --all: everything but closed and withdrawn. The order is that of items[] above. One line each:
+    <state> #<id> read <last> [answer <id>] [place <n>] <MM-DD HH:MM of since> [unread] [<lane that wrote last>] [card <id> answered] <title>
     What stands in [ ] is left out when there is none; the brackets are not printed.
     --json: one list of items as above, unmasked, each with lane (the lane that wrote last, or null), answer (below, or null) and
     in each event of thread actor (the owner's login or the lane)
 board note show N [--json]
-    the line of `list` without the title, the owner's words, then the thread with number, time, actor, kind, text, link and card of each event,
+    the line of `list` without the title and card marker, the owner's words, then the thread with number, time, actor, kind, text, link and card of each event,
     the choices on its cards among them, and at the foot "read <last> [answer <id>]". --json: the one item, as in list
 board note say N --read EVENT [--answer ID] --state seen|doing|asking|done|kept --lane NAME
-              ["one or two plain sentences"] [--link URL --label TEXT] [--card ID]
+              ["one or two plain sentences"] [--link URL --label TEXT] [--card ID] [--title TEXT]
     prints "<state> #<N>, event <id>"
 board note split N FILE --read EVENT [--answer ID] --lane NAME
     FILE (or - for the standard input): {"items": ["...", "..."]}, one to 50. Prints "#12 -> #13 #14"
@@ -299,7 +307,11 @@ board note stale
 ```
 
 `say`: any of the five states may follow any state but `closed` and `withdrawn`. The text may be left out with `seen` only.
-`--card` goes with `asking` only.
+A request to click must name an open card with `--state asking --card ID`. The list marks a choice made since
+the latest lane event with `card <id> answered`. For old reminders about a card without a link, the board can
+use a single card already named in that thread. It leaves the stored event as it was.
+An optional `--title` of up to 18 characters stays with the note until another update supplies a title.
+Aim for 12 to 18 Chinese characters. The page uses the first words of the note if there is no title.
 
 `--read` is the number of the newest event the lane has read (`last`, or the number in the log line). Refused with
 `changed`, naming the newer events, when any event is newer, unless it is a `first` or the same lane's own. So the owner is
@@ -335,7 +347,8 @@ close. When the words did not answer the question, the lane asks again (`--state
 | `too_long`, `too_many` | a text over 4000 characters; more than 50 items |
 | `bad_text` | the text or the label of the link holds a mail address (the owner would read [mail address]), or a broken character |
 | `bad_link` | `--link` without `--label` or the other way round, no https, a mail address in it |
-| `bad_card` | `--card` with a state other than `asking` |
+| `bad_card` | `--card` with a state other than `asking`, or a request to click without a card |
+| `bad_title` | A blank, broken, multiline or overlong subject, or one containing a mail address or a request to click |
 | `no_card`, `card_closed` | no such card; the card is not open |
 | `not_his_words` | a piece of `split` does not stand in the owner's words |
 
@@ -343,7 +356,7 @@ Checked in this order: `no_note`, `over`, `bad_read`, `changed`, then the rest.
 
 ### Kept where
 
-Tables of their own: `notes`, `note_events` and `note_requests` (each `request_id` with what was sent and the numbers
+The tables `notes`, `note_events`, `note_titles` (a subject keyed by the lane event) and `note_requests` (each `request_id` with what was sent and the numbers
 it brought, written in the same step) refuse UPDATE and DELETE by trigger; `note_outbox` is like `outbox`.
 A test or a browser story makes its notes through `POST /api/note` and `board note` alone, so that it needs no name from the code.
 

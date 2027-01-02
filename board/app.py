@@ -299,7 +299,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if path == "/healthz":  # says only that the process answers
             return JSONResponse({"ok": True}, headers=HEADERS)
         login, why = who(request, cfg, secret)
-        if alone and login is None and right_name(request, cfg) and (request.method, path) in opened:
+        note_shell = request.method == "GET" and re.fullmatch(r"/notes(?:/(?:new|[0-9]+))?", path)
+        if alone and login is None and right_name(request, cfg) and ((request.method, path) in opened or note_shell):
             login = cfg.owner  # nothing that anybody has filed: the files of the page, and the way to hand in a code
         if login is None:
             if path.startswith("/api/"):
@@ -413,6 +414,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return JSONResponse(mask({"item": for_page(out["item"]), "saved": event_for_page(out["saved"]),
                                   "came": [event_for_page(e) for e in out["came"]]}))
 
+    @app.get("/notes/{number:int}")
+    @app.get("/notes/new")
+    @app.get("/notes")
     @app.get("/")
     def get_page() -> HTMLResponse:
         return HTMLResponse(start)

@@ -63,7 +63,7 @@ try {
   for (const [what, his, brief, group, link] of [
     ['nobody asks him', null, true, true, null],
     ['a card asks him', { card: 'demo-post', title: '示例：满多少钱' }, false, false, ['在等你回答：示例：满多少钱', '#/']],
-    ['a note asks him', { note: 7, title: null }, false, false, ['在等你回答：你写的一条备忘', '#/notes/7']]]) {
+    ['a note asks him', { note: 7, title: null }, false, false, ['在等你回答：你写的一条备忘', '/notes/7']]]) {
     const page = await open(PHONE);
     await page.route('**/api/state*', async (route) => { const r = await route.fetch(), s = await r.json(); for (const l of s.lanes.body.lanes) l.his = l.name === 'names' ? his : null; await route.fulfill({ response: r, json: s }); });
     await page.goto(`${url}?y#/doing`); await page.waitForSelector('#doing .row.asks');

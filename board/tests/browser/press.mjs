@@ -365,8 +365,13 @@ try {
     await until(a, hit.at + 500);
     await press(a, title);
     await sleep(150);
-    const at = (await a.spot(cardIn(a, cards[1].id).locator('h3'))).top;
-    ok('a title that has just moved: the second tap goes to its question', at >= 0 && at < 100, `it stands at ${Math.round(at)}`);
+    const heading = await cardIn(a, cards[1].id).locator('h3').evaluate((h) => {
+      const r = h.getBoundingClientRect(), bar = document.getElementById('section-toggle').getBoundingClientRect();
+      const clear = (y) => h.contains(document.elementFromPoint(r.left + 4, y));
+      return { belowBar: r.top - bar.bottom, visible: clear(r.top + 1) && clear(r.bottom - 1) };
+    });
+    ok('a title that has just moved: the second tap goes to its question',
+      heading.visible && heading.belowBar >= 0 && heading.belowBar < 100, JSON.stringify(heading));
   });
 
   // ─── What his own press moves ───

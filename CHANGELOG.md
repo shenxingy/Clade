@@ -9,6 +9,7 @@ versioning for the `clade-mcp` Python package and tagged public releases.
 
 ### Added
 
+- Board Notes now opens one conversation at a time. You can search finished notes, share a direct link and see when you already answered a card.
 - `board/`: one page with what waits for your decision. A session files a question with its choices and a recommendation, you answer on the page, and the session reads the answer from the command line or from one line in a log. You can leave notes the same way, and see what the sessions are doing. A list of contents stays beside what you read, and above it on a phone. It listens on this machine only, opens with a key made at the first start, keeps everything in one SQLite file, and is in English or Chinese. Start it with `board/board.sh serve`; `install.sh` does not touch it. See [board/README.md](board/README.md).
 
 ### Changed

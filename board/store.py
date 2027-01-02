@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS note_events(
   request_id TEXT
 );
 CREATE INDEX IF NOT EXISTS note_events_note ON note_events(note, id);
+CREATE TABLE IF NOT EXISTS note_titles(
+  event INTEGER PRIMARY KEY REFERENCES note_events(id),
+  title TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS note_titles_no_update BEFORE UPDATE ON note_titles
+  BEGIN SELECT RAISE(ABORT, 'note_titles is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS note_titles_no_delete BEFORE DELETE ON note_titles
+  BEGIN SELECT RAISE(ABORT, 'note_titles is append-only'); END;
 CREATE TABLE IF NOT EXISTS note_requests(
   request_id TEXT PRIMARY KEY,
   sent TEXT NOT NULL,              -- what the press said (JSON)

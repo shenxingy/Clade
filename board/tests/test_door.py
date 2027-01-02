@@ -110,7 +110,7 @@ def test_a_request_from_another_site_opens_nothing(page):
 
 def test_what_opens_without_the_key_holds_nothing_of_the_owner(page, alone):
     page.app.state.store.put_card(make_card(title="a private matter"))
-    for path in ("/", "/app.js", "/notes.js", "/text.js", "/manifest.webmanifest"):
+    for path in ("/", "/notes", "/notes/10", "/notes/new", "/app.js", "/notes.js", "/text.js", "/manifest.webmanifest"):
         r = page.get(path)
         assert r.status_code == 200 and "a private matter" not in r.text and door.key(alone) not in r.text, path
 

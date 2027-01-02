@@ -165,6 +165,10 @@ GUARDS = {
                                   f"{NOTES}what_a_lane_may_not_write[a script as the link]"),
     "a link has words": Guard("notes.py", "if (url is None) != (label is None):", "if False:",
                               f"{NOTES}what_a_lane_may_not_write[a link without words]"),
+    "a card request names a card": Guard("notes.py", "if not card and any(asks_for_click", "if False and any(asks_for_click",
+                                        f"{NOTES}answered_card_is_for_the_lane_and_cannot_be_requested_in_plain_text"),
+    "no mail in a note title": Guard("notes.py", "or MAIL_RE.search(title) ", "",
+                                     f"{NOTES}optional_title_survives_a_reply_and_leaves_the_original_words_alone"),
     "a card only when we ask": Guard("notes.py", 'if state != "asking":', "if False:",
                                      f"{NOTES}what_a_lane_may_not_write[a card with done]"),
     "a card that still waits": Guard("notes.py", 'if stands["state"] != "open":', "if False:",
@@ -209,7 +213,7 @@ GUARDS = {
     **{f"{table} is append-only, {what}": Guard(
         "store.py", f"{table}_no_{what} BEFORE {what.upper()} ON {table}", f"{table}_no_{what} BEFORE {what.upper()} ON plain",
         f"{NOTES}the_database_refuses_to_change_what_was_written[{table}]")
-       for table in ("notes", "note_events", "note_requests") for what in ("update", "delete")},
+       for table in ("notes", "note_events", "note_requests", "note_titles") for what in ("update", "delete")},
     # Who gets in
     "the proof": Guard(
         "app.py", "if not secret or len(given) != 1 or not hmac.compare_digest(given[0].encode(), secret.encode()):",
@@ -263,7 +267,7 @@ GUARDS = {
     "a proxy without an address": Guard("app.py", "if not cfg.proxy_origin:", "if False:", f"{DOOR}behind_a_proxy_the_address_has_to_be_named"),
     "no key behind a proxy": Guard("app.py", "    if alone:\n        @app.get", "    if True:\n        @app.get",
                                    f"{DOOR}behind_a_proxy_no_key_and_no_code_counts"),
-    "what opens without the key": Guard("app.py", "and (request.method, path) in opened:", ":",
+    "what opens without the key": Guard("app.py", "and ((request.method, path) in opened or note_shell):", ":",
                                         f"{DOOR}without_the_very_key_nothing_that_was_filed_is_told[given0]"),
     "no address of a request in a line": Guard("app.py", 'log.exception("%s failed", path)', 'log.exception("%s failed", request.headers)',
                                                f"{DOOR}a_failure_does_not_tell_the_key"),
