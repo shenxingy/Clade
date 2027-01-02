@@ -180,6 +180,44 @@ and time. A corrupt inbox or incomplete line returns exit 2. Preserve the file
 and reconcile it with the old log before relying on any empty result.
 Unset the text log option to stop mirroring. The old log remains usable.
 
+### Which sessions can the lead review for closure?
+
+Run `python3 configs/scripts/task-messages.py close-check < snapshot.json` on the
+same account as the inbox. Keep the input and the output private. A small
+snapshot with invented identifiers looks like this.
+
+```json
+{
+  "protected_panes": ["%90"],
+  "lanes": [
+    {"lane": "reed", "pane": "%91", "session_id": "trial-7", "managed": true,
+     "accepted": true, "idle": true, "dialog": false, "jobs": 0,
+     "questions": 0, "unpushed": 0, "unread": 0, "duties": []}
+  ]
+}
+```
+
+Supply the current pane and session IDs together. Protect personal windows and
+mark only team sessions as managed. Use patrol and a fresh check of the pane,
+child jobs and any detached work. Count outstanding questions in the old log,
+unpublished changes and work still awaiting review. Only the recipient can
+confirm acceptance. Omit facts you cannot verify. Unknowns keep a lane on hold.
+
+List every future duty. A duty stays with this lane until a different successor
+has agreed to take it, for example `{"successor":"fern","accepted":true}`.
+The successor stays on hold in the same batch. The command also checks the
+local inbox for unanswered questions in either direction. A missing inbox
+holds every lane. Only before rollout, when you have confirmed this account
+has never used typed messages, add `--inbox-unused`. An existing inbox is
+always checked. An unreadable or corrupt one stops the report.
+
+The command reads no terminal
+and relies on the supplied observations for everything outside that inbox.
+
+`review` means the lead can look again. `hold` gives the reasons. Save the
+result with its snapshot and time, and recheck before any decision. This
+command cannot close, resume, type in or start a session.
+
 ## The leader stops too
 
 A leading session runs out of memory, meets a usage limit, or hangs on a dialog
