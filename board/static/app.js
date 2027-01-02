@@ -1032,7 +1032,8 @@ function savedLine(item) {
     one(line, { event, receipt: card.receipt, title: card.title, left, can, noted, went, done: card.state === 'done' && (card.done?.text || '-') }, () => h('div', {},
       h('p', { class: 'what' }, card.title),
       h('p', {}, h('b', { class: 'good' }, `✓ ${tx('saved_at', { at: clock(event.at) })}`), ` · ${event.label}`, event.text ? ` · ${tx('quoted', { text: event.text })}` : ''),
-      receipt(card),
+      // Leave the same line in place while the delivery result is on its way.
+      receipt(card) || h('p', { class: 'meta' }, tx('sending_notice')),
       noted ? h('p', { class: 'good' }, `✓ ${tx('saved_too')}`) : null, went ? h('p', {}, names(went)) : null,
       can ? null : h('p', { class: 'meta' }, tx(card.state === 'done' ? 'done' : 'taken_comment')),
       card.done?.text ? h('p', { class: 'after' }, card.done.text) : null,

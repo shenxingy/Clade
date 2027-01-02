@@ -295,6 +295,7 @@ blockquote { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid color-m
 .dropped .mark { border: 0; background: linear-gradient(45deg, transparent 43%, var(--edge) 43% 57%, transparent 57%), linear-gradient(-45deg, transparent 43%, var(--edge) 43% 57%, transparent 57%); }
 .after { margin-top: 4px; }
 .acts > div { display: flex; margin: 0 0 -8px -17px; font-size: 14px; }
+#decided .acts > div { margin-left: -16px; } /* keep the entire hit area inside the phone gutter */
 .filter { margin-top: 16px; }
 .filter label { display: block; margin-bottom: 4px; font-size: 14px; color: var(--muted-foreground); }
 
