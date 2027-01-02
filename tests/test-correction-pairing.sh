@@ -80,7 +80,7 @@ HISTORY="$HOME/.claude/corrections/history.jsonl"
 # correction-detector.sh is silent inside a dispatched worker (§5b). A /loop
 # worker running this suite would inherit that marker and turn every
 # correction case red for a reason unrelated to the code under test.
-unset CLADE_WORKER_TASK_ID
+unset CLADE_WORKER_TASK_ID CLADE_RELAY_PATTERNS_FILE CLADE_RELAY_TO CLAUDE_CONFIG_DIR
 # The corrupt-stats backup goes to ${XDG_STATE_HOME:-$HOME/.local/state}; an
 # inherited value would point it at the real user's state dir.
 unset XDG_STATE_HOME
@@ -1200,6 +1200,9 @@ mutant() {
   printf '%s' "$out"
 }
 anchor_lost() { fail "mutation '$1': its anchor no longer matches the hook exactly once"; }
+
+# shellcheck source=lib/correction-pairing-relay.sh
+source "$REPO_ROOT/tests/lib/correction-pairing-relay.sh" || exit 1
 
 _m="the agent_id guard"
 if M=$(mutant "$REVERT_HOOK" m-agent.sh 'if [[ -n "$AGENT_ID" ]]; then' 'if false; then'); then
