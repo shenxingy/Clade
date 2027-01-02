@@ -1057,11 +1057,13 @@ fi
 # its self-test could not catch this, because an unresolvable host fails before
 # ssh touches stdin; the control needs a stub that actually drains it.
 
-if bash "$REPO_ROOT/configs/scripts/fleet-install.sh" --self-test >/dev/null 2>&1; then
-  pass "fleet-install self-test passes"
+# A self-test must never try the configured SSH client or the local resolver.
+printf '#!/bin/sh\necho unexpected-ssh-call\nexit 1\n' > "$TMP_ROOT/unexpected-ssh"
+chmod +x "$TMP_ROOT/unexpected-ssh"
+if FI_OUT=$(CLADE_FLEET_SSH="$TMP_ROOT/unexpected-ssh" bash "$REPO_ROOT/configs/scripts/fleet-install.sh" --self-test 2>&1); then
+  pass "fleet-install self-test passes offline"
 else
-  fail "fleet-install self-test passes" \
-       "$(bash "$REPO_ROOT/configs/scripts/fleet-install.sh" --self-test 2>&1 | head -3)"
+  fail "fleet-install self-test passes offline" "$(head -5 <<<"$FI_OUT")"
 fi
 
 FI_MUT=$(mktemp)
