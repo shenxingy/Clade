@@ -10,8 +10,8 @@
 # shims on PATH that print the shapes the real tools print and point at that
 # throwaway process, so the parsing is exercised without a service manager.
 #
-# Runs under bash 3.2 (macOS /bin/bash) as well as 5.x. Off Linux (no /proc)
-# only the NOT SUPPORTED and URL cases run; the rest print SKIP.
+# Runs under bash 3.2 (macOS /bin/bash) as well as 5.x. Off Linux the real
+# process suites print SKIP. A procfs fixture covers the empty verdicts.
 #
 # The last suite removes each guard of the script in turn and requires this
 # suite to go red, with a no-op control that must stay green. A mutation whose
@@ -232,6 +232,19 @@ expect "connection refused: MISMATCH naming the curl failure, exit 1" 1 "curl ex
 # ─── Process suites (Linux /proc) ────────────────────────────────────
 if [[ -z "$HAVE_PROC" ]]; then
   echo "  SKIP process suites: no /proc on this system"
+  # The two verdict mutations run everywhere. Give them a process with a
+  # readable start time and a cwd outside git, then add a missing artifact.
+  STUB="$SANDBOX/proc"
+  mkdir -p "$STUB/42" "$SANDBOX/plain"
+  ln -s 42 "$STUB/self"
+  ln -s "$SANDBOX/plain" "$STUB/42/cwd"
+  echo "btime $PAST" > "$STUB/stat"
+  { printf '42 (fixture) S'; printf ' %d' {4..22}; printf '\n'; } > "$STUB/42/stat"
+  VERIFY_LIVE_PROC="$STUB" run_vl --pid 42
+  expect "nothing checkable (no git, no workdir): NOTHING CHECKED, exit 3" 3 "NOTHING CHECKED"
+  # One successful check keeps NOTHING CHECKED from masking a lost UNVERIFIED.
+  VERIFY_LIVE_PROC="$STUB" run_vl --pid 42 --workdir "$SANDBOX/plain" --artifact "$SANDBOX/does-not-exist"
+  expect "a missing artifact: UNVERIFIED, exit 3" 3 "does not exist"
 else
 
 APP="$SANDBOX/app"; new_repo "$APP"
@@ -406,7 +419,8 @@ run_vl --container app --expect-sha 1111111
 expect "revision label differs: MISMATCH" 1 "is not the expected commit 1111111"
 run_vl --container app --env MISSING_KEY
 expect "env from docker inspect, unset key: MISMATCH" 1 "env MISSING_KEY: unset"
-touch -d "@$FUTURE" "$SANDBOX/rebuilt.bin"
+# A day after the fixed container start, also on systems without GNU touch.
+TZ=UTC0 touch -t 202601020000 "$SANDBOX/rebuilt.bin"
 run_vl --container app --artifact "$SANDBOX/rebuilt.bin"
 expect "a build newer than the container start: MISMATCH" 1 "running code older than the last build"
 docker_json running sha256:aaa1 "" > "$FAKE_DOCKER_JSON"
