@@ -31,6 +31,17 @@ relay_tests() {
   relay_run $'[relay] from=fern to=orchid kind=answer private=0\nSample '"$_key" >/dev/null
   assert_not_contains "$(cat "$log")" "$_key" "redact credentials before storing the body"
   assert_not_contains "$(cat "$log")" "PRIVATE-SAMPLE" "withheld text is absent from the whole record"
+  local profile="$HOME/.claude-profiles/sample" tree="$TMP_ROOT/relay-tree" route
+  mkdir -p "$profile/private-sessions" "$tree/chat/.claude" "$tree/chat/sub" "$tree/listed/sub"
+  touch "$profile/private-sessions/profile-case" "$tree/chat/.claude/conversation-mode"
+  printf '%s\n' "$tree/listed" > "$profile/private-projects"
+  route=$'[relay] from=orchid to=fern kind=order private=0\nWater the seeds.'
+  correct_in "$route" profile-case | CLAUDE_PROJECT_DIR="$PROJ2" bash "$CORRECTION_HOOK"
+  correct_in "$route" nested-case | CLAUDE_PROJECT_DIR="$tree/chat/sub" bash "$CORRECTION_HOOK"
+  correct_in "$route" listed-case | CLAUDE_PROJECT_DIR="$tree/listed/sub" bash "$CORRECTION_HOOK"
+  assert_eq "$(tail -3 "$log" | jq -cs 'map(select(.private and .text == null) | .session_id)')" \
+    '["profile-case","nested-case","listed-case"]' "profile sessions and private project descendants withhold text"
+
   printf '%s\n' '# exact sender tags only' '  ' 'orchid:' > "$patterns"
   chmod 600 "$patterns"
   CLADE_RELAY_TO=fern relay_run 'orchid: use clay instead, PRIVATE-SAMPLE' >/dev/null

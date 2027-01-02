@@ -347,10 +347,35 @@ if $CD_AGENT; then
   CD_SAFE=$(_cd_redact_prompt "$CD_FIELDS")
   if ! printf '%s' "$CD_SAFE" | python3 -I - "$CD_KIND" "$CD_KIND_SOURCE" "$CD_PRIVATE" 3<&0 2>/dev/null <<'PY'
 import datetime, fcntl, json, os, stat, sys
+from pathlib import Path
+
+# Like compact_reminder.py, honor a private ancestor and profile markers
+# when the hook runs in a subdirectory or under a different client.
+def private_scope(session):
+    try:
+        project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+        if any((p / ".claude/conversation-mode").exists() for p in (project, *project.parents)):
+            return True
+        home = Path.home()
+        configs = [home / ".claude", *(home / ".claude-profiles").glob("*")]
+        if os.environ.get("CLAUDE_CONFIG_DIR"):
+            configs.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
+        for config in configs:
+            if session and (config / "private-sessions" / session).exists():
+                return True
+            listing = config / "private-projects"
+            if listing.is_file():
+                for line in listing.read_text(encoding="utf-8").splitlines():
+                    path = Path(line.strip())
+                    if path.is_absolute() and path.resolve() in (project, *project.parents):
+                        return True
+    except (OSError, UnicodeError, RuntimeError, ValueError):
+        return True
+    return False
 
 fields = os.fdopen(3, encoding="utf-8").read().split("\n", 4)
 sender, recipient, task, sid, body = (fields + [""] * 5)[:5]
-private = sys.argv[3] == "1"
+private = sys.argv[3] == "1" or private_scope(sid)
 row = dict(type="agent_message", timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
            to=recipient or None, task=task or None, session_id=sid or None,
            kind=sys.argv[1], kind_source=sys.argv[2], private=private,
