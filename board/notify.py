@@ -93,6 +93,9 @@ def note_line(event: dict) -> str:
 _told: dict[str, set[int]] = {}  # per outbox, the events this process has written
 
 
+_pending: dict[tuple[str, int], tuple[str, str]] = {}  # only until the mark succeeds
+
+
 def append(cfg: Config, data: bytes) -> None:
     """One write at the end of the log. Nothing that stands there is touched."""
     # A log that the settings name is somebody else's file too: when it is not there, it is not made, and the line waits.
@@ -122,12 +125,17 @@ def deliver(store: Store, cfg: Config) -> int:
         for name, box, line in boxes:
             told = _told.setdefault(name, set())
             for event in box.unsent():
-                if event["id"] in told:  # written, but the mark failed: only the mark is owed
-                    box.mark_sent(event["id"])
-                    continue
-                data = line(event).encode()
-                append(cfg, data)
-                told.add(event["id"])
-                box.mark_sent(event["id"])
-                sent += 1
+                key = name, event["id"]
+                if event["id"] not in told:
+                    data = line(event).encode()
+                    route = getattr(extra.load(), "deliver_card", None) if box is store else None
+                    if route:
+                        _pending[key] = route(store, cfg, event, data)
+                    else:
+                        append(cfg, data)
+                    told.add(event["id"])
+                    sent += 1
+                # Already written but the mark failed? Only the mark is owed.
+                box.mark_sent(event["id"], *_pending.get(key, ()))
+                _pending.pop(key, None)
     return sent

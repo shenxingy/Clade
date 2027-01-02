@@ -15,7 +15,7 @@ cards[]    open questions, the most urgent group first, each group in one piece,
            more[{title,text}] (long parts, folded), due, lane, how (the steps, when the owner
            does it), by_hand (true: only the owner can do it, so no button is a recommendation, and the page
            adds its own button “Did a part”, see `part` below))
-           + state "open", rev, created_at, comments[], can_change
+           + state "open", rev, created_at, comments[], can_change, receipt {to, at, via}|null
 decided[]  newest answer first. The same fields + state answered | taken | done,
            answer {id, kind, choice, label, text, actor, at, source, request_id, by_assistant}|null,
            changed_from[], comments[] (the same fields),
@@ -25,6 +25,18 @@ lanes, directions   {body, at, tried_at, error} or null; the same for each readi
 notes      the owner only, with from_notes on each card: see Notes below
 work[]     the owner only, one row per open note for the existing In progress tab
 ```
+
+`receipt` describes delivery of the most recent answer or comment. It stays null while delivery
+is pending and for older events without a recorded recipient. `via` is `log` or `window`.
+Only `taken` and `done` report action by the recipient.
+
+An optional package hook `deliver_card(store, cfg, event, data)` takes responsibility for one
+card notification under the teller lock. It returns the recipient and channel after delivery,
+or raises to keep the event queued. Call `store.begin_wake(event["id"])` before an external
+wake. Only the first attempt on the current card revision can reserve it. On a retry, recover
+an existing log entry or refer the event to the lead. Never repeat an uncertain wake.
+The optional `choice_is_comment(card, text)` hook can keep a choice accompanied by a question
+as a comment. Both the choice and the words remain in the event.
 
 A new or changed card with a mail address in title, what, how, if_yes, if_nothing, recommend,
 group, more or a label of options or sources is refused: every address leaves the service as

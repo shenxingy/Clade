@@ -683,7 +683,7 @@ async function send(id, choice, box, keyed) {
 
 /** Put an event the server returned into the state, until the next reading. */
 function saved(id, event) {
-  const u = my(id), card = { ...cardOf(id) };
+  const u = my(id), card = { ...cardOf(id), receipt: null };
   if (event.kind === 'comment') card.comments = [...(card.comments || []).filter((e) => e.id !== event.id), event];
   else {
     if (card.answer && card.answer.id !== event.id) card.changed_from = [...(card.changed_from || []), card.answer];
@@ -955,6 +955,10 @@ function said1(e, time, open) {
   return h('details', { class: 'told', 'data-k': k }, h('summary', {}, h('blockquote', {}, `${chars.slice(0, LONG - 40).join('')}…`), turn(tx('see_text'))), quote(e.text));
 }
 const said = (list, open) => (list || []).map((e) => h('div', { class: 'said' }, said1(e, when(e.at), open)));
+function receipt({ receipt: sent }) {
+  if (!sent) return null;
+  return h('p', { class: 'meta receipt' }, tx(sent.via === 'window' ? 'sent_window' : 'sent_log', { to: sent.to, when: when(sent.at) }));
+}
 const sources = (list) => (list?.length ? h('p', { class: 'links' }, list.map((s) => link(s.url, s.label || tx('source')))) : null);
 /** '2026-12-28' or a full time; a time without a zone is not guessed at, it is shown as written. */
 function due(d) {
@@ -983,7 +987,7 @@ function fullCard(item) {
       h('h3', {}, c.title), list(first)));
     one(body, text, () => h('div', {}, list(all.filter((p) => !first.includes(p))),
       c.more?.map((m, i) => h('details', { class: 'fold long', 'data-k': `more:${i}` }, h('summary', {}, m.title), asking(m.title), h('p', {}, m.text))),
-      sources(c.sources), notes?.behind(c), said(c.comments, true)));
+      sources(c.sources), notes?.behind(c), said(c.comments, true), receipt(c)));
     }
     // A click answers the words on the screen. They stay behind while a part of them is marked with the mouse.
     if ([head, body].every((n) => n.rows.get('one')?.sig === JSON.stringify(text))) {
@@ -1025,9 +1029,10 @@ function savedLine(item) {
   const node = h('li', { class: 'saved', 'data-card': id }, line, under);
   node.patch = ({ card, event }) => {
     const left = unsent(id, card), can = card.can_change, flash = my(id).flash, noted = !!flash && flash.id !== event.id, went = aboutTap(flash?.tap, can ? 'change' : '');
-    one(line, { event, title: card.title, left, can, noted, went, done: card.state === 'done' && (card.done?.text || '-') }, () => h('div', {},
+    one(line, { event, receipt: card.receipt, title: card.title, left, can, noted, went, done: card.state === 'done' && (card.done?.text || '-') }, () => h('div', {},
       h('p', { class: 'what' }, card.title),
       h('p', {}, h('b', { class: 'good' }, `✓ ${tx('saved_at', { at: clock(event.at) })}`), ` · ${event.label}`, event.text ? ` · ${tx('quoted', { text: event.text })}` : ''),
+      receipt(card),
       noted ? h('p', { class: 'good' }, `✓ ${tx('saved_too')}`) : null, went ? h('p', {}, names(went)) : null,
       can ? null : h('p', { class: 'meta' }, tx(card.state === 'done' ? 'done' : 'taken_comment')),
       card.done?.text ? h('p', { class: 'after' }, card.done.text) : null,
@@ -1100,7 +1105,7 @@ function decidedRow(item) {
       a ? h('p', { class: 'pick' }, h('span', { class: 'meta' }, a.by_assistant ? tx('by_assistant') : a.choice || a.label ? tx('you_picked') : ''), h('b', {}, a.label || a.choice || tx('only_words')), h('span', { class: 'meta' }, when(a.at))) : null,
       said1(a),
       c.changed_from?.map((e) => h('div', { class: 'said' }, h('p', { class: 'meta' }, tx('picked_before', { label: words(e), when: when(e.at) })), said1(e))),
-      said(c.comments), notes?.behind(c),
+      said(c.comments), receipt(c), notes?.behind(c),
       h('p', { class: `state ${c.state}` }, h('span', { class: 'mark', 'aria-hidden': 'true' }), stand,
         c.state === 'done' ? h('span', { class: 'meta' }, when(c.done.at)) : c.state === 'taken' ? h('span', { class: 'meta' }, when(c.taken.at)) : null),
       c.done?.text ? h('p', { class: 'after' }, c.done.text) : c.taken?.text ? h('p', { class: 'after' }, c.taken.text) : null,

@@ -138,6 +138,8 @@
  "busy_words": "Your last words are still being saved. Press again after that.",
  "saving": "Saving…",
  "saved": "Saved at {at}.",
+ "sent_log": "Logged for {to} · {when}",
+ "sent_window": "Sent to the window for {to} · {when}",
  "saved_at": "Saved at {at}",
  "saved_only": "Saved at {at}, only these words.",
  "saved_part": "Saved at {at}. This one stays; come back and choose when all of it is done.",
