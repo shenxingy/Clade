@@ -223,6 +223,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     """A sentence that may be left out can stand behind the options too; argparse in Python 3.12.3 does not take it there."""
     p = parser()
     args, rest = p.parse_known_args(argv)
+    if args.cmd == "take" and args.text is None and len(rest) == 2 and rest[0] == "--":
+        # With options after the card id, argparse leaves both the separator and the sentence.
+        args.text = rest[1]
+        rest.clear()
     if len(rest) == 1 and not rest[0].startswith("-") and getattr(args, "text", "") is None:
         args.text = rest.pop()
     if rest:

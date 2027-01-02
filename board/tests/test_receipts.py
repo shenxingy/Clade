@@ -100,3 +100,17 @@ def test_a_new_choice_replaces_the_previous_words(store):
     with pytest.raises(Refused, match="does not stand"):
         store.follow_up("q1", "taken", "", "spruce", first, read=last)
     assert store.follow_up("q1", "taken", "", "spruce", new)["kind"] == "taken"
+
+
+@pytest.mark.parametrize("cmd", ["take", "done"])
+def test_pickup_retry_accepts_a_sentence_starting_with_a_dash(store, run, cmd):
+    store.put_card(make_card())
+    answer = store.say(card="q1", actor="owner", rev=1, choice="yes",
+                       text="Check first", request_id=request_id())["event"]["id"]
+    code, _, err = run(cmd, "--answer", str(answer), "--lane", "spruce", "q1", "--", "- revised")
+    assert code == 1 and "Check first" in err
+    retry = shlex.split(err.strip().splitlines()[-1])
+    assert retry == ["board", cmd, "q1", "--answer", str(answer), "--lane", "spruce",
+                     "--read", str(answer), "--", "- revised"]
+    assert run(*retry[1:])[0] == 0
+    assert store.cards()[0]["done" if cmd == "done" else "taken"]["text"] == "- revised"
