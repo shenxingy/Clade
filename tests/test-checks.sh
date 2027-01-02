@@ -644,6 +644,17 @@ assert_contains "$OUT" "rc=0" "--no-push: committer exits 0"
 assert_eq "none" "$(remote_sha "$PUSH_ROOT/quiet.git" feat/quiet)" "--no-push: nothing is pushed"
 assert_eq "" "$(git -C "$Q" config --get branch.feat/quiet.merge)" "--no-push: no upstream is recorded"
 
+# A leading opt-out still wins if a later flag permits pushing.
+echo "local" > "$Q/local.txt"
+OUT="$(cd "$Q" && bash "$COMMITTER" --no-push "feat: local change" local.txt --push-default 2>&1; echo "rc=$?")"
+assert_contains "$OUT" "rc=0" "leading --no-push commits successfully"
+assert_eq "feat: local change" "$(git -C "$Q" log -1 --format=%s)" "leading --no-push keeps the real subject"
+assert_eq "local" "$(git -C "$Q" show HEAD:local.txt)" "leading --no-push keeps the requested path"
+assert_eq "none" "$(remote_sha "$PUSH_ROOT/quiet.git" feat/quiet)" "leading --no-push keeps the commit local"
+OUT="$(cd "$Q" && bash "$COMMITTER" --no-push 2>&1; echo "rc=$?")"
+assert_contains "$OUT" "rc=1" "leading --no-push still requires a message"
+assert_contains "$OUT" "Usage:" "missing message gives usage"
+
 # 5. Detached HEAD → skipped with a message, exit 0.
 new_push_pair detached
 X="$PUSH_ROOT/detached"

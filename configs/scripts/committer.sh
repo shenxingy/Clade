@@ -82,6 +82,14 @@ elif command -v python &>/dev/null; then
   PYTHON_BIN="python"
 fi
 
+# Accept the opt-out before the subject as well as after it. Flags that
+# grant push permission still require their documented position.
+DO_PUSH=true
+while [[ "${1:-}" == --no-push ]]; do
+  DO_PUSH=false
+  shift
+done
+
 MSG="${1:-}"
 if [[ -z "$MSG" ]]; then
   echo "Usage: committer <message> <file> [file2...] [--no-push]" >&2
@@ -93,7 +101,7 @@ if [[ -z "$MSG" ]]; then
   echo "    committer \"chore: update deps\" package.json pnpm-lock.yaml" >&2
   echo "" >&2
   echo "  Prefixes: feat fix refactor test chore docs perf style ci build" >&2
-  echo "  Flags:    --no-push       skip the push after the commit" >&2
+  echo "  Flags:    --no-push       skip the push (also accepted before the message)" >&2
   echo "            --push-default  allow a push to the remote's default branch" >&2
   echo "            --push-ungated  push to a branch with an open PR although HEAD" >&2
   echo "                            has no green ci-local record (CLADE_PUSH_UNGATED=1)" >&2
@@ -107,7 +115,6 @@ fi
 shift
 
 # Parse --no-push / --push-default / --push-ungated from the remaining args (anywhere after MSG)
-DO_PUSH=true
 PUSH_DEFAULT=false
 PUSH_UNGATED=false
 [[ "${CLADE_PUSH_UNGATED:-}" != 1 ]] || PUSH_UNGATED=true
