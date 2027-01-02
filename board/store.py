@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 import sys
 import time
@@ -59,6 +60,13 @@ CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
 CREATE TABLE IF NOT EXISTS outbox(  -- what the lead still has to be told
   event INTEGER PRIMARY KEY REFERENCES events(id),
   sent_at REAL
+);
+CREATE TABLE IF NOT EXISTS card_delivery(
+  event INTEGER PRIMARY KEY REFERENCES outbox(event),
+  rev INTEGER NOT NULL,
+  attempted INTEGER NOT NULL DEFAULT 0,
+  recipient TEXT,
+  via TEXT
 );
 CREATE TABLE IF NOT EXISTS snapshots(  -- what a reader last saw
   name TEXT PRIMARY KEY,
@@ -385,12 +393,14 @@ class Store:
                 if last is not None and (part or last["id"] != seen):
                     raise Refused("changed", "this question was answered on another screen",
                                   answer=self._as_dict(last))
+            kind = "comment" if choice is None or part else "answer"
             cur = db.execute(
                 "INSERT INTO events(card,kind,choice,label,text,actor,at,request_id) VALUES(?,?,?,?,?,?,?,?)",
-                (card, "comment" if choice is None or part else "answer", choice, label, text, actor,
+                (card, kind, choice, label, text, actor,
                  time.time(), request_id))
             db.execute("INSERT INTO outbox(event) VALUES(?)", (cur.lastrowid,))
             new_id = cur.lastrowid
+            db.execute("INSERT INTO card_delivery(event,rev) VALUES(?,?)", (new_id, row["rev"]))
         with self._db() as db:  # what is on the disk, not what we meant to write
             back = db.execute("SELECT * FROM events WHERE id=?", (new_id,)).fetchone()
             standing = self._answer(db, card)
@@ -402,7 +412,22 @@ class Store:
     def _as_dict(row: sqlite3.Row | None) -> dict | None:
         return None if row is None else dict(row)
 
-    def follow_up(self, card: str, kind: str, text: str | None, lane: str, answer: int) -> dict:
+    @staticmethod
+    def _pickup_words(db: sqlite3.Connection, card: str, answer: int, lane: str) -> list[sqlite3.Row]:
+        """Check the route before either refusal can quote the owner's words."""
+        words = db.execute(
+            "SELECT id,text FROM events WHERE card=? AND source='board' AND id>=? "
+            "AND kind IN ('answer','comment') AND text IS NOT NULL ORDER BY id", (card, answer)).fetchall()
+        policy = getattr(extra.load(), "pickup_lane", None)
+        if words and policy:
+            body = db.execute("SELECT body FROM cards WHERE id=?", (card,)).fetchone()
+            required = policy(json.loads(body["body"]), [row["text"] for row in words])
+            if required and lane != required:
+                raise Refused("restricted", f"only {required} may take this answer or report its result")
+        return words
+
+    def follow_up(self, card: str, kind: str, text: str | None, lane: str, answer: int,
+                  *, read: int | None = None) -> dict:
         """A lane has taken an answer up (`taken`), or says what came of it (`done`).
 
         `answer` is the number of the answer the lane read. When he has changed
@@ -416,10 +441,22 @@ class Store:
             stands = self._answer(db, card)
             if stands is None:
                 raise Refused("no_answer", f"{card} has no answer yet")
+            lock = self._locked(db, card)
+            words = []
+            if stands["source"] == "board" and (lock is None or stands["id"] != answer):
+                words = self._pickup_words(db, card, stands["id"], lane)
             if stands["id"] != answer:
                 raise Refused("changed", f"answer {answer} of {card} does not stand any more; now it is "
                                          f"{stands['id']}: {stands['label']}, {stands['text'] or 'no comment'}")
-            lock = self._locked(db, card)
+            if words and read != words[-1]["id"]:
+                verb = "take" if kind == "taken" else "done"
+                retry = ["board", verb, card, "--answer", str(answer), "--lane", lane, "--read", str(words[-1]["id"])]
+                if text:
+                    if text.startswith("-"):
+                        retry.append("--")
+                    retry.append(text)
+                said = "\n".join(f"{row['id']}: {json.dumps(row['text'], ensure_ascii=False)}" for row in words)
+                raise Refused("unread", f"Read the words on {card} before pickup:\n{said}\n{shlex.join(retry)}")
             if kind == "taken" and lock is not None and (lock["kind"] == "done" or lock["actor"] != lane):
                 raise Refused("taken", f"lane {lock['actor']} has {'finished' if lock['kind'] == 'done' else 'taken'} "
                                        f"{card} already")
@@ -460,9 +497,16 @@ class Store:
         for r in db.execute(f"SELECT * FROM events ORDER BY {cls.ORDER}"):
             events.setdefault(r["card"], []).append(dict(r))
         unsent = {r["event"] for r in db.execute("SELECT event FROM outbox WHERE sent_at IS NULL")}
+        receipts = {}
+        # A read-only note reminder can see the previous schema before the service starts.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_delivery'").fetchone():
+            receipts = {r["event"]: {"to": r["recipient"], "via": r["via"], "at": r["sent_at"]}
+                        for r in db.execute("SELECT * FROM card_delivery JOIN outbox USING(event) "
+                                            "WHERE sent_at IS NOT NULL AND recipient IS NOT NULL")}
         out = []
         for c in cards:
             evs = events.get(c["id"], [])
+            latest = next((e["id"] for e in reversed(evs) if e["kind"] in ("answer", "comment")), None)
             answers = [e for e in evs if e["kind"] == "answer"]
             taken = next((e for e in reversed(evs) if e["kind"] == "taken"), None)
             done = next((e for e in reversed(evs) if e["kind"] == "done"), None)
@@ -477,6 +521,7 @@ class Store:
                 "changed_from": [e for e in answers[:-1]],
                 "comments": [e for e in evs if e["kind"] == "comment"],
                 "taken": taken, "done": done,
+                "receipt": receipts.get(latest),
                 "unsent": any(e["id"] in unsent for e in evs),
             })
         return out
@@ -496,12 +541,41 @@ class Store:
     def unsent(self) -> list[dict]:
         with self._db() as db:
             return [dict(r) for r in db.execute(
-                "SELECT e.*, c.body AS card_body, (SELECT json_group_array(DISTINCT n.note) FROM note_events n "
+                "SELECT e.*, d.attempted, c.body AS card_body, (SELECT json_group_array(DISTINCT n.note) FROM note_events n "
                 "WHERE n.card=e.card) AS notes FROM outbox o JOIN events e ON e.id=o.event "
-                "JOIN cards c ON c.id=e.card WHERE o.sent_at IS NULL ORDER BY e.id")]
+                "JOIN cards c ON c.id=e.card LEFT JOIN card_delivery d ON d.event=e.id "
+                "WHERE o.sent_at IS NULL ORDER BY e.id")]
 
-    def mark_sent(self, event: int) -> None:
+    def current_receipt(self, event: int) -> dict | None:
+        """The save may have raced a second click, or be a retry of an old one."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT d.recipient AS [to],d.via,o.sent_at AS at FROM card_delivery d "
+                "JOIN outbox o USING(event) JOIN events e ON e.id=d.event "
+                "WHERE d.event=? AND o.sent_at IS NOT NULL AND d.recipient IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM events n WHERE n.card=e.card AND n.id>e.id "
+                "AND n.kind IN ('answer','comment'))", (event,)).fetchone()
+            return self._as_dict(row)
+
+    def begin_wake(self, event: int) -> bool:
+        """Reserve one external wake before typing. Never replay after an uncertain send.
+
+        Check freshness here, since an earlier notification in this batch can take seconds.
+        Pre-upgrade events have no delivery row and always follow the original log path.
+        """
         with self._write() as db:
+            return db.execute(
+                "UPDATE card_delivery SET attempted=1 WHERE event=? AND attempted=0 AND EXISTS ("
+                "SELECT 1 FROM events e JOIN cards c ON c.id=e.card JOIN outbox o ON o.event=e.id "
+                "WHERE e.id=card_delivery.event AND c.rev=card_delivery.rev AND c.closed_at IS NULL "
+                "AND c.source='board' AND o.sent_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.card=e.card AND newer.id>e.id))",
+                (event,)).rowcount == 1
+
+    def mark_sent(self, event: int, recipient: str = "lead", via: str = "log") -> None:
+        with self._write() as db:
+            db.execute("UPDATE card_delivery SET recipient=?,via=? WHERE event=? "
+                       "AND recipient IS NULL", (recipient, via, event))
             db.execute("UPDATE outbox SET sent_at=? WHERE event=? AND sent_at IS NULL", (time.time(), event))
 
     # ─── Snapshots and plain sentences ───

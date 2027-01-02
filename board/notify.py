@@ -51,14 +51,19 @@ def line_for(event: dict) -> str:
     card = json.loads(event["card_body"])
     when = stamp(event["at"])
     if owner_only(event["card"]):
-        return (f"{when}, board{w['for']}: {w['private card']} {event['card']} changed "
-                f"(event {event['id']}). Check the private answer before proceeding.\n")
+        verb = "ANSWERED" if event["kind"] == "answer" else "COMMENTED"
+        attached = "with words " if event["kind"] == "answer" and event["text"] else ""
+        return (f"{when}, board{w['for']}: {w['who']}{verb} {w['private card']} {event['card']} "
+                f"{attached}(event {event['id']}). Check the private answer before proceeding.\n")
     title = one_line(card.get("title"))
     # His words stand in quotes, so that they can not read as a note of the writer.
     said = json.dumps(one_line(event["text"]), ensure_ascii=False) if event["text"] else "no comment"
     if event["kind"] == "answer":
+        read = f" --read {event['id']}" if event["text"] else ""
+        if event["text"]:
+            said = f"with words {said}"
         what = (f"{w['who']}ANSWERED {event['card']}: {one_line(event['label'])} [{event['choice']}], {said} "
-                f"(answer {event['id']}; board take {event['card']} --answer {event['id']} --lane YOU)")
+                f"(answer {event['id']}; board take {event['card']} --answer {event['id']} --lane YOU{read})")
     elif event["choice"]:
         left = f"what is left {said}" if event["text"] else w["nothing said"]
         what = f"{w['who']}DID PART OF {event['card']}, the card stays open: {left}"
@@ -93,6 +98,9 @@ def note_line(event: dict) -> str:
 _told: dict[str, set[int]] = {}  # per outbox, the events this process has written
 
 
+_pending: dict[tuple[str, int], tuple[str, str]] = {}  # only until the mark succeeds
+
+
 def append(cfg: Config, data: bytes) -> None:
     """One write at the end of the log. Nothing that stands there is touched."""
     # A log that the settings name is somebody else's file too: when it is not there, it is not made, and the line waits.
@@ -122,12 +130,17 @@ def deliver(store: Store, cfg: Config) -> int:
         for name, box, line in boxes:
             told = _told.setdefault(name, set())
             for event in box.unsent():
-                if event["id"] in told:  # written, but the mark failed: only the mark is owed
-                    box.mark_sent(event["id"])
-                    continue
-                data = line(event).encode()
-                append(cfg, data)
-                told.add(event["id"])
-                box.mark_sent(event["id"])
-                sent += 1
+                key = name, event["id"]
+                if event["id"] not in told:
+                    data = line(event).encode()
+                    route = getattr(extra.load(), "deliver_card", None) if box is store else None
+                    if route:
+                        _pending[key] = route(store, cfg, event, data)
+                    else:
+                        append(cfg, data)
+                    told.add(event["id"])
+                    sent += 1
+                # Already written but the mark failed? Only the mark is owed.
+                box.mark_sent(event["id"], *_pending.get(key, ()))
+                _pending.pop(key, None)
     return sent

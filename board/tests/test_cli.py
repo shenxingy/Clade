@@ -94,12 +94,12 @@ def test_answers(run, store):
     store.put_card(make_card())
     assert run("answers") == (0, "", "")
     e = say(store, text="but slowly")
-    say(store, None, text="a comment")
+    comment = say(store, None, text="a comment")
     code, out, _ = run("answers", "--since", "2h")
     first, second = out.splitlines()
     assert code == 0
     assert re.fullmatch(rf"\d\d-\d\d \d\d:\d\d q1 \| answer {e['id']}: 同意 \| but slowly", first)
-    assert re.fullmatch(r"\d\d-\d\d \d\d:\d\d q1 \| comment \| a comment", second)
+    assert re.fullmatch(rf"\d\d-\d\d \d\d:\d\d q1 \| comment {comment['id']} \| a comment", second)
     rows = json.loads(run("answers", "--json")[1])
     assert [(r["id"], r["kind"], r["choice"], r["text"]) for r in rows][0] == (e["id"], "answer", "yes", "but slowly")
     assert len(rows) == 2

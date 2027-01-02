@@ -426,7 +426,7 @@ def test_a_lane_takes_the_answer_it_read(store):
     second = say(store, "no", seen=first["id"], text="wait")
     stale = refused("changed", store.follow_up, "q1", "taken", None, "l", first["id"])
     assert "不同意" in stale.detail and "wait" in stale.detail and str(second["id"]) in stale.detail
-    store.follow_up("q1", "taken", None, "l", second["id"])
+    store.follow_up("q1", "taken", None, "l", second["id"], read=second["id"])
     assert store.cards()[0]["state"] == "taken"
     refused("taken", say, store, "yes", seen=second["id"])
     refused("empty", store.follow_up, "q1", "done", "  ", "l", second["id"])

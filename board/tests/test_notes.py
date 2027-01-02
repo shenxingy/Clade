@@ -1154,7 +1154,30 @@ def test_the_release_before_opens_a_database_with_notes(app, client, monkeypatch
         bare.executescript(BEFORE)
         now, before = shape(db), shape(bare)
     assert {k: now[k] for k in before} == before, "nothing of the tables it knows has changed"
-    assert all(name.startswith("note") for _, name in set(now) - set(before)), "what is new stands apart"
+    additions = {k: now[k] for k in set(now) - set(before)}
+    assert additions.pop(("table", "card_delivery")) == ("card_delivery", [
+        (0, "event", "INTEGER", 0, None, 1),
+        (1, "rev", "INTEGER", 1, None, 0),
+        (2, "attempted", "INTEGER", 1, "0", 0),
+        (3, "recipient", "TEXT", 0, None, 0),
+        (4, "via", "TEXT", 0, None, 0),
+    ])
+    assert all(name.startswith("note") for _, name in additions), "what is new stands apart"
+
+
+def test_an_old_queued_answer_is_logged_without_a_wake_or_invented_receipt(cfg):
+    cfg.db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(cfg.db_path) as db:
+        db.executescript(BEFORE)
+        db.execute("INSERT INTO cards(id,body,created_at,updated_at) VALUES('q1',?,1,1)", (json.dumps(make_card()),))
+        db.execute("INSERT INTO events(card,kind,choice,label,actor,at) VALUES('q1','answer','yes','Yes','kim',1)")
+        db.execute("INSERT INTO outbox(event) VALUES(1)")
+    store = Store(cfg.db_path)
+    assert not store.begin_wake(1)
+    assert deliver(store, cfg) == 1
+    card, = store.cards()
+    assert card["answer"]["choice"] == "yes" and not card["unsent"] and card["receipt"] is None
+    assert cfg.log_path.read_text().count("ANSWERED q1") == 1
 
 
 def test_a_database_from_before_gets_the_new_tables(cfg):

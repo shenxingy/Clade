@@ -15,7 +15,7 @@ cards[]    open questions, the most urgent group first, each group in one piece,
            more[{title,text}] (long parts, folded), due, lane, how (the steps, when the owner
            does it), by_hand (true: only the owner can do it, so no button is a recommendation, and the page
            adds its own button “Did a part”, see `part` below))
-           + state "open", rev, created_at, comments[], can_change
+           + state "open", rev, created_at, comments[], can_change, receipt {to, at, via}|null
 decided[]  newest answer first. The same fields + state answered | taken | done,
            answer {id, kind, choice, label, text, actor, at, source, request_id, by_assistant}|null,
            changed_from[], comments[] (the same fields),
@@ -25,6 +25,23 @@ lanes, directions   {body, at, tried_at, error} or null; the same for each readi
 notes      the owner only, with from_notes on each card: see Notes below
 work[]     the owner only, one row per open note for the existing In progress tab
 ```
+
+`receipt` describes delivery of the most recent answer or comment. It stays null while delivery
+is pending and for older events without a recorded recipient. `via` is `log` or `window`.
+Only `taken` and `done` report action by the recipient.
+A click counts even when it comes with words or a later comment. Until pickup the owner can
+change it. When words accompany or follow the current answer, `board take` and direct
+`board done` require `--read EVENT` naming the newest of those events. A missing or stale
+number prints the words and the command to retry. After pickup the answer is locked and
+the lane can still report what happened.
+
+An optional package hook `deliver_card(store, cfg, event, data)` takes responsibility for one
+card notification under the teller lock. It returns the recipient and channel after delivery,
+or raises to keep the event queued. Call `store.begin_wake(event["id"])` before an external
+wake. Only the first attempt on the current card revision can reserve it. On a retry, recover
+an existing log entry or refer the event to the lead. Never repeat an uncertain wake.
+The optional `pickup_lane(card, words)` hook sees all words on the current choice in order.
+It returns a required lane name or `None`. This check uses the lane named on the command line.
 
 A new or changed card with a mail address in title, what, how, if_yes, if_nothing, recommend,
 group, more or a label of options or sources is refused: every address leaves the service as
@@ -56,10 +73,10 @@ left, if that was written. It is saved as a comment with `choice` "part" and `la
 decided and the question stays open. It is refused wherever a click is, and always once an answer
 stands. No option of such a card may be called `part`; on every other card `part` is an ordinary id.
 
-* 200 `{saved: event, standing: answer|null, came: [event]}`: it is on the disk. Only then may the page say
+* 200 `{saved: event, standing: answer|null, came: [event], receipt: {to, at, via}|null}`: it is on the disk. Only then may the page say
   "saved". When `standing.id` is not `saved.id` for a click, a later answer stands: show that one.
   `came` holds the events of the clicks in `after` that had arrived by then, oldest first. It is
-  empty for a click.
+  empty for a click. A receipt is returned only for a confirmed delivery of the current event.
 * 409 `reworded`: a lane changed the words since; load again and let the owner look before the next click.
 * 409 `changed` + `answer`: another screen answered since. 409 `taken` + `answer`: a lane works on that one. 409 `closed`.
 * No reply, a 5xx or something that is not our JSON: nobody knows whether it was saved. The page
