@@ -105,6 +105,7 @@ func (s *script) file(name string) string {
 type stream struct {
 	text    string
 	unknown bool
+	program bool
 }
 
 func (s *script) consume(data stream) string {
@@ -117,7 +118,7 @@ func (s *script) consume(data stream) string {
 
 func (s *script) stored(name string) string {
 	data, ok := s.files[s.file(name)]
-	if !ok && s.editedProgram && programPath(name) {
+	if !ok && ((s.editedProgram && programPath(name)) || (s.remote && s.pending[path.Base(name)] > 0)) {
 		// A generated program is being launched through a path we cannot
 		// resolve. Do not guess at the contents of a different file.
 		s.fallback = true
@@ -269,13 +270,22 @@ func (s *script) save(name string, data stream, appending bool) {
 		}
 	}
 	// Even an empty truncating write replaces the previous contents.
-	s.files[dst] = data
-	if drop.MatchString(data.text) || s.migrationText(data.text) || (s.editedProgram && data.unknown) {
-		if s.pending == nil {
-			s.pending = make(map[string]bool)
+	base := path.Base(dst)
+	if previous.program {
+		s.pending[base]--
+		if s.pending[base] == 0 {
+			delete(s.pending, base)
 		}
-		s.pending[path.Base(dst)] = true
 	}
+	data.program = drop.MatchString(data.text) || s.migrationText(data.text) ||
+		cleanupText.MatchString(data.text) || (s.editedProgram && data.unknown)
+	if data.program {
+		if s.pending == nil {
+			s.pending = make(map[string]int)
+		}
+		s.pending[base]++
+	}
+	s.files[dst] = data
 }
 
 // Resolve the output of a single, literal producer only at a shell source
@@ -434,6 +444,23 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		} else {
 			s.parse(s.stdin(st), s.depth+1, true)
 		}
+	case "gcloud":
+		if at(a, 1) == "compute" && at(a, 2) == "ssh" {
+			for i, arg := range a[3:] {
+				name, value, attached := strings.Cut(arg.s, "=")
+				if name == "--command" {
+					if !attached {
+						value = at(a, i+4)
+					}
+					// Inspect remote cleanup only. Local process and checkout
+					// heuristics cannot describe the remote host.
+					if cleanupText.MatchString(value) {
+						s.parseWithInput(value, s.depth+1, true, s.stdin(st))
+					}
+					break
+				}
+			}
+		}
 	case "scp", "rsync":
 		if len(a) > 2 && strings.Contains(a[len(a)-1].s, ":") {
 			_, dst, _ := strings.Cut(a[len(a)-1].s, ":")
@@ -443,7 +470,7 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 					if dst == "" || strings.HasSuffix(dst, "/") || dst == "." {
 						name = path.Join(dst, path.Base(src.s))
 					}
-					s.files[s.file(name)] = text
+					s.save(name, text, false)
 				}
 			}
 		}

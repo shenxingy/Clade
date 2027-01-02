@@ -96,7 +96,7 @@ type guard struct {
 	fallback                bool
 	remaining               int
 	files                   map[string]stream
-	pending                 map[string]bool
+	pending                 map[string]int
 	editedProgram           bool
 }
 

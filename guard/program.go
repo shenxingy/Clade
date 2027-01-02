@@ -16,9 +16,6 @@ func programPath(name string) bool {
 // copied or searched. The launcher may interpret it or send it to another
 // machine. Only request legacy review when a generated input reaches it.
 func (s *script) checkLauncher(a []word) {
-	if len(s.pending) == 0 {
-		return
-	}
 	name := a[0].s
 	switch {
 	case a[0].dynamic && strings.HasSuffix(name, ".sh") && s.referencesProgram(name):
@@ -39,7 +36,16 @@ func (s *script) checkLauncher(a []word) {
 	default:
 		return
 	}
-	for _, arg := range a {
+	for i, arg := range a {
+		// Launch scripts may take an interpreter and its command as separate
+		// arguments. Reuse the shell parser for that literal command only.
+		if member(path.Base(arg.s), "bash sh zsh dash ksh") && member(at(a, i+1), "-c -lc") &&
+			cleanupText.MatchString(at(a, i+2)) {
+			s.parse(at(a, i+2), s.depth+1, s.remote)
+		}
+		if len(s.pending) == 0 {
+			continue
+		}
 		if arg.subst && s.referencesProgram(arg.s) {
 			s.fallback = true
 			return
@@ -47,7 +53,7 @@ func (s *script) checkLauncher(a []word) {
 		// A wrapper can also take one command string, as SSH does.
 		for field := range strings.FieldsSeq(arg.s) {
 			name := strings.Trim(field, "'\";()")
-			if s.pending[path.Base(name)] {
+			if s.pending[path.Base(name)] > 0 {
 				s.fallback = true
 				return
 			}
@@ -102,6 +108,14 @@ func (s *script) pytest(args []word) {
 var sqlCall = regexp.MustCompile(`^\.(?:execute|executemany|executescript|exec|query|queryRaw|executeRaw|raw|run)\s*\(\s*`)
 var processCall = regexp.MustCompile(`^(?:subprocess\.)?(?:run|call|check_call|check_output|Popen)\s*\(\s*\[\s*`)
 var writeText = regexp.MustCompile(`^Path\(\s*["']([^'"]+)["']\s*\)\.write_text\(\s*`)
+
+// Only an indication that unresolved script contents need further review.
+// Actual operands and exemptions are evaluated by remove.
+var cleanupText = regexp.MustCompile(`\brm\s+-(?:[a-zA-Z]*[rR]|-recursive\b|-force\b|[a-zA-Z]*f\s+-[a-zA-Z-]*[rR])`)
+
+// Editing a script with a cleanup command is common. Escalate an opaque
+// edit on this path only for a whole-home operand, never a descendant.
+var homeCleanup = regexp.MustCompile(`\brm\s+-[a-zA-Z]+\s+[\\'"]*\$(?:HOME|\{HOME\})[\\'"]*(?:[\s;&|)]|$)`)
 
 // Inspect only a program actually supplied to an interpreter. Skip comments
 // and standalone strings so examples in documentation aren't treated as calls.
@@ -189,8 +203,8 @@ func (s *script) program(text string, js bool) {
 	}
 	// An edit alone is not an invocation. Remember unresolved edits for
 	// a subsequent launcher, never for a file display or transfer.
-	if wrote && replaced && (hasDDL || s.migrationText(text)) && (strings.Contains(text, ".sh") ||
-		strings.Contains(text, "pytest") || usesClient) {
+	if wrote && replaced && (strings.Contains(text, ".sh") || strings.Contains(text, "pytest") || usesClient) &&
+		(hasDDL || s.migrationText(text) || (cleanupText.MatchString(text) && homeCleanup.MatchString(text))) {
 		s.editedProgram = true
 	}
 }

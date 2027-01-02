@@ -78,6 +78,33 @@ class Replay(unittest.TestCase):
             files + "cat start task | head",
         ])
 
+    def test_cleanup_launchers(self):
+        copy = 'cat > clean.sh <<\'EOF\'\nrm -rf "$HOME"\nEOF\nscp clean.sh demo.invalid:bin/\n'
+        script = 'out=jobs; cat > "$out/task.sh" <<\'EOF\'\nrm -rf "$(choose_book)"\nEOF\n'
+        helper = 'out=jobs; cat > "$out/task.sh" <<\'EOF\'\nclean() { rm -rf ~/.books/db; }\nclean\nEOF\n'
+        fragment = "cat > fragment <<'EOF'\ncd books && rm -rf *\nEOF\n"
+        write = """python3 - <<'PY'
+from pathlib import Path
+Path("clean.sh").write_text('rm -rf "$HOME"')
+PY
+"""
+        cloud = "gcloud compute ssh demo --command "
+        staged = "cat > clean.sh <<'EOF'\nrm -rf ~/books\nEOF\n"
+        self.check_consumers([
+            copy + "ssh demo.invalid 'cd bin && sh clean.sh'", write + "sh clean.sh",
+            script + 'bash "$out/task.sh"', fragment + 'sh -c "$(cat fragment)"',
+            helper + 'bash "$out/task.sh"', cloud + "'rm -rf ~/books'",
+            cloud.rstrip() + "='rm -rf ~/books'",
+            "./runner.sh bash -c 'rm -rf ~/books'",
+        ], [
+            copy, write + "cat clean.sh", script + 'cat "$out/task.sh"',
+            fragment + 'printf %s "$(cat fragment)"', helper + 'cat "$out/task.sh"',
+            cloud + "'printf %s ~/books'",
+            cloud + """'echo "rm -rf ~/books"'""",
+            staged + "echo 'echo ok' > clean.sh; ./runner.sh sh clean.sh",
+            staged + "grep books clean.sh",
+        ])
+
     def test_offline_and_masked(self):
         with tempfile.TemporaryDirectory() as d:
             file = Path(d) / "examples.json"
