@@ -12,6 +12,7 @@ type word struct {
 	s, raw         string
 	start, end     int
 	param          *syntax.ParamExp
+	substitution   *syntax.CmdSubst
 	subst, dynamic bool
 }
 
@@ -32,6 +33,8 @@ type script struct {
 	inherited   string
 	active      *syntax.Stmt
 	localOnly   map[*syntax.Stmt]bool
+	functions   map[string]*syntax.Stmt
+	positional  []word
 }
 
 func (s *script) text(n syntax.Node) string {
@@ -84,6 +87,7 @@ func (s *script) word(w *syntax.Word) word {
 				t.dynamic = true
 				b.WriteString(s.text(v))
 			case *syntax.CmdSubst, *syntax.ProcSubst:
+				t.substitution, _ = x.(*syntax.CmdSubst)
 				t.dynamic = true
 				t.subst = true
 				b.WriteString(s.text(v))
@@ -143,6 +147,19 @@ func (s *script) expandLiteral(w word) word {
 func (s *script) words(c *syntax.CallExpr) []word {
 	args := make([]word, 0, len(c.Args))
 	for _, a := range c.Args {
+		if s.positional != nil && (s.text(a) == "\"$@\"" || s.text(a) == "$@") {
+			cost := len(s.positional) * 64
+			for _, w := range s.positional {
+				cost += len(w.s)
+			}
+			if cost > s.remaining {
+				s.fallback = true
+				return nil
+			}
+			s.remaining -= cost
+			args = append(args, s.positional...)
+			continue
+		}
 		args = append(args, s.word(a))
 	}
 	return args
@@ -176,7 +193,7 @@ func (g *guard) analyze(src string, depth int, remote bool, stdin, cwd string, p
 		guard: g, src: src, depth: depth, remote: remote, cwd: cwd, inherited: stdin,
 		lint: newLint(depth), assigned: make(map[string]bool), searches: make(map[string]bool), literals: make(map[string]string),
 		nestedWait: make(map[*syntax.Stmt]delay), pipes: make(map[*syntax.Stmt]*syntax.Stmt),
-		localOnly: make(map[*syntax.Stmt]bool),
+		localOnly: make(map[*syntax.Stmt]bool), functions: make(map[string]*syntax.Stmt),
 	}
 	for i, w := range pos {
 		if !w.dynamic {
@@ -227,6 +244,11 @@ func (s *script) walk(f syntax.Node) {
 		if s.reason != "" {
 			return false
 		}
+		if fn, ok := n.(*syntax.FuncDecl); ok && fn.Name != nil {
+			// Retain the existing scan of literal operations in the body
+			// (including trap handlers). Also resolve calls with arguments.
+			s.functions[fn.Name.Value] = fn.Body
+		}
 		local := false
 		switch node := n.(type) {
 		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
@@ -236,10 +258,11 @@ func (s *script) walk(f syntax.Node) {
 		}
 		var undo func()
 		if local {
-			cwd, vars, literals := s.cwd, s.assigned, s.literals
+			cwd, vars, literals, functions := s.cwd, s.assigned, s.literals, s.functions
 			s.assigned = maps.Clone(vars)
 			s.literals = maps.Clone(literals)
-			undo = func() { s.cwd = cwd; s.assigned = vars; s.literals = literals }
+			s.functions = maps.Clone(functions)
+			undo = func() { s.cwd = cwd; s.assigned = vars; s.literals = literals; s.functions = functions }
 		}
 		restore = append(restore, undo)
 		s.traps(n)

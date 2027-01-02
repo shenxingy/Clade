@@ -19,6 +19,10 @@ func (s *script) selfKill(pattern string) {
 	s.deny("pkill -f " + pattern + " will match the command line of the shell running it, so this kills its own launcher and loses later work. Use a bracketed pattern or run it separately.")
 }
 
+func sqlClient(exe string) bool {
+	return member(exe, "psql mysql mariadb sqlite3 sqlcmd duckdb clickhouse clickhouse-client bq sqlplus pgcli")
+}
+
 func (s *script) commandRules(st *syntax.Stmt, a []word) {
 	exe := path.Base(a[0].s)
 	if s.pendingKill != "" && !(len(a) == 1 && member(exe, "true :")) {
@@ -31,11 +35,12 @@ func (s *script) commandRules(st *syntax.Stmt, a []word) {
 		}
 	}
 	// Restrict payload checks to tools that actually interpret SQL or scripts.
-	switch exe {
-	case "psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "duckdb", "clickhouse", "clickhouse-client", "bq", "sqlplus", "pgcli":
+	if sqlClient(exe) {
 		if drop.MatchString(join(a[1:])) || drop.MatchString(s.stdin(st)) {
 			s.deny("SQL DROP statement blocked. Review destructive SQL manually.")
 		}
+	}
+	switch exe {
 	case "DROP", "drop":
 		if drop.MatchString(join(a)) {
 			s.deny("SQL DROP statement blocked. Review destructive SQL manually.")
@@ -63,6 +68,30 @@ func (s *script) commandRules(st *syntax.Stmt, a []word) {
 	}
 }
 
+// A generated file can reach an external launcher whose implementation
+// is unknown. Mark it for review only if the client enforces this rule.
+func (s *script) migrationText(text string) bool {
+	if s.runtime == "codex" {
+		text = strings.ToLower(text)
+	}
+	for _, pattern := range s.Migrations {
+		if strings.Contains(text, pattern) {
+			return !s.devMode()
+		}
+	}
+	return false
+}
+
+func (s *script) devMode() bool {
+	home, _ := os.UserHomeDir()
+	dir := ".claude"
+	if s.runtime == "codex" {
+		dir = ".clade"
+	}
+	info, err := os.Stat(filepath.Join(home, dir, ".dev-mode"))
+	return err == nil && (s.runtime == "codex" || info.Mode().IsRegular())
+}
+
 func (s *script) migration(a []word) {
 	exe := path.Base(a[0].s)
 	if member(exe, "npm pnpm yarn bun bunx bundle") {
@@ -86,12 +115,7 @@ func (s *script) migration(a []word) {
 		if pattern != name && pattern != name+" "+next {
 			continue
 		}
-		home, _ := os.UserHomeDir()
-		dir := ".claude"
-		if s.runtime == "codex" {
-			dir = ".clade"
-		}
-		if info, err := os.Stat(filepath.Join(home, dir, ".dev-mode")); err == nil && (s.runtime == "codex" || info.Mode().IsRegular()) {
+		if s.devMode() {
 			return
 		}
 		s.deny("Database migration detected (" + pattern + "). Review it manually.")
