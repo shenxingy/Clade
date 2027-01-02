@@ -7,6 +7,10 @@ It does not change what runs. An empty reply leaves the caller's own
 permission checks in place. A warning adds context. A rewrite replaces the
 input. A denial stops the call.
 
+Rows **H1–H3** are unmerged proposals from three weekly reviews. Neither
+hook includes them at this revision. They supply cases for comparison,
+without changing the baseline above.
+
 **Reading the table.** Source names without an extension refer to
 [the shell libraries](../../configs/hooks/lib/). Each history reference is a
 commit in this repository. **G** points to [the common command suite](../../tests/test-pre-tool-guardian.sh)
@@ -43,6 +47,9 @@ A test for a group does not prove every spelling in it.
 | R5 · rm-guard | Deny an unresolved target determined by command substitution, backticks, a bare star, current directory or a relative dot-slash target ending in a star. Skip a quoted occurrence using apostrophe counting, with special handling for a leading delete and a literal echo. | Different glob expression, including repeated stars. Counts apostrophes before the first rm without the leading-command special case. Neither scanner fully separates heredoc data. | Unknown scope and a later apostrophe changing the verdict. `27c4860714`, `8c123be523` | G 947–1009, R. Gap for a quoted heredoc containing only test data. |
 | R6 · rm-guard | Require a leading unresolved variable with a shell error expansion. Exempt HOME, PWD, OLDPWD, TMPDIR, XDG_RUNTIME_DIR, CLAUDE_PROJECT_DIR and assignments found in this call. The first unresolved operand decides. Replacement is global. | Same action, different message prefix. Python checks the variable boundary for unbraced replacement. | Values from another shell can disappear. `27c4860714` | G 947–1034, R, L. Gap for assignment order and unrelated occurrences of the name. |
 | R7 · library loss | Deny a possible rm when rm-guard or its entry point is missing. A missing rm-targets disables the depth exemption. | Checks are in the plugin. | A partial install must not authorize a delete. `cf17c3ad69` | G 803–906, missing and empty library cases |
+| H1 · candidate, Dec 7 | A cat or tee heredoc written only to a file is data for both delete checks. Cover append, either redirection order and tab stripping. Keep real commands on either side, unquoted substitutions, shell or SSH stdin, pipelines into a shell and scripts subsequently run. | Draft proposed the same text filter for both. Today both can refuse the write. | Reports and build recipes triggered deletion refusals. The draft rebuilt the surrounding text for each body. | Proposed “a heredoc that only writes a file is data” cases, absent from G. Include multiple bodies, a delimiter inside a multiline string, a script run after changing directories, a transferred script run remotely and a Python call into a shell. |
+| H2 · candidate, Dec 14 | Limit repeated scans using running quote counts and a cutoff at 64 lines containing the opener. Above the cutoff the draft returned to scanning every body. | Both drafts added this bound. Neither current hook has this exemption. | Avoid quadratic work on large inputs. A count of markers does not establish execution. | Proposed cases on both sides of the bound, absent from G. L tests large input independently. Retain the scale test and check actual consumers on both sides. |
+| H3 · candidate, Dec 21 | Use the same filtered view for the leading-command check, literal echo exemption, quote count and target selection. Keep the original source for edits. A later literal apostrophe must neither mask a real operation nor cause a data rewrite. | Shell draft adapted to `8c123be523`. Python draft retained the Dec 14 filter. Both still replace variable occurrences globally. | The previous filter predated the fix for a leading delete. | R covers the leading command today. Gap for the same variable inside inert file content and a real operand in one command. |
 | G1 · guard-gate-exit | Recognize pytest, Python module invocations, gate scripts, ci-local, delivery ready, Node test scripts, Make test/check, Xcode tests, Cargo test/nextest and Go test behind supported wrappers. Follow through to committer, git commit/push, PR merge or land-pr. | Absent | A successful formatter hid a failed test before delivery. `0fceeba90b` | E, gate and delivery matrices |
 | G2 · guard-gate-exit | Deny a nonfinal gate stage feeding delivery without pipefail, or an unconditional separator before delivery without errexit. Track shell option changes. Permit inspection alone, status checks, guarded conditionals and handled failures. Merely printing status does not count. | Absent | A printer's exit code was used to merge. `0fceeba90b` | E, masked pipelines, separators, controls and mutations |
 | G3 · guard-gate-exit | Negation, backgrounding, an OR-list and shell script boundaries limit the walk. An OR-list also ends it when the handler masks failure. Missing library skips this rule. | Absent | Avoid guessing about recovery paths. `0fceeba90b` | E, recovery and read-only cases. Gap for arbitrary handlers. |
@@ -73,6 +80,10 @@ A test for a group does not prove every spelling in it.
 
 ## Decisions to keep open
 
+- **H1–H3.** A basename can turn up in prose, a file copy or an actual
+  invocation. Which indirect consumers require conservative fallback?
+  Keep the write-only controls and the execution cases. The drafts'
+  substring and line-count shortcuts are proposals, not evidence of use.
 - **R2–R5.** Should the home trigger cover every form the depth proof knows,
   and should uppercase recursive options follow lowercase ones? Keep both
   existing behaviors visible until the owner resolves these gaps.
