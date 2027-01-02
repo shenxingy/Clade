@@ -77,6 +77,9 @@ ARTEFACT_PATTERNS = (
     re.compile(r"(npm run lint)"),
     # The board job. `pytest` alone is the identity of another suite above.
     re.compile(r"(pytest board)/tests\b"),
+    # The guard candidate is built and exercised separately from installed hooks.
+    re.compile(r"\b(go mod verify|gofmt -l|go vet|go test|python3 build\.py|sha256sum -c SHA256SUMS)\b"),
+    re.compile(r"\b(unittest discover -s tests)\b"),
 )
 
 # ARTEFACT_PATTERNS is an ALLOWLIST, and that is this check's own blind spot:

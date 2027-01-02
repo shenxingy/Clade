@@ -995,6 +995,37 @@ jobs:
           npm ci
           npm run lint
 
+  command-guard:
+    name: Command guard candidates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00  # v6.0.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: guard/go.sum
+      - name: Verify the parser and build standalone candidates
+        run: |
+          cd guard
+          go mod verify
+          unformatted=$(gofmt -l .)
+          test -z "$unformatted"
+          go vet ./...
+          go test ./...
+          python3 build.py
+          (cd build && sha256sum -c SHA256SUMS)
+          CLADE_TEST_GUARD="$PWD/build/clade-linux-amd64" python3 -B -m unittest discover -s tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: guard-candidates
+          path: |
+            guard/build/clade-*
+            guard/build/SHA256SUMS
+          if-no-files-found: error
+
   # The board has pins of its own (board/requirements.txt), so it gets a job and
   # an environment of its own. The browser stories in board/tests/browser need
   # Playwright and are run by hand; board/README.md says how.

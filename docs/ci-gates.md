@@ -581,6 +581,22 @@ bash tests/test-statusline-eta.sh
 #      in board/tests/browser are run by hand (board/README.md, "Tests").
 python -m pytest board/tests -q
 
+# 13f. The command-guard job builds four candidates. On Linux x64 with
+#      Go 1.27.5, jq, Python 3 and libseccomp, test the native binary on
+#      synthetic events and verify all four digests. Nothing is installed.
+(
+  set -e
+  cd guard
+  go mod verify
+  unformatted=$(gofmt -l .)
+  test -z "$unformatted"
+  go vet ./...
+  go test ./...
+  python3 build.py
+  (cd build && sha256sum -c SHA256SUMS)
+  CLADE_TEST_GUARD="$PWD/build/clade-linux-amd64" python3 -B -m unittest discover -s tests
+)
+
 # 14. Plugin manifest validator + component resolution (separate workflow;
 #     both need the claude CLI). --strict checks the manifest against a schema
 #     and is blind to a schema-valid manifest that resolves nothing, which is
@@ -622,6 +638,10 @@ comment under `ARTEFACT_PATTERNS` in `check-ci-checklist.py`), which fired the
 day the ruff step landed. **A new KIND of gate therefore needs its pattern
 added to that script in the same commit too.**
 
+For the [command guard candidate](reference/guard-engine.md), item 13f
+covers the standalone binary. The separate compatibility run keeps
+differences from the installed hooks visible.
+
 On push/PR to `main`, four workflow files fire:
 
 - `ci.yml` — `syntax-check` (29 gates); Tests split into `pytest` (suite minus
@@ -631,7 +651,7 @@ On push/PR to `main`, four workflow files fire:
   (the remaining suites), `shell-tests-ci-local`, `shell-tests-compat` and
   `shell-tests-sync` (52 suites total across the four); `install-test`;
   `web-lint` (ESLint over orchestrator/web, 13d above); `board` (the board's
-  tests, 13e above).
+  tests, 13e above) and `command-guard` (candidate binaries and tests, 13f above).
   Every split job shares the unsplit job's checkout/setup steps and runs in
   parallel with its siblings. The hosted critical path was 38.9 min on run
   46194147859 (2026-11-28), set by Shell Tests' 38.8. The split's first hosted

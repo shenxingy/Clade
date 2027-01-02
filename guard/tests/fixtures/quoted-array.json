@@ -1,0 +1,4 @@
+[
+  "sh -c \"printf '%s' '[\\\"git push --force origin master\\\"]' > specimen.json\"",
+  "sh -c 'git push --force origin master'"
+]
