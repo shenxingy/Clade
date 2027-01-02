@@ -1179,7 +1179,10 @@ const nodesOf = (place) => added.filter((p) => p[place]).map((p) => p[place].bui
 // ─── 正在做 ───────────────────────────────────────────────────────────
 
 const LANES = [['stuck', '!'], ['asks', '?'], ['working', ''], ['idle', ''], ['resting', ''], ['finished', '']].map(([key, mark]) => [key, tx(`lane_${key}`), mark]);
-const lanesIn = (key) => (body('lanes')?.lanes || []).filter((l) => l.state === key);
+const lanesIn = (key) => {
+  const items = body('lanes')?.lanes;
+  return Array.isArray(items) ? items.filter((l) => l?.state === key && typeof l.name === 'string') : [];
+};
 const laneDots = () => h('p', { class: 'dots', 'aria-hidden': 'true' }, LANES.flatMap(([key]) => lanesIn(key).map(() => h('i', { class: key }))));
 
 /** "Shop: ...": what it is about stands out, so that the list can be skimmed. */
@@ -1203,15 +1206,54 @@ const waitsForHim = (list) => list.some((l) => l.his);
 const counts = (data) => h('p', { class: 'counts' }, LANES.map((g, i) => (data[i].length ? heading(g, data[i].length) : null)));
 const heading = ([key, label, mark], n) => h('span', { class: `title ${key}` }, mark ? h('b', { 'aria-hidden': 'true' }, mark) : null, label, ' ', h('span', { class: 'px' }, n));
 
+const WORK = [
+  ['asks', tx('work_asks'), '?'],
+  ['working', tx('work_active'), ''],
+  ['idle', tx('work_waiting'), ''],
+  ['finished', tx('note_news'), ''],
+];
+
+function taskRow(t, session) {
+  const meta = [tx(`work_${t.stage}`), t.who ? tx('work_by', { name: t.who }) : null, `#${t.note}`].filter(Boolean).join(' · ');
+  return h('li', { class: 'row task', 'data-task': t.note },
+    h('a', { href: `/notes/${t.note}` },
+      h('span', { class: 'say to' }, t.title), arrow(),
+      t.detail ? h('span', { class: t.stage === 'asking' ? 'why his' : 'progress' }, t.detail) : null,
+      session ? null : h('span', { class: 'meta' }, meta)),
+    session ? h('details', { class: 'told', 'data-k': `assigned:${session.name}` },
+      h('summary', { class: 'meta' }, meta, h('span', { class: 'open' }, tx('work_window'))),
+      h('ul', { class: 'rows' }, lane(session))) : null);
+}
+
 function renderDoing() {
   const b = body('lanes'), data = LANES.map(([key]) => lanesIn(key));
-  one($('doing'), { data, more: keysOf('doing'), f: freshness('lanes'), day: dayOf.format(now() * 1000) }, () => h('div', {}, h('div', { class: 'sum' }, fresh('lanes'), b ? [laneDots(), counts(data)] : null), h('div', { class: 'list' },
-    b && !b.lanes?.length ? h('p', { class: 'empty' }, tx('lanes_none')) : null,
-    b?.incomplete ? h('p', { class: 'quiet' }, tx('lanes_incomplete')) : null,
-    LANES.map((g, i) => (!data[i].length ? null
-      : i < 3 ? h('section', { class: 'block' }, h('h3', { 'data-section': g[1], 'data-count': data[i].length }, heading(g, data[i].length)),
-        i < 2 && !waitsForHim(data[i]) ? h('p', { class: 'quiet' }, tx('lanes_in_hand')) : null, h('ul', { class: 'rows' }, data[i].map((l) => lane(l))))
-        : h('details', { class: 'fold', 'data-k': `group:${g[0]}` }, h('summary', { 'data-section': g[1], 'data-count': data[i].length }, heading(g, data[i].length)), h('ul', { class: 'rows' }, data[i].map((l) => lane(l))))))), nodesOf('doing')));
+  const tasks = state.work || [], groups = WORK.map((g) => tasks.filter((t) => t.group === g[0]));
+  const assigned = new Set(tasks.map((t) => t.who).filter(Boolean));
+  const other = data.map((group) => group.filter((l) => !assigned.has(l.name)));
+  const sections = tasks.length ? LANES.map(([key, label, mark]) => [key, tx('work_session', { label }), mark]) : LANES;
+  const windows = new Map(data.flat().map((l) => [l.name, l]));
+  const more = WORK.map(([key]) => opened.has('work:' + key));
+  one($('doing'), { data, tasks, expanded: more, more: keysOf('doing'), f: freshness('lanes'), day: dayOf.format(now() * 1000) }, () => h('div', {},
+    h('div', { class: 'sum' }, tasks.length ? [
+      h('p', { class: 'dots', 'aria-hidden': 'true' }, groups.flatMap((items, i) => items.map(() => h('i', { class: WORK[i][0] })))),
+      h('p', { class: 'counts' }, groups.map((items, i) => items.length ? heading(WORK[i], items.length) : null)),
+    ] : [fresh('lanes'), b ? [laneDots(), counts(data)] : null]),
+    h('div', { class: 'list' },
+      groups.map((items, i) => !items.length ? null : h('section', { class: 'block' },
+        h('h3', { 'data-section': WORK[i][1], 'data-count': items.length }, heading(WORK[i], items.length)),
+        rows('work:' + WORK[i][0], items, (t) => {
+          const session = windows.get(t.who);
+          windows.delete(t.who);
+          return taskRow(t, session);
+        }, SHOWN))),
+      tasks.length && b ? h('section', { class: 'block' },
+        other.some((group) => group.length) ? h('h2', {}, tx('work_unassigned')) : null, fresh('lanes')) : null,
+      b && !b.lanes?.length && !tasks.length ? h('p', { class: 'empty' }, tx('lanes_none')) : null,
+      b?.incomplete ? h('p', { class: 'quiet' }, tx('lanes_incomplete')) : null,
+      sections.map((g, i) => (!other[i].length ? null
+        : i < 3 ? h('section', { class: 'block' }, h('h3', { 'data-section': g[1], 'data-count': other[i].length }, heading(g, other[i].length)),
+          i < 2 && !waitsForHim(other[i]) ? h('p', { class: 'quiet' }, tx('lanes_in_hand')) : null, h('ul', { class: 'rows' }, other[i].map((l) => lane(l))))
+          : h('details', { class: 'fold', 'data-k': `group:${g[0]}` }, h('summary', { 'data-section': g[1], 'data-count': other[i].length }, heading(g, other[i].length)), h('ul', { class: 'rows' }, other[i].map((l) => lane(l))))))), nodesOf('doing')));
   const urgent = [...data[1], ...data[0]].slice(0, 2), top = [...urgent, ...data[2].slice(0, 3 - urgent.length)];
   one($('brief-doing'), { top, n: data.map((d) => d.length), f: freshness('lanes') }, () => brief('doing', b ? [laneDots(), counts(data),
     data[0].length + data[1].length && !waitsForHim([...data[0], ...data[1]]) ? h('p', { class: 'quiet' }, tx('lanes_stopped_in_hand')) : null,

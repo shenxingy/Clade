@@ -311,6 +311,11 @@ blockquote { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid color-m
 .title.stuck b { color: var(--bad); }
 .title.asks b { color: var(--review); }
 .block > h3 + .rows > li:first-child { padding-top: 8px; }
+.task > a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; min-height: 44px; }
+.task > a .say { font-weight: 600; }
+.task > a .meta, .task > a .progress, .task > a .why { grid-column: 1 / -1; }
+.task > a .progress { margin-top: 4px; color: var(--read); }
+.task .told > summary { margin-bottom: -8px; }
 .why { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--bad); }
 .asks .why { border-color: var(--review); }
 .resting .why { border-color: var(--edge); }

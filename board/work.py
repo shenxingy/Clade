@@ -1,0 +1,51 @@
+"""The owner's work list. A saved note is the task, so it cannot be lost between two writes."""
+from __future__ import annotations
+
+from .notes import OVER, one_title
+
+# Keep the note queue's priority within each group, including "first" and split notes.
+GROUPS = {
+    "asks": ("asking",),
+    "working": ("doing",),
+    "idle": ("new", "seen", "answered"),
+    "finished": ("done", "reported", "kept"),
+}
+GROUP = {stage: group for group, stages in GROUPS.items() for stage in stages}
+
+
+def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]:
+    """Only a direct link from the latest question can advance its task on a card event.
+
+    A writer's private handle stays off the page. Use only a session already visible on this
+    board or a public assignment on the linked card. Never join two items by similar words.
+    """
+    by_id = {c["id"]: c for c in cards}
+    windows = lanes.get("lanes") if isinstance(lanes, dict) else None
+    if not isinstance(windows, list):
+        windows = []
+    visible = {x["name"] for x in windows if isinstance(x, dict) and isinstance(x.get("name"), str)}
+    rows = {group: [] for group in GROUPS}
+    for note in notes:
+        stage = note["state"]
+        if stage in OVER:
+            continue
+        who = note["lane"] if stage not in ("new", "seen") and note["lane"] in visible else None
+        last = next((e for e in reversed(note["thread"]) if e["kind"] != "first"), None)
+        detail = last["text"] if last and last["kind"] in ("asking", "doing", "done", "kept") else None
+        card = by_id.get(last["card"]) if last and last["kind"] == "asking" else None
+        if card and card["state"] != "closed":
+            who = card.get("lane") or who
+            if card["state"] == "open":
+                detail = card["title"]
+            elif card["done"] or card["taken"]:
+                event = card["done"] or card["taken"]
+                stage = "reported" if card["done"] else "doing"
+                who, detail = event["actor"], event["text"]
+            elif card["answer"]:
+                stage, detail = "answered", card["answer"]["label"]
+        elif stage != "asking" and last and last["kind"] == "asking":
+            detail = None
+        group = GROUP[stage]
+        rows[group].append({"note": note["id"], "title": note.get("title") or one_title(note["text"]),
+                            "group": group, "stage": stage, "who": who, "detail": one_title(detail) if detail else None})
+    return [row for group in rows.values() for row in group]
