@@ -42,6 +42,15 @@ relay_tests() {
   assert_eq "$(tail -3 "$log" | jq -cs 'map(select(.private and .text == null) | .session_id)')" \
     '["profile-case","nested-case","listed-case"]' "profile sessions and private project descendants withhold text"
 
+  # The declared project and working tree can differ. Both privacy scopes
+  # matter, and an invalid list cannot establish that the body is public.
+  (cd "$tree/chat/sub" && correct_in "$route" cwd-case | CLAUDE_PROJECT_DIR="$PROJ2" bash "$CORRECTION_HOOK")
+  (cd "$tree/listed/sub" && correct_in "$route" cwd-list | CLAUDE_PROJECT_DIR="$PROJ2" bash "$CORRECTION_HOOK")
+  mkdir -p "$tree/config/private-projects"
+  correct_in "$route" invalid-list | CLAUDE_CONFIG_DIR="$tree/config" bash "$CORRECTION_HOOK"
+  assert_eq "$(tail -3 "$log" | jq -cs 'map(select(.private and .text == null) | .session_id)')" \
+    '["cwd-case","cwd-list","invalid-list"]' "the working tree and unreadable privacy policy also protect the body"
+
   printf '%s\n' '# exact sender tags only' '  ' 'orchid:' > "$patterns"
   chmod 600 "$patterns"
   CLADE_RELAY_TO=fern relay_run 'orchid: use clay instead, PRIVATE-SAMPLE' >/dev/null

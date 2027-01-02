@@ -353,8 +353,11 @@ from pathlib import Path
 # when the hook runs in a subdirectory or under a different client.
 def private_scope(session):
     try:
-        project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
-        if any((p / ".claude/conversation-mode").exists() for p in (project, *project.parents)):
+        projects = {Path.cwd().resolve()}
+        if os.environ.get("CLAUDE_PROJECT_DIR"):
+            projects.add(Path(os.environ["CLAUDE_PROJECT_DIR"]).resolve())
+        ancestors = {p for project in projects for p in (project, *project.parents)}
+        if any((p / ".claude/conversation-mode").exists() for p in ancestors):
             return True
         home = Path.home()
         configs = [home / ".claude", *(home / ".claude-profiles").glob("*")]
@@ -364,10 +367,12 @@ def private_scope(session):
             if session and (config / "private-sessions" / session).exists():
                 return True
             listing = config / "private-projects"
-            if listing.is_file():
+            if listing.exists() or listing.is_symlink():
+                if not listing.is_file():
+                    return True
                 for line in listing.read_text(encoding="utf-8").splitlines():
                     path = Path(line.strip())
-                    if path.is_absolute() and path.resolve() in (project, *project.parents):
+                    if path.is_absolute() and path.resolve() in ancestors:
                         return True
     except (OSError, UnicodeError, RuntimeError, ValueError):
         return True
