@@ -247,3 +247,13 @@ class Guard(unittest.TestCase):
         self.check_guard("printf '%04d' 3 > note; sh note", "deny")
         self.check_guard(script + "printf '' >> demo; sh demo", "deny")
         self.check_guard(script + "printf '%s' 'echo ok' | tee -a demo; sh demo", "deny")
+
+    def test_quoted_json_array_and_live_control(self):
+        data, invocation = json.loads(
+            (Path(__file__).parent / "fixtures/quoted-array.json").read_text()
+        )
+        for runtime in ("claude", "codex", "kimi"):
+            with self.subTest(runtime=runtime):
+                self.check_guard(data, "pass", runtime)
+                self.check_guard(invocation, "deny", runtime)
+        self.assertFalse((self.home / "specimen.json").exists())
