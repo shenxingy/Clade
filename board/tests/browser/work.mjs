@@ -70,11 +70,20 @@ try {
   ok('done asks for no confirmation and does not imply a release', (await finished.innerText()).includes('做完了')
     && !(await finished.innerText()).includes('等你确认') && !await finished.locator('.step').count());
   // No write and a 304: the two deadlines still change what the owner sees.
-  await result.evaluate(() => { const real = Date.now.bind(Date); Date.now = () => real() + 86401000; });
-  const poll = result.waitForResponse((r) => r.url().includes('/api/state'));
+  await result.evaluate(() => {
+    const real = Date.now.bind(Date), send = window.fetch.bind(window);
+    Date.now = () => real() + 86401000;
+    // Read the status delivered to the page. WebKit can report a different status to its inspector.
+    window.fetch = async (...args) => {
+      const response = await send(...args);
+      if (response.url.includes('/api/state')) window.pollStatus = response.status;
+      return response;
+    };
+  });
   await read(result);
-  ok('the clock alone leaves the tag unchanged', (await poll).status() === 304);
   await result.locator('#doing [data-task="3"] .why').waitFor();
+  const status = await result.evaluate(() => window.pollStatus);
+  ok('the clock alone leaves the tag unchanged', status === 304, String(status));
   ok('the receipt is visibly overdue', (await result.locator('#doing [data-task="3"]').innerText()).includes('30 分钟'));
   ok('the day-old result has left the list', !await finished.count());
   await result.goto(url + 'notes/1');
