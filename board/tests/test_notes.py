@@ -1411,6 +1411,13 @@ def test_only_the_board_shell_is_at_note_addresses(client):
 @pytest.mark.parametrize("words", [
     "等你点「同意」。", "等你去点那张卡。", "就等你点卡片了。", "请在卡上选一项。", "请点“批准”。",
     "请你点击下面的按钮。", "还在等你对卡片的选择。", "请你点一下。", "Click the card.", "Please tap Approve.",
+    "请尽快点确认。", "请尽快点击批准。", "请早点点击确认。", "等你在这张卡片上选一个。",
+    "就差你点卡片了。", "还差你点一下。", "请稍晚点击确认。", "请尽早点开这张卡。", "等你在卡片上作出选择。",
+    "请你在卡片上做个选择。", "等你在卡片上做决定。", "请在这张卡片里选一下。",
+    "等卡片上的选择。", "请晚点再点确认。", "还在等你点。",
+    "Please press Continue.", "Waiting for the card to be clicked.",
+    "Please press the green button.", "Please press Submit.", "Waiting for the card to be approved.",
+    "Please press the button.", "You need to press Approve.", "Waiting for your card choice.", "Waiting for the card.",
 ])
 def test_do_not_ask_for_a_click_without_the_card(client, app, words):
     add(client, "一件事")
@@ -1418,6 +1425,13 @@ def test_do_not_ask_for_a_click_without_the_card(client, app, words):
 
 
 @pytest.mark.parametrize("words", [
+    "请把地点确认好。", "需要你把优点确认一下。", "请你把缺点这部分改掉。", "请把观点确认清楚。",
+    "请告诉我周二几点开会。", "请问你几点开门。", "请在银行卡上签字。", "请看我在卡片上写的字。",
+    "请早点开始。", "请你早点开会。", "请晚点选日期。", "请你快点确认一下时间。", "需要你看重点个人资料。",
+    "请看这张卡片选了哪张图。", "我们等卡片打印好。", "等卡片上的字印完再寄。", "你去银行办卡片选蓝色。",
+    "请注意这个问题已经选好了。", "等你有点个人时间再说。", "请把两点这场会挪到三点。", "请在十点开门前到。",
+    "Please press release the text on Monday.", "Waiting for your card to arrive from the bank.",
+    "Please card the wool first.", "You need to press the seal hard.", "Please clicker-train the dog.",
     "不需要你点击确认。", "不用再等你点卡片了。", "已经不等你点了。", "请不要点这个按钮。", "请你明天九点去。", "请你把字体调大一点。", "No need to click the card.",
 ])
 def test_a_past_click_or_a_time_is_not_a_request(client, app, words):
