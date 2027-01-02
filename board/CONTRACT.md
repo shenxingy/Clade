@@ -23,6 +23,7 @@ decided[]  newest answer first. The same fields + state answered | taken | done,
 lanes, directions   {body, at, tried_at, error} or null; the same for each reading that the package beside
            the board names in SNAPSHOTS (see `extra.py`)
 notes      the owner only, with from_notes on each card: see Notes below
+work[]     the owner only, one row for each open note in the existing In progress tab
 ```
 
 A new or changed card with a mail address in title, what, how, if_yes, if_nothing, recommend,
@@ -65,6 +66,34 @@ stands. No option of such a card may be called `part`; on every other card `part
   says exactly that and keeps the try, so the same words sent again carry the same `request_id`.
 * 400 `bad_request`, 500 `{error: "failed"}`.
 * 403 `only_owner` | `foreign_origin` | `not_json`; 422 `bad_choice` | `empty`; 404 `no_card`; 413 `too_long`.
+
+## Work in progress
+
+Saving a note puts it in the work list with the same number. There is no second write to lose or repeat.
+The owner sees `{note, title, group, stage, step, who, detail}` on each row. Select it to open the original thread.
+Questions come first, then work in progress, the waiting list and results. The note queue orders each group.
+Sessions with no matching work follow the tasks. A session can have several tasks.
+
+The stage follows the note's events. If its last question links to a card, an answer changes the row to
+`answered`, taking that answer to `doing`, and a result to `reported`. This does not sign for the result or
+close the note. Later replies and handoffs take precedence. Closing or withdrawing removes the row, and
+reopening brings back the same number. Only a session name already on the board or an assignment on the
+linked card can appear as `who`. No name is guessed from the words in a window. A missing patrol reading
+leaves the work list usable. Other readers receive neither the list nor a change to their ETag.
+
+Only an explicit `step` from a local typed message gives a task its step word. After
+taking note 3 on the board, the same lane can report progress to its lead from a checkout.
+
+```sh
+echo 'Comparing two orders' | python3 configs/scripts/task-messages.py send \
+  --project board --task note-3 --from shop --to lead --kind result --step checking
+```
+
+Use `editing`, `checking`, `on_dev` or `live`. The owner sees only the step, never the message.
+The board and sender share one local account and its private orchestration inbox. The latest
+declared message for that note from the current writer must follow the current doing or done
+event (or a linked card's take or result). No field, a private report, a handoff or a missing
+inbox leaves the step blank. A result alone never implies a release.
 
 ## Notes, one thread each
 

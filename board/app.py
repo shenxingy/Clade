@@ -31,6 +31,7 @@ from .notes import PRESS, Notes, by_card, event_for_page, for_page, results_to_r
 from .notify import deliver, words
 from .readers import collect
 from .store import MAIL_RE, Refused, Store, owner_only
+from .work import work
 
 log = logging.getLogger("board")
 STATIC = Path(__file__).parent / "static"
@@ -174,6 +175,7 @@ def state(store: Store, cfg: Config, login: str) -> dict:
     if login == cfg.owner:  # nobody else learns that there are notes, not by a key, a count or a changed tag
         notes = Notes(store).items()
         for_him["notes"] = {"count": results_to_read(notes), "items": [for_page(i) for i in notes]}
+        for_him["work"] = work(notes, cards, (snaps.get("lanes") or {}).get("body"))
         asked = by_card(notes)
         for c in cards:
             c["from_notes"] = asked.get(c["id"], [])
