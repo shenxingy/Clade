@@ -32,9 +32,10 @@ relay_tests() {
   assert_not_contains "$(cat "$log")" "$_key" "redact credentials before storing the body"
   assert_not_contains "$(cat "$log")" "PRIVATE-SAMPLE" "withheld text is absent from the whole record"
   printf '%s\n' '# exact sender tags only' '  ' 'orchid:' > "$patterns"
-  CLADE_RELAY_TO=fern relay_run 'orchid: use clay instead' >/dev/null
-  assert_eq "$(tail -1 "$log" | jq -c '[.from,.to,.kind,.text]')" '["orchid","fern","correction","use clay instead"]' \
-    "a local sender label is matched literally at the start"
+  chmod 600 "$patterns"
+  CLADE_RELAY_TO=fern relay_run 'orchid: use clay instead, PRIVATE-SAMPLE' >/dev/null
+  assert_eq "$(tail -1 "$log" | jq -c '[.from,.to,.kind,.private,.text]')" '["orchid","fern","correction",true,null]' \
+    "legacy senders have no privacy bit, keep routing and withhold the body"
   assert_eq "$(_lines "$HISTORY")" "$before" "agent messages never train owner history"
   assert_eq "$(cat "$HOME/.claude/correction-stats.json")" "$stats" "owner stats unchanged"
   assert_eq "$(dec_lines)" "$ledger" "no owner decision from an agent"
@@ -46,6 +47,9 @@ relay_tests() {
               $'[relay] from=a to=b kind=unknown private=0\nwrong'; do
     assert_contains "$(relay_run "$body")" 'keyword:' "ambiguous or quoted label stays an owner correction"
   done
+  chmod 666 "$patterns"
+  assert_contains "$(relay_run 'orchid: wrong size')" 'keyword:' "a writable list cannot divert an owner correction"
+  chmod 600 "$patterns"
   printf '%s\n' '.*' '[' > "$patterns"
   assert_contains "$(relay_run 'orchid: wrong size')" 'keyword:' "malformed private patterns cannot silence the owner"
   assert_eq "$(_lines "$log")" "$before" "no owner text goes to orchestration"

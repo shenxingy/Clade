@@ -187,9 +187,22 @@ _cd_is_relay() {
   [[ "$head" =~ ^($id):[[:blank:]] ]] || return 1
   tag="${BASH_REMATCH[1]}:"
   file="${CLADE_RELAY_PATTERNS_FILE:-$HOME/.local/state/clade/relay-patterns}"
-  [[ -f "$file" && -O "$file" && -r "$file" && ! -L "$file" ]] || return 1
-  grep -Fx -- "$tag" "$file" >/dev/null 2>&1 || return 1
-  CD_FROM=${tag%:} CD_TO=${CLADE_RELAY_TO:-} CD_KIND=auto CD_PRIVATE=0 CD_TASK=""
+  [[ -f "$file" ]] || return 1
+  # Only a private list can reserve a prefix. Validate the descriptor we
+  # read, and leave the prompt on the owner path on any error.
+  python3 -I - "$file" "$tag" 2>/dev/null <<'PY' || return 1
+import os, stat, sys
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+info = os.fstat(fd)
+if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+    sys.exit(1)
+labels = os.fdopen(fd, "rb").read(65537)
+sys.exit(0 if len(labels) <= 65536 and sys.argv[2].encode() in labels.splitlines() else 1)
+PY
+  # Legacy senders have no explicit disclosure bit. Retain metadata only.
+  CD_FROM=${tag%:} CD_TO=${CLADE_RELAY_TO:-} CD_KIND=auto CD_PRIVATE=1 CD_TASK=""
   [[ "$CD_TO" =~ ^$id$ ]] || CD_TO=""
   CD_BODY="${1#*"$tag"?}"
 }
