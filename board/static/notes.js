@@ -654,14 +654,14 @@ function renderNotes() {
     const x = items.get(key);
     if (!x) continue;
     if (before.version !== stamp(x)) changes = true;
-    // Hold new questions and results in place until refresh. Ended questions leave the count immediately.
-    // A failed action must remain visible until he has actually seen the reason.
+    // Incoming mail stays in its row, even when a session resumes work on a result.
+    // Ended questions, finished notes and his own replies change sections immediately.
     const where = group(x);
-    if (matches(x, find)) {
-      if (warning(x) && where === 'finished') lists.active.push(x);
-      else if ((where === 'wait' && before.group !== 'wait') || (where === 'results' && before.group === 'active')) lists.active.push(x);
-      else lists[where].push(x);
+    if (before.group === 'wait' || before.group === 'finished' || where === 'finished' || x.thread.at(-1)?.kind === 'reply') {
+      before.group = where;
     }
+    // A failed action must remain visible until he has actually seen the reason.
+    if (matches(x, find)) lists[warning(x) && where === 'finished' ? 'active' : before.group].push(x);
   }
   first ??= lists.wait[0]?.id ?? lists.results[0]?.id ?? lists.active[0]?.id;
   const x = items.get(target ? id : narrow.matches ? null : first);

@@ -114,6 +114,22 @@ try {
     const results = await order(page, 'results');
     ok(device + ' explicit refresh moves both results into their section', results[0] === ids.talked && results[1] === ids.told);
   }
+  // A session can resume work or ask a follow-up on a result before it is acknowledged.
+  const shown = new Map([[p, await spots(p)], [phone, await spots(phone)]]);
+  await say(ids.told, 'doing', '日程还要改一次。');
+  await say(ids.talked, 'asking', '周报需要加上周五吗？');
+  for (const [page, before] of shown) {
+    await read(page);
+    await link(page, ids.talked).getByText('周报需要加上周五吗？', { exact: false }).waitFor();
+    const device = page === p ? 'desktop' : 'phone';
+    const after = await spots(page), unread = await link(page, ids.told).evaluate((a) => a.classList.contains('unread'));
+    ok(device + ' follow-ups on results leave every row in place',
+      JSON.stringify(after) === JSON.stringify(before) && unread && await page.locator('#mail-refresh').isVisible(),
+      JSON.stringify({ before, after, unread }));
+    await page.locator('#mail-refresh').click();
+    ok(device + ' refreshing puts follow-ups in their new sections',
+      (await order(page, 'wait'))[0] === ids.talked && (await order(page, 'active'))[0] === ids.told);
+  }
   // The old service also accepted a plain reminder *after* the decision.
   const closed = ask();
   await say(ids.read, 'asking', '请点卡片。', '--card', closed.id);
