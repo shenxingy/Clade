@@ -50,6 +50,10 @@ bash -n configs/hooks/foo.sh || exit 1
 echo escaped > "$T/escape-marker" 2>/dev/null
 exit 0
 EOF
+# Only the sourced fragment names the edited file. Running it as its own
+# suite fails even though the test passes with its parent's fixture.
+printf '[[ $0 != "$BASH_SOURCE" && $ready == yes ]] && bash -n configs/hooks/foo.sh\n' > "$T/kit/tests/test-loop-env.sh"
+printf 'ready=yes\nsource tests/test-loop-env.sh\n' > "$T/kit/tests/test-loop.sh"
 printf '.radar-staged/\n' > "$T/kit/.gitignore"
 git -C "$T/kit" add -A && git -C "$T/kit" commit -qm base && git -C "$T/kit" push -q origin main
 # Someone is mid-task in the live checkout: a feature branch, an uncommitted edit.
@@ -125,7 +129,11 @@ check "bash -n ran on the changed shell file" '[[ "$MSG" == *"bash -n configs/ho
 
 # ─── 2. the suites run sandboxed, or the record says they did not ─────
 section "suites that name a changed file run in a sandbox"
+check "a sourced loop fragment selects its parent and never runs alone" \
+  '[[ "$MSG" == *"tests/test-loop.sh"* && "$MSG" != *"tests/test-loop-env.sh"* ]]'
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --unshare-net true >/dev/null 2>&1; then
+  check "the selected parent supplies the loop fixture" \
+    '[[ "$MSG" == *"tests/test-loop.sh (sandbox, no network): pass"* ]]'
   check "the suite naming foo.sh ran, with no network" \
     '[[ "$MSG" == *"tests/test-foo.sh (sandbox, no network): pass"* ]]'
   check "a suite's write outside the worktree never reached the host" \

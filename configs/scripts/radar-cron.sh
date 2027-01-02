@@ -740,7 +740,9 @@ if [[ -n "$WT" ]]; then
       while IFS= read -r s; do SUITES+="${s#"$WT"/}"$'\n'; done \
         < <(grep -lF -- "$(basename "$f")" "$WT"/tests/test-*.sh 2>/dev/null)
     done <<< "$CHANGED"
-    SUITES=$(printf '%s' "$SUITES" | sed '/^$/d' | sort -u)
+    # The loop environment cases depend on their parent suite's fixture.
+    # Resolve both direct edits and basename hits before deduplicating.
+    SUITES=$(printf '%s' "$SUITES" | sed '/^$/d; s|^tests/test-loop-env\.sh$|tests/test-loop.sh|' | sort -u)
     SUITE_FAILS=0
     if [[ -z "$SUITES" ]]; then
       VERIFY+="  suites: none name a changed file"$'\n'
