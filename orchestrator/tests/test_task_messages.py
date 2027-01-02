@@ -74,6 +74,22 @@ class Messages(TestCase):
         row, = self.cli("read", "--mine", "reed", "--unanswered", script=plugin)
         assert row["message_id"] == "other"
 
+    def test_step_is_optional_exact_and_part_of_the_retry(self):
+        self.send("result", "bad", "--step", "staging", error=True)
+        assert not self.file.exists()
+        for step in ("editing", "checking", "on_dev", "live"):
+            self.send("result", step, "--step", step)
+            assert self.send("result", step, "--step", step)["duplicate"]
+            self.send("result", step, error=True)
+            assert f" step={step} | " in self.log.read_text()
+        self.send("result", "plain", body="Live: example")
+        self.send("result", "plain", "--step", "live", body="Live: example", error=True)
+        rows = self.cli("read", "--mine", "reed")
+        assert [r.get("step") for r in rows] == ["editing", "checking", "on_dev", "live", None]
+        assert "step" not in rows[-1]
+        self.file.write_text(self.file.read_text().replace('"step": "live"', '"step": "soon"'))
+        self.cli("read", "--mine", "reed", error=True)
+
     def test_real_hook_replay_keeps_inferred_and_legacy_questions(self):
         state = self.home / ".local/state/clade"
         state.mkdir(parents=True)

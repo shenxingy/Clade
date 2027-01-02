@@ -146,6 +146,12 @@ all messages addressed to you, or add `--sent` to follow questions you asked.
 Filter either view with `--project` and `--task`. Use the queue's project and task
 IDs. Lane names correlate messages and give no authority to act.
 
+Report the current step with `--step editing`, `--step checking`, `--step on_dev`
+or `--step live`. Omit it when unknown. The step is metadata in both logs.
+A step never changes a claim or closes a question. For a board note, use
+`--project board --task note-3` for note 3 and send from the lane that
+just took the work. A later report without a step clears the word.
+
 A question stays open until a declared answer names its `message_id`, reverses
 the route and matches both project and task. An order, correction, result or
 refusal leaves it open. Stop the refused action. If work itself answered the

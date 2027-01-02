@@ -23,6 +23,7 @@ import uuid
 from redact import redact
 
 KINDS = ("order", "question", "answer", "refusal", "result", "correction")
+STEPS = ("editing", "checking", "on_dev", "live")
 STORE = Path(".local/state/clade/orchestration/messages.jsonl")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 MAX_LINE = 65536
@@ -96,6 +97,7 @@ def replay(stream):
                 row = json.loads(line)
                 if (not isinstance(row, dict) or row["type"] != "agent_message" or row["kind"] not in KINDS
                         or row["kind_source"] not in ("declared", "inferred")
+                        or ("step" in row and row["step"] not in STEPS)
                         or not isinstance(row["private"], bool) or not isinstance(row["timestamp"], str)
                         or any(row[k] is not None and not isinstance(row[k], str)
                                for k in ("from", "to", "task", "text", "session_id"))):
@@ -178,6 +180,7 @@ def new_message(args):
     if not body.strip() or len(body) > 4096:
         raise MessageError("send 1–4096 characters on standard input")
     return {"type": "agent_message",
+            **({"step": args.step} if args.step else {}),
             "from": args.sender, "to": args.to, "task": args.task, "project": args.project,
             "session_id": session, "kind": args.kind, "kind_source": "declared",
             "message_id": args.id, "reply_to": args.reply_to, "private": private,
@@ -192,12 +195,13 @@ def append(stream, data):
 
 def mirror(log, row, retry):
     """One physical line per message. A retry can repair a missed text append."""
+    step = " step=" + row["step"] if "step" in row else ""
     reply = " reply-to=" + row["reply_to"] if row["reply_to"] else ""
     body = json.dumps(row["text"], ensure_ascii=False) if not row["private"] else "[private]"
     # Preserve one physical line even for readers using Unicode splitlines().
     body = body.replace("\u0085", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     line = (f'{row["timestamp"]} | {row["from"]} {row["kind"]} to {row["to"]} | '
-            f'project={row["project"] or "-"} task={row["task"] or "-"} id={row["message_id"]}{reply} | {body}\n').encode()
+            f'project={row["project"] or "-"} task={row["task"] or "-"} id={row["message_id"]}{reply}{step} | {body}\n').encode()
     if retry:
         with os.fdopen(os.dup(log.fileno()), "rb") as reader:
             for existing in reader:
@@ -231,7 +235,8 @@ def send(args):
         if existing:
             # A replacement session repairs the original send. Keep its
             # recorded session and timestamp, and require identical content.
-            if any(existing.get(k) != v for k, v in row.items() if k != "session_id"):
+            if (existing.get("step") != row.get("step")
+                    or any(existing.get(k) != v for k, v in row.items() if k != "session_id")):
                 raise MessageError("message id already used for another message")
             row = existing
         else:
@@ -259,6 +264,7 @@ def main():
     post.add_argument("--from", dest="sender", required=True, type=identifier)
     post.add_argument("--to", required=True, type=identifier)
     post.add_argument("--kind", choices=KINDS, required=True)
+    post.add_argument("--step", choices=STEPS, help="current task step, only when explicitly reported")
     post.add_argument("--id", default=uuid.uuid4().hex, type=identifier, help="reuse this id on retry")
     post.add_argument("--reply-to", type=identifier, help="exact question id, required for answers")
     post.add_argument("--private", action="store_true", help="withhold the body in both files")
