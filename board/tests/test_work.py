@@ -169,11 +169,11 @@ def test_receipt_first_reply_and_current_assignment(app, client, clock):
     clock.go(29)
     reply(client)
     us(app, "seen", number=2, text=None)
-    assert not rows()[1]["late"]
+    assert rows()[1]["reply_due"] == start + 1800
     clock.go(1)
-    assert rows()[1]["late"] and rows()[1]["since"] == start and not rows()[2]["late"]
+    assert rows()[1]["reply_due"] == clock.now and rows()[1]["since"] == start and rows()[2]["reply_due"] is None
     us(app, "doing", lane="pine")
-    assert not rows()[1]["late"]
+    assert rows()[1]["reply_due"] is None
     began = clock.go(5)
     us(app, "doing", lane="ash")
     clock.go(1)
@@ -190,5 +190,7 @@ def test_only_the_work_list_forgets_results_after_a_day(app, client, clock):
     assert [t["group"] for t in before.json()["work"]] == ["finished", "finished"]
     clock.go(1)
     after = client.get("/api/state", headers={"If-None-Match": before.headers["etag"]})
-    assert after.json()["work"] == []
+    assert after.status_code == 304
+    after = client.get("/api/state")
+    assert all(t["until"] == clock.now for t in after.json()["work"])
     assert {n["text"] for n in after.json()["notes"]["items"]} == {"One", "Two"}

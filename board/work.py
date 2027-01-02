@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import time
 
 from .notes import OVER, RESULTS, first_reply_due, one_title
 from .steps import reports
@@ -43,7 +42,6 @@ def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]
     A writer's private handle stays off the page. Use only a session already visible on this
     board or a public assignment on the linked card. Never join two items by similar words.
     """
-    now = time.time()
     by_id = {c["id"]: c for c in cards}
     windows = lanes.get("lanes") if isinstance(lanes, dict) else None
     if not isinstance(windows, list):
@@ -54,8 +52,6 @@ def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]
     for note in notes:
         stage = note["state"]
         if stage in OVER:
-            continue
-        if stage in RESULTS and now - note["since"] >= 86400:
             continue
         since = _start(note)
         if note["lane"] is None:
@@ -87,7 +83,8 @@ def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]
                 step = current[1]
         group = GROUP[stage]
         rows[group].append({"note": note["id"], "title": note.get("title") or _sentence(note["text"]),
-                            "since": since, "late": first_reply_due(note, now), "card": question,
+                            "since": since, "reply_due": first_reply_due(note), "card": question,
+                            "until": since + 86400 if stage in RESULTS else None,
                             "group": group, "stage": stage, "step": step, "who": who,
                             "detail": one_title(detail) if detail else None})
     return [row for group in rows.values() for row in group]

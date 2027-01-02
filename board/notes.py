@@ -122,14 +122,14 @@ def asking_with(items: list[dict]) -> dict[str, list[int]]:
     return out
 
 
-def first_reply_due(note: dict, now: float) -> bool:
+def first_reply_due(note: dict) -> float | None:
     """A later message by the owner neither answers the first one nor restarts its clock."""
-    return note["state"] not in OVER and note["lane"] is None and now - note["at"] >= 30 * 60
+    return note["at"] + 30 * 60 if note["state"] not in OVER and note["lane"] is None else None
 
 
 def overdue_receipts(db: sqlite3.Connection, now: float) -> list[tuple[int, float]]:
     """Numbers and original times only, for a reminder on a read-only snapshot."""
-    return [(i["id"], i["at"]) for i in _read(db) if first_reply_due(i, now)]
+    return [(i["id"], i["at"]) for i in _read(db) if (due := first_reply_due(i)) is not None and due <= now]
 
 
 def stale(items: list[dict], now: float) -> list[tuple[str, int, dict]]:

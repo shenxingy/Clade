@@ -1230,9 +1230,16 @@ function taskRow(t, session) {
       h('ul', { class: 'rows' }, lane(session))) : null);
 }
 
+// The server sends fixed deadlines. The page clock advances even on a 304.
+function currentTasks() {
+  const at = now();
+  return (state.work || []).filter((t) => t.until == null || at < t.until)
+    .map((t) => ({ ...t, late: t.reply_due != null && at >= t.reply_due }));
+}
+
 function renderDoing() {
   const b = body('lanes'), data = LANES.map(([key]) => lanesIn(key));
-  const tasks = state.work || [], groups = WORK.map((g) => tasks.filter((t) => t.group === g[0]));
+  const tasks = currentTasks(), groups = WORK.map((g) => tasks.filter((t) => t.group === g[0]));
   const assigned = new Set(tasks.map((t) => t.who).filter(Boolean));
   const other = data.map((group) => group.filter((l) => !assigned.has(l.name)));
   const sections = tasks.length ? LANES.map(([key, label, mark]) => [key, tx('work_session', { label }), mark]) : LANES;
@@ -1520,7 +1527,7 @@ addEventListener('pagehide', () => { if (current) places[current] = place(); try
 const notes = window.boardNotes?.({
   tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote: said1, stray, missed, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS,
   state: () => state, today: () => dayOf.format(now() * 1000), sent: () => { lastSave = tick(); etag = null; }, REASONS, LINGER, READ, SLIP, MAX_TEXT, REFUSED, MASKED,
-  visit, now, here: () => route() === 'notes' && !document.hidden,
+  visit, now, currentTasks, here: () => route() === 'notes' && !document.hidden,
 });
 
 // ─── Parts from other files ──────────────────────────────────────────

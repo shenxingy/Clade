@@ -6,7 +6,7 @@ import { bench } from './bench.mjs';
 
 mkdirSync(process.argv[2], { recursive: true });
 process.env.HOME = mkdtempSync(join(process.argv[2], 'home-'));
-const { as, board, open, ok, url, shots, PHONE, finish } = await bench('work.mjs', 18995);
+const { as, board, open, ok, read, url, shots, PHONE, finish } = await bench('work.mjs', 18995);
 try {
   const sent = { do: 'add', request_id: randomUUID(), items: ['核对账单', '调整免运费门槛', '补齐库存。先查花盆。'] };
   for (let i = 0; i < 2; i++) {
@@ -69,6 +69,17 @@ try {
   const finished = result.locator('#doing [data-task="1"]');
   ok('done asks for no confirmation and does not imply a release', (await finished.innerText()).includes('做完了')
     && !(await finished.innerText()).includes('等你确认') && !await finished.locator('.step').count());
+  // No write and a 304: the two deadlines still change what the owner sees.
+  await result.evaluate(() => { const real = Date.now.bind(Date); Date.now = () => real() + 86401000; });
+  const poll = result.waitForResponse((r) => r.url().includes('/api/state'));
+  await read(result);
+  ok('the clock alone leaves the tag unchanged', (await poll).status() === 304);
+  await result.locator('#doing [data-task="3"] .why').waitFor();
+  ok('the receipt is visibly overdue', (await result.locator('#doing [data-task="3"]').innerText()).includes('30 分钟'));
+  ok('the day-old result has left the list', !await finished.count());
+  await result.goto(url + 'notes/1');
+  await result.locator('#notes [data-note="1"]').waitFor();
+  ok('the original conversation still opens', (await result.locator('#notes [data-note="1"]').innerText()).includes('已核对'));
   await result.context().close();
   const odd = await open({ hash: '#/doing' });
   await odd.route('**/api/state*', async (route) => {

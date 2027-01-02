@@ -629,7 +629,7 @@ function build() {
   const folder = h('div', { class: 'mail-folder' }, h('div', { class: 'mail-tools' }, find, add), h('div', { class: 'mail-news' }, refresh, h('span', { class: 'meta' }, tx('mail_keys'))), list);
   const task = h('a', { href: '#/doing', onclick: (e) => {
     const row = () => $('doing').querySelector(`[data-task="${current}"]`);
-    const work = kit.state().work?.find((t) => t.note === current);
+    const work = kit.currentTasks().find((t) => t.note === current);
     if (work && !row()) opened.add('work:' + work.group);
     lead(e, () => goTo(row()));
   } }, tx('view_doing'));
@@ -679,7 +679,7 @@ function renderNotes() {
   root.refresh.hidden = !changes;
   root.box.hidden = !!x || !!id;
   root.talk.hidden = !x;
-  root.task.hidden = !x || !kit.state().work?.some((t) => t.note === x.id);
+  root.task.hidden = !x || !kit.currentTasks().some((t) => t.note === x.id);
   if (x) {
     current = x.id;
     const body = root.talk.querySelector('.mail-body');
