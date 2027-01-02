@@ -74,6 +74,39 @@ class Messages(TestCase):
         row, = self.cli("read", "--mine", "reed", "--unanswered", script=plugin)
         assert row["message_id"] == "other"
 
+    def test_close_check_requires_observed_clearance_and_never_changes_the_inbox(self):
+        clear = dict(lane="reed", pane="%91", session_id="s1", managed=True, idle=True, accepted=True,
+                     dialog=False, jobs=0, questions=0, unpushed=0, unread=0, duties=[])
+        def look(row, protected=None, **options):
+            body = json.dumps(dict(protected_panes=protected or [], lanes=[row]))
+            return self.cli("close-check", body=body, **options)[0]
+        assert look(clear)["decision"] == "review" and not self.file.exists()
+        assert look(clear, ["%91"])["reasons"] == ["protected"]
+        for key in clear.keys() - {"lane", "pane"}:
+            assert look({k: v for k, v in clear.items() if k != key})["decision"] == "hold", key
+        for key, value in (("managed", False), ("jobs", 1), ("idle", False), ("dialog", True),
+                           ("accepted", False), ("questions", 1), ("unpushed", 2), ("unread", 1),
+                           ("jobs", False), ("questions", -1), ("dialog", 0)):
+            assert look(dict(clear, **{key: value}))["decision"] == "hold", key
+        for duty in (None, {}, {"successor": "reed", "accepted": True}, {"successor": "fern"}):
+            assert look(dict(clear, duties=[duty]))["decision"] == "hold"
+        assert look(dict(clear, duties=[{"successor": "fern", "accepted": True}]))["decision"] == "review"
+        pair = [dict(clear, duties=[{"successor": "fern", "accepted": True}]),
+                dict(clear, lane="fern", pane="%92", session_id="s2")]
+        decisions = self.cli("close-check", body=json.dumps(dict(protected_panes=[], lanes=pair)))
+        assert [row["decision"] for row in decisions] == ["review", "hold"]
+        for rows in ([dict(clear, pane="91")], [clear, clear], [clear, dict(clear, lane="fern", pane="%92")]):
+            self.cli("close-check", body=json.dumps(dict(protected_panes=[], lanes=rows)), error=True)
+        self.cli("close-check", body=json.dumps(dict(lanes=[clear])), error=True)
+        self.send("question", "format", body="not for the report")
+        old = self.file.read_bytes()
+        for lane in ("fern", "reed"):
+            row = look(dict(clear, lane=lane))
+            assert row["reasons"] == ["unanswered typed question"] and "not for the report" not in str(row)
+        assert self.file.read_bytes() == old
+        self.send("answer", "csv", "--reply-to", "format", sender="reed", to="fern")
+        assert look(clear)["decision"] == "review"
+
     def test_step_is_optional_exact_and_part_of_the_retry(self):
         self.send("result", "bad", "--step", "staging", error=True)
         assert not self.file.exists()

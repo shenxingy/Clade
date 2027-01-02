@@ -26,6 +26,7 @@ KINDS = ("order", "question", "answer", "refusal", "result", "correction")
 STEPS = ("editing", "checking", "on_dev", "live")
 STORE = Path(".local/state/clade/orchestration/messages.jsonl")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+PANE = re.compile(r"%(?:0|[1-9][0-9]*)")
 MAX_LINE = 65536
 
 
@@ -118,18 +119,87 @@ def replay(stream):
     return records, answered
 
 
-def read(args):
+def inbox_records():
     try:
         with opened(Path.home() / STORE, write=False, store=True) as stream:
             fcntl.flock(stream, fcntl.LOCK_SH)
-            records, answered = replay(stream)
+            return replay(stream)
     except FileNotFoundError:
-        return []
+        return {}, set()
+
+
+def read(args):
+    records, answered = inbox_records()
     return [row for key, row in records.items()
             if row["from" if args.sent else "to"] == args.mine
             and (not args.task or args.task == row["task"])
             and (not args.project or args.project == row.get("project"))
             and (not args.unanswered or (row["kind"] == "question" and key not in answered))]
+
+
+def close_check():
+    """A snapshot for a human decision. Missing evidence is never a zero."""
+    snapshot = json.load(sys.stdin)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("lanes"), list):
+        raise MessageError("expected an object with a lanes list")
+    protected = snapshot.get("protected_panes")
+    if not isinstance(protected, list) or any(not isinstance(p, str) or not PANE.fullmatch(p) for p in protected):
+        raise MessageError("supply protected_panes as a list of pane IDs")
+    rows = snapshot["lanes"]
+    for key in ("lane", "pane", "session_id"):
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise MessageError("expected a lane record")
+            value = row.get(key)
+            if key == "session_id" and value is None:
+                continue
+            if not isinstance(value, str) or not (PANE if key == "pane" else NAME).fullmatch(value):
+                raise MessageError(f"invalid {key}")
+            if value in seen:
+                raise MessageError(f"duplicate {key}")
+            seen.add(value)
+    records, answered = inbox_records()
+    waiting = {who for key, row in records.items() if row["kind"] == "question" and key not in answered
+               for who in (row["from"], row["to"])}
+    # Never recommend retiring both sides of a handover in the same batch.
+    successors = {d["successor"] for row in rows if isinstance(row.get("duties"), list)
+                  for d in row["duties"] if isinstance(d, dict) and isinstance(d.get("successor"), str)}
+    result = []
+    for row in rows:
+        lane = row["lane"]
+        reasons = []
+        if row["pane"] in protected or row.get("managed") is not True:
+            reasons.append("protected")
+        if not row.get("session_id"):
+            reasons.append("unknown session")
+        for key, required in (("idle", True), ("accepted", True), ("dialog", False)):
+            if row.get(key) is not required:
+                reasons.append(f"{key} unknown" if type(row.get(key)) is not bool else
+                               {"idle": "busy", "accepted": "not accepted", "dialog": "dialog"}[key])
+        for key in ("jobs", "questions", "unpushed", "unread"):
+            n = row.get(key)
+            if type(n) is not int or n < 0:
+                reasons.append(f"{key} unknown")
+            elif n:
+                reasons.append(f"{key} {n}")
+        if lane in waiting:
+            reasons.append("unanswered typed question")
+        if lane in successors:
+            reasons.append("receiving a duty")
+        duties = row.get("duties")
+        if not isinstance(duties, list):
+            reasons.append("duties unknown")
+        else:
+            for duty in duties:
+                successor = duty.get("successor") if isinstance(duty, dict) else None
+                if (not isinstance(successor, str) or not NAME.fullmatch(successor)
+                        or successor == lane or duty.get("accepted") is not True):
+                    reasons.append("duty without confirmed successor")
+                    break
+        result.append({"lane": lane, "pane": row["pane"], "session_id": row.get("session_id"),
+                       "decision": "hold" if reasons else "review", "reasons": reasons})
+    return result
 
 
 def private_context(session):
@@ -269,6 +339,7 @@ def main():
     post.add_argument("--reply-to", type=identifier, help="exact question id, required for answers")
     post.add_argument("--private", action="store_true", help="withhold the body in both files")
     post.add_argument("--log", default=os.environ.get("CLADE_MESSAGE_LOG"), help="also append to this existing private text log")
+    actions.add_parser("close-check", help="list holds from a JSON snapshot on stdin, never change a session")
     inbox = actions.add_parser("read", help="print a JSON list, oldest first")
     inbox.add_argument("--mine", required=True, type=identifier, help="recipient name")
     inbox.add_argument("--sent", action="store_true", help="instead list messages I sent")
@@ -278,7 +349,13 @@ def main():
         command.add_argument("--project", type=identifier)
     args = parser.parse_args()
     try:
-        print(json.dumps(send(args) if args.action == "send" else read(args), ensure_ascii=False))
+        if args.action == "close-check":
+            result = close_check()
+        else:
+            result = send(args) if args.action == "send" else read(args)
+        print(json.dumps(result, ensure_ascii=False))
+    except (json.JSONDecodeError, RecursionError):
+        parser.error("invalid snapshot")
     except (MessageError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
     except (OSError, UnicodeError):
