@@ -85,6 +85,23 @@ string intact. The scale test also measures the bytes passed to an external
 and exits nonzero even for these cases. Keep both visible when reviewing
 compatibility.
 
+## Known false refusals
+
+Keep the original implementation and its revision with each finding.
+These examples use the rule identifiers in the command guard inventory.
+
+- **R1 and R5.** The Codex hook at `cf17c3ad69` could treat the options
+  in `go build -trimpath -buildvcs=false -o demo .` as recursive and force
+  flags. It read the package argument as a delete target and reported a
+  bare glob even though there was no delete command. The separate word
+  check in `9e0c752c7b` fixed this case. The
+  [observer test](../../guard/tests/test_shadow.py) checks both the
+  disagreement with an older plugin and a real delete as a control.
+- **H1, M2 and F9.** An older guard can mistake a quoted heredoc fixture,
+  a search for a migration name or a printed JSON array for an invocation.
+  The [candidate tests](../../guard/tests/test_guard.py) pair examples
+  with operations that would actually run.
+
 ## Record comparisons on Linux
 
 Recording is off by default. Use the hook scripts from this revision,

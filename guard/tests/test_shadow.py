@@ -16,6 +16,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = bytes(range(32))
+BUILD = "go build -trimpath -buildvcs=false -o demo ."
+DELETE = "rm -rf ."
 
 
 @unittest.skipUnless(sys.platform == "linux", "the optional hook recorder needs Linux")
@@ -199,3 +201,15 @@ class Shadow(unittest.TestCase):
             list(pool.map(lambda s: self.record(self.event(s) + b"\0"), inputs))
         self.assertCountEqual(self.rows("claude", len(inputs)),
                               [self.expected(s, "pass", "pass") for s in inputs])
+
+    def test_build_flags_and_current_directory(self):
+        # Older Codex versions read r and f from unrelated options and
+        # mistook the package argument for the target of a recursive delete.
+        for client in self.hooks:
+            self.assertEqual(self.hook(client, BUILD), b"")
+            self.assertIn(b'"deny"', self.hook(client, DELETE))
+            self.assertCountEqual(self.rows(client, 2), [self.expected(BUILD, "pass", "pass"),
+                                                         self.expected(DELETE, "deny", "deny")])
+        # The same event from a stale plugin must surface the disagreement.
+        self.record(self.event(BUILD) + b"\0", old="deny", client="codex")
+        self.assertEqual(self.rows("codex", 3)[-1], self.expected(BUILD, "deny", "pass"))
