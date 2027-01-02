@@ -1378,6 +1378,23 @@ def test_answered_card_is_for_the_lane_and_cannot_be_requested_in_plain_text(cli
     assert "card q1 answered" not in run("note", "list")[1]
 
 
+@pytest.mark.parametrize("words", [
+    "你在卡片上点过以后，备忘录里会写出你选了什么",
+    "要你点选的消息，现在必须带上那张卡片",
+    "需要你点击的提醒都会标明是哪张卡片。",
+    "上次请你点确认的消息已归档。",
+])
+def test_reporting_a_click_or_describing_reminders_does_not_ask_again(client, run, asked, words):
+    picked = click(client).json()["saved"]["id"]
+    asked.go(1)
+    code, _, error = run("note", "say", "1", "--read", "3", "--answer", str(picked), "--lane", "demo",
+                         "--state", "doing", words)
+    assert code == 0, error
+    current = note(client)
+    assert current["state"] == "doing"
+    assert current["thread"][-1]["text"] == words and current["thread"][-1]["card"] is None
+
+
 def test_a_permanent_subject_cannot_ask_for_a_click_even_with_a_card(app, asked):
     refused("bad_title", us, app, "asking", card="q1", title="等你点击卡片")
 
@@ -1412,6 +1429,8 @@ def test_only_the_board_shell_is_at_note_addresses(client):
     "等你点「同意」。", "等你去点那张卡。", "就等你点卡片了。", "请在卡上选一项。", "请点“批准”。",
     "请你点击下面的按钮。", "还在等你对卡片的选择。", "请你点一下。", "Click the card.", "Please tap Approve.",
     "请尽快点确认。", "请尽快点击批准。", "请早点点击确认。", "等你在这张卡片上选一个。",
+    "要你点选这张卡片。", "请点选消息里的卡片。", "你在卡片上点过以后，请再点确认。",
+    "要你点选的消息里还需要你点击确认。", "要你点选的消息已更新，请点一下这张卡。",
     "就差你点卡片了。", "还差你点一下。", "请稍晚点击确认。", "请尽早点开这张卡。", "等你在卡片上作出选择。",
     "请你在卡片上做个选择。", "等你在卡片上做决定。", "请在这张卡片里选一下。",
     "等卡片上的选择。", "请晚点再点确认。", "还在等你点。",
