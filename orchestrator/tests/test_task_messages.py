@@ -122,6 +122,7 @@ class Messages(TestCase):
         project = self.home / "book"
         self.cwd = project / "part"
         self.cwd.mkdir(parents=True)
+        self.env["CLAUDE_PROJECT_DIR"] = str(self.home / "elsewhere")
         profile = self.home / ".claude-profiles/second"
         config = self.home / "config"
         for name, marker, content in [
@@ -138,6 +139,13 @@ class Messages(TestCase):
                 assert result["private"]
                 assert "withheld" not in self.file.read_text() + self.log.read_text()
         assert not self.send("order", "clear", body="visible")["private"]
+        listing = config / "private-projects"
+        listing.symlink_to(config / "missing")
+        assert self.send("question", "broken", body="withheld")["private"]
+        listing.unlink()
+        listing.mkdir()
+        assert self.send("question", "directory", body="withheld")["private"]
+        assert "withheld" not in self.file.read_text() + self.log.read_text()
 
     def test_unsafe_or_torn_log_never_looks_like_an_empty_inbox(self):
         self.log.chmod(0o644)

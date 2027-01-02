@@ -146,9 +146,9 @@ def private_context(session):
         if session and (config / "private-sessions" / session).exists():
             return True
         listing = config / "private-projects"
-        if listing.exists():
+        if listing.exists() or listing.is_symlink():
             if not listing.is_file():
-                raise MessageError("cannot check private projects")
+                return True
             for line in listing.read_text(encoding="utf-8").splitlines():
                 entry = Path(line.strip())
                 if entry.is_absolute() and any(p.is_relative_to(entry.resolve()) for p in projects):
@@ -168,7 +168,11 @@ def new_message(args):
         identifier(session)
     if os.environ.get("CLAUDE_CODE_SESSION_ID") and os.environ.get("CODEX_THREAD_ID"):
         raise MessageError("ambiguous session, keep only the active runtime's session variable")
-    private = args.private or private_context(session)
+    try:
+        private = args.private or private_context(session)
+    except (OSError, UnicodeError, RuntimeError, ValueError):
+        # Like the relay hook, retain only routing if privacy is uncertain.
+        private = True
     raw = sys.stdin.buffer.read(4 * 4096 + 2)
     body = raw.decode("utf-8").removesuffix("\n")
     if not body.strip() or len(body) > 4096:
