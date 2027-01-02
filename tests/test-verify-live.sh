@@ -85,8 +85,10 @@ run_vl() { OUT=$(bash "$VL" "$@" 2>&1); RC=$?; }
 expect() {
   local desc="$1" want="$2" has="${3:-}" hasnt="${4:-}" bad=0 why=""
   if [[ "$RC" -ne "$want" ]]; then bad=1; why="rc=$RC, want $want"; fi
-  if [[ -n "$has" ]] && ! printf '%s\n' "$OUT" | grep -qF -- "$has"; then bad=1; why="$why; missing '$has'"; fi
-  if [[ -n "$hasnt" ]] && printf '%s\n' "$OUT" | grep -qF -- "$hasnt"; then bad=1; why="$why; must not contain '$hasnt'"; fi
+  # With pipefail, grep -q can close a pipe on a match and make its writer
+  # fail with SIGPIPE. Match the captured output directly.
+  if [[ -n "$has" && "$OUT" != *"$has"* ]]; then bad=1; why="$why; missing '$has'"; fi
+  if [[ -n "$hasnt" && "$OUT" == *"$hasnt"* ]]; then bad=1; why="$why; must not contain '$hasnt'"; fi
   check "$desc" "$bad" "$why | $(printf '%s\n' "$OUT" | tail -4 | tr '\n' '|')"
 }
 
@@ -152,12 +154,12 @@ section "internal-deploy Mode B requires verify-live"
 DEPLOY_PROMPT="${VL_DEPLOY_PROMPT:-$REPO_ROOT/configs/skills/internal-deploy/prompt.md}"
 MODE_B=$(awk '/^## Mode B/{on=1; next} /^## /{on=0} on' "$DEPLOY_PROMPT" 2>/dev/null)
 check "Mode B has a required step that runs ~/.claude/scripts/verify-live.sh" \
-  "$(printf '%s\n' "$MODE_B" | grep -q 'bash ~/.claude/scripts/verify-live.sh' \
-     && printf '%s\n' "$MODE_B" | grep -q '(required)'; echo $?)" "not found in the Mode B section of $DEPLOY_PROMPT"
+  "$(grep -qF 'bash ~/.claude/scripts/verify-live.sh' <<< "$MODE_B" \
+     && grep -qF '(required)' <<< "$MODE_B"; echo $?)" "not found in the Mode B section of $DEPLOY_PROMPT"
 check "the script that step names is in configs/scripts and executable" \
   "$([[ -x "$REPO_ROOT/configs/scripts/verify-live.sh" ]]; echo $?)"
 check "Mode B says exit 3 never counts as a pass" \
-  "$(printf '%s\n' "$MODE_B" | tr '\n' ' ' | grep -q 'Exit 3 never *counts as a pass'; echo $?)"
+  "$(grep -q 'Exit 3 never *counts as a pass' <<< "${MODE_B//$'\n'/ }"; echo $?)"
 
 # ─── Suite 1: usage ──────────────────────────────────────────────────
 section "Usage errors exit 2"
@@ -173,6 +175,18 @@ run_vl --pid 1 --env 'BAD-KEY';           expect "an env key with a dash"       
 run_vl --pm2 -x;                          expect "a target name starting with '-'"   2 "cannot start with"
 run_vl --url http://127.0.0.1:1/ --env A; expect "--env with no target"              2 "--env needs a target"
 run_vl --help;                            expect "--help prints usage, exit 0"       0 "--expect-sha SHA"
+
+# The first line must count even if the rest cannot fit in a pipe. Check
+# both directions: losing an early forbidden match could hide a leaked value.
+if [[ -z "$VL_MUTANT" ]]; then
+  printf -v OUT 'first line\n%524288s\n1\n2\n3\n4' ''
+  RC=0
+  expect "a required match before a long tail" 0 "first line"
+  probe=$(VL_MUTANT=1 expect "forbidden" 0 "" "first line")
+  probe_rc=$?
+  [[ "$probe_rc" -eq 1 && "$probe" == *"must not contain 'first line'"* ]]
+  check "a forbidden match before a long tail" "$?" "$probe"
+fi
 
 # ─── Suite 2: NOT SUPPORTED off Linux ────────────────────────────────
 section "No procfs: NOT SUPPORTED, never a pass"
@@ -419,6 +433,8 @@ MUT_NAMES=(); MUT_FILES=(); MUT_EXPECT=()
 NMUT=0
 
 # mutation EXPECT NAME ANCHOR REPLACEMENT — literal text, exactly one match.
+# EXPECT is green for the control, otherwise the first assertion that must
+# fail. A timeout, crash or unrelated failure proves nothing about a guard.
 mutation() {
   local out="$MUT_DIR/m$NMUT.sh"
   if ! VL_A="$3" VL_R="$4" awk '
@@ -439,75 +455,75 @@ mutation() {
 
 mutation green "no-op control (a comment reworded)" \
   '# A rebuilt image does not reach' '# A rebuilt image  does not reach'
-mutation red "the procfs NOT SUPPORTED gate" \
+mutation "--pid without procfs says NOT SUPPORTED, exit 3" "the procfs NOT SUPPORTED gate" \
   'if [ ! -r "$PROC/self/stat" ]; then' 'if false; then'
-mutation red "the URL transport-failure check" \
+mutation "connection refused: MISMATCH naming the curl failure, exit 1" "the URL transport-failure check" \
   'if [ "$rc" -ne 0 ]; then' 'if false; then'
-mutation red "the HTTP status check" \
+mutation "HTTP 404: MISMATCH, exit 1" "the HTTP status check" \
   '[123]??) pass "GET' '*) pass "GET'
-mutation red "the marker check" \
+mutation "served body without the marker: MISMATCH, exit 1" "the marker check" \
   'if grep -qF -- "$MARKER" "$TMPD/body"; then' 'if true; then'
-mutation red "UNVERIFIED is not a pass" \
+mutation "a missing artifact: UNVERIFIED, exit 3" "UNVERIFIED is not a pass" \
   'elif [ "$N_UNVERIFIED" -gt 0 ]; then' 'elif false; then'
-mutation red "NOTHING CHECKED is not a pass" \
+mutation "nothing checkable (no git, no workdir): NOTHING CHECKED, exit 3" "NOTHING CHECKED is not a pass" \
   'elif [ "$N_PASS" -eq 0 ]; then' 'elif false; then'
 
 if [[ -n "$HAVE_PROC" ]]; then
-mutation red "the not-running pid check" \
+mutation "a pid that is not running: MISMATCH, exit 1" "the not-running pid check" \
   'if [ ! -d "$PROC/$pid" ]; then' 'if false; then'
-mutation red "the cwd comparison" \
+mutation "a different directory: MISMATCH, exit 1" "the cwd comparison" \
   'if [ "$cwd" = "$wantp" ]; then' 'if true; then'
-mutation red "resolving --workdir to its physical path" \
+mutation "a symlink to the cwd counts as the cwd" "resolving --workdir to its physical path" \
   '&& pwd -P) || wantp=' '&& echo "$want_cwd") || wantp='
-mutation red "the expected-commit comparison" \
+mutation "wrong commit: MISMATCH, exit 1" "the expected-commit comparison" \
   '"$SHA"*) pass "HEAD matches' '*) pass "HEAD matches'
-mutation red "the reflog (checkout moved) time" \
+mutation "checkout moved (reflog) after the process started: MISMATCH" "the reflog (checkout moved) time" \
   '[ "${moved:-0}" -gt "$newest" ] && newest=$moved' ':'
-mutation red "the HEAD commit time" \
+mutation "HEAD committed after the process started: MISMATCH" "the HEAD commit time" \
   'newest=${ct:-0};' 'newest=0;'
-mutation red "the build-newer-than-process check" \
+mutation "a build newer than the process: MISMATCH" "the build-newer-than-process check" \
   'if [ "$t" -gt $((start + SLACK)) ]; then' 'if false; then'
-mutation red "pruning node_modules from a build dir" \
+mutation "node_modules inside a build dir is not the build" "pruning node_modules from a build dir" \
   '\( -name .git -o -name node_modules \) -prune -o -type f -printf' '-type f -printf'
-mutation red "auto-detecting dist/ in the cwd" \
+mutation "dist/ in the cwd is checked without --artifact" "auto-detecting dist/ in the cwd" \
   'for p in "$cwd/.next/BUILD_ID" "$cwd/dist" "$cwd/build"; do' 'for p in "$cwd/.next/BUILD_ID"; do'
-mutation red "the deleted-executable check" \
+mutation "executable replaced on disk: MISMATCH, exit 1" "the deleted-executable check" \
   '*" (deleted)") mismatch "pid $pid runs' '*" (never)") mismatch "pid $pid runs'
-mutation red "the deleted-cwd check" \
+mutation "cwd deleted under the process: MISMATCH, exit 1" "the deleted-cwd check" \
   '*" (deleted)") mismatch "pid $pid: its cwd' '*" (never)") mismatch "pid $pid: its cwd'
-mutation red "the unset-env check" \
+mutation "an unset key: MISMATCH" "the unset-env check" \
   'if ! line=$(grep -m1 "^$key=" "$dump" 2>/dev/null); then' 'if ! line=$(grep -m1 "^$key=" "$dump" 2>/dev/null; true); then'
-mutation red "disabling pathname expansion (set -f)" \
+mutation "an expected value with '*' is literal, not a filename glob" "disabling pathname expansion (set -f)" \
   'set -f' ':'
-mutation red "skipping pm2 notices that start with '['" \
+mutation "pm2 notices starting with '[PM2]' before the list are skipped" "skipping pm2 notices that start with '['" \
   'pos = text.find("[", pos + 1)' 'break'
-mutation red "the env value comparison" \
+mutation "KEY=VAL that differs: MISMATCH, value hidden" "the env value comparison" \
   'if [ "$have" = "$want" ]; then' 'if true; then'
-mutation red "hiding a differing value without --show-values" \
+mutation "KEY=VAL that differs: MISMATCH, value hidden" "hiding a differing value without --show-values" \
   'elif [ -n "$SHOW_VALUES" ]; then' 'elif true; then'
-mutation red "hiding a set value without --show-values" \
+mutation "a set key passes, value hidden" "hiding a set value without --show-values" \
   'if [ -n "$SHOW_VALUES" ]; then pass' 'if true; then pass'
-mutation red "the unit not-found check" \
+mutation "a unit that does not exist: MISMATCH" "the unit not-found check" \
   'if [ "$load" = "not-found" ]; then' 'if false; then'
-mutation red "the unit active check" \
+mutation "a failed unit: MISMATCH" "the unit active check" \
   'if [ "$active" = "active" ]; then' 'if true; then'
-mutation red "the unit MainPID 0 check" \
+mutation "MainPID 0: MISMATCH" "the unit MainPID 0 check" \
   "case \"\$pid\" in ''|0|*[!0-9]*) mismatch \"unit has" "case \"\$pid\" in ''|*[!0-9]*) mismatch \"unit has"
-mutation red "stripping systemd's '-' WorkingDirectory prefix" \
+mutation "active unit in its WorkingDirectory ('-' prefix stripped): LIVE" "stripping systemd's '-' WorkingDirectory prefix" \
   "sed 's/^[-!+]*//'" "sed 's/^//'"
-mutation red "the pm2 online check" \
+mutation "one of two instances stopped: MISMATCH" "the pm2 online check" \
   'if [ "$status" != "online" ]; then' 'if false; then'
-mutation red "the pm2 no-such-name check" \
+mutation "no pm2 app of that name: MISMATCH" "the pm2 no-such-name check" \
   'if [ -z "$rows" ]; then' 'if false; then'
 fi
 
-mutation red "the container image comparison" \
+mutation "image rebuilt, container not recreated: MISMATCH" "the container image comparison" \
   'if [ "$latest" = "$image" ]; then' 'if true; then'
-mutation red "the image revision-label comparison" \
+mutation "revision label differs: MISMATCH" "the image revision-label comparison" \
   '"$SHA"*) pass "image revision' '*) pass "image revision'
-mutation red "the container running check" \
+mutation "an exited container: MISMATCH" "the container running check" \
   'if [ "$status" = "running" ]; then' 'if true; then'
-mutation red "the container env check" \
+mutation "env from docker inspect, unset key: MISMATCH" "the container env check" \
   '[ -n "$ENVS" ] && check_env "$TMPD/cenv"' ':'
 
 VL_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
@@ -529,16 +545,21 @@ mutants_run "$NMUT" "$VL_JOBS"
 VL_I=0
 while [[ "$VL_I" -lt "$NMUT" ]]; do
   VL_RC="${MUT_RCS[$VL_I]}"
-  VL_FIRST=$(grep -m1 '✗' "$MUT_DIR/m$VL_I.log" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g; s/^ *✗ *//')
+  VL_LOG="$MUT_DIR/m$VL_I.log"
+  VL_FIRST=$(grep -m1 '✗' "$VL_LOG" 2>/dev/null)
+  VL_FIRST=${VL_FIRST#*✗* }
+  VL_FIRST=${VL_FIRST%$'\033[0m'}
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ "${MUT_EXPECT[$VL_I]}" == "green" ]]; then
     if [[ "$VL_RC" -eq 0 ]]; then
       pass "control: ${MUT_NAMES[$VL_I]} leaves the suite green"
     else
-      fail "control: ${MUT_NAMES[$VL_I]} leaves the suite green" "rc=$VL_RC, first failure: $VL_FIRST"
+      fail "control: ${MUT_NAMES[$VL_I]} leaves the suite green" "rc=$VL_RC, $(tail -2 "$VL_LOG")"
     fi
+  elif [[ "$VL_RC" -eq 1 && "$VL_FIRST" == "${MUT_EXPECT[$VL_I]}" ]]; then
+    pass "without ${MUT_NAMES[$VL_I]}: red — $VL_FIRST"
   elif [[ "$VL_RC" -ne 0 ]]; then
-    pass "without ${MUT_NAMES[$VL_I]}: red — ${VL_FIRST:-rc=$VL_RC}"
+    fail "without ${MUT_NAMES[$VL_I]}: expected '${MUT_EXPECT[$VL_I]}'" "rc=$VL_RC, $(tail -2 "$VL_LOG")"
   else
     fail "without ${MUT_NAMES[$VL_I]}: the suite stayed GREEN" "this guard is claimed and not checked"
   fi
