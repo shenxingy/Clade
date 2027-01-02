@@ -32,11 +32,19 @@ TITLE = 60
 # A plain request to click can outlive the choice. A linked request follows the card instead.
 CLICK = re.compile(
     r"(?:等(?:待)?你|请(?:你)?|需要你|麻烦你|要你|你得|你去|还差你).{0,16}?"
-    r"(?:(?<![一几\d])点(?:击|一下|开|个|同意|确认|这|那|卡|批准|选|了|[「『“‘\"'\s]|$)|(?:卡片?|问题).{0,5}选|在.{0,5}卡片?)"
-    r"|(?:等|等待)(?:这张|那张)?卡片?(?:上|的|确认|答复|回复|选择|批准|通过|被点|\s|$)"
+    # 点 can belong to a time (两点), an adverb (早点, 快点) or another word (重点).
+    r"(?:点击|点开(?:这张|那张)?卡|(?<![零一二两三四五六七八九十几\d早晚慢有重])(?<![^尽]快)点"
+    r"(?:一下|开|个|同意|确认|这|那|卡|批准|选|了|[「『“‘\"'\s]|$)"
+    r"|(?:(?<!办)卡片?|问题)(?:[上里]的?|的)?(?:[做作](?:出|个|一个)?)?(?:选(?!了|好)|确认|批准|答复|决定))"
+    r"|等(?:待)?(?:这张|那张)?卡片?(?:[上里]的?|的)?(?:确认|答复|回复|选择|批准|通过|被点|$)"
     r"|^\s*(?:点击|点一下|点开|去点)(?:卡|这|那|同意|确认|批准)"
+    # Look for the object of "press" and distinguish a pending decision from a card in the mail.
     r"|\b(?:please |you (?:need|have) to |waiting for (?:you to |your )?|need you to )"
-    r"(?:click|tap|press|(?:a |the )?card\b)|\b(?:click|tap|press) (?:on )?(?:this |that |the )?card\b", re.I,
+    r"(?:(?:click|tap)\b|press (?:the )?"
+    r"(?:(?:\w+ ){0,2}button\b|(?:approve|confirm|ok|yes|no|accept|reject|submit|continue)\b|[\"'“‘]))"
+    r"|\bwaiting for (?:(?:a|the|your) )?card"
+    r"(?: (?:choice|answer|approval|decision|selection|to be (?:approved|answered|confirmed|clicked))\b|\s*$)"
+    r"|\b(?:click|tap|press) (?:on )?(?:this |that |the )?card\b", re.I,
 )
 NEGATED = re.compile(r"(?:不用|无需|不必|不要|不需要|不再|不等|别点|no need|don't|do not|no longer)", re.I)
 UNREAD_FOR, DOING_FOR = 15 * 60, 4 * 3600  # seconds without news from us before `stale` names a note
