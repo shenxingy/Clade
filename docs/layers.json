@@ -82,11 +82,11 @@
     },
     {
       "name": "command-guard",
-      "status": "dormant",
+      "status": "load-bearing",
       "paths": [
         "guard"
       ],
-      "reason": "CI builds and tests the standalone candidate for offline comparison. The installed hooks still make all live decisions.",
+      "reason": "The optional Linux observer compares live decisions. The existing hooks alone answer callers. CI also builds candidates for offline comparison.",
       "since": "2027-01-02"
     },
     {

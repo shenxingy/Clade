@@ -175,6 +175,8 @@ func (g *guard) legacy(input []byte) answer {
 		cmd = exec.CommandContext(ctx, "bash", "--noprofile", "--norc", filepath.Join(g.root, "configs/hooks/pre-tool-guardian.sh"))
 	}
 	cmd.Stdin = bytes.NewReader(input)
+	// A fallback answers an existing evaluation. Never count it as a new call.
+	cmd.Env = append(os.Environ(), "CLADE_GUARD_NO_SHADOW=1")
 	var diag bytes.Buffer
 	cmd.Stderr = &diag
 	data, err := cmd.Output()
@@ -246,15 +248,25 @@ func run(input []byte, runtime, root, config string) (out answer) {
 		}
 	}()
 	g := guard{runtime: runtime, root: root}
+	result, fallback := g.evaluate(input, config)
+	if fallback {
+		return g.legacy(input)
+	}
+	return result
+}
+
+// Only the deciding entry point may run a fallback. The observer already
+// has that hook's verdict and must never start it again.
+func (g *guard) evaluate(input []byte, config string) (answer, bool) {
 	if json.Unmarshal(input, &g.event) != nil || g.Name != "Bash" || json.Unmarshal(g.Input["command"], &g.original) != nil || g.original == "" {
-		return answer{}
+		return answer{}, false
 	}
 	if g.Cwd == "" {
 		g.Cwd, _ = os.Getwd()
 	}
 	p, err := readPolicy(config)
 	if err != nil {
-		return answer{Decision: "deny", Reason: "Cannot read the command guard policy."}
+		return answer{Decision: "deny", Reason: "Cannot read the command guard policy."}, false
 	}
 	g.policy = p
 	g.remaining = p.Source
@@ -264,12 +276,18 @@ func run(input []byte, runtime, root, config string) (out answer) {
 		g.deny(g.sharedDeny)
 	}
 	if g.fallback && g.reason == "" {
-		return g.legacy(input)
+		return answer{}, true
 	}
-	return g.result()
+	return g.result(), false
 }
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "hook" && os.Args[2] == "shadow" {
+		if len(os.Args) == 5 {
+			shadow(os.Args[3], os.Args[4])
+		}
+		return
+	}
 	if len(os.Args) < 3 || os.Args[1] != "hook" || os.Args[2] != "guard" {
 		fmt.Fprintln(os.Stderr, "usage: clade hook guard [--runtime claude|codex|kimi] [--policy FILE] [--legacy-root DIR]")
 		os.Exit(2)
