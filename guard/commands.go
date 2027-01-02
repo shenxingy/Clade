@@ -68,6 +68,30 @@ func (s *script) commandRules(st *syntax.Stmt, a []word) {
 	}
 }
 
+// A generated file can reach an external launcher whose implementation
+// is unknown. Mark it for review only if the client enforces this rule.
+func (s *script) migrationText(text string) bool {
+	if s.runtime == "codex" {
+		text = strings.ToLower(text)
+	}
+	for _, pattern := range s.Migrations {
+		if strings.Contains(text, pattern) {
+			return !s.devMode()
+		}
+	}
+	return false
+}
+
+func (s *script) devMode() bool {
+	home, _ := os.UserHomeDir()
+	dir := ".claude"
+	if s.runtime == "codex" {
+		dir = ".clade"
+	}
+	info, err := os.Stat(filepath.Join(home, dir, ".dev-mode"))
+	return err == nil && (s.runtime == "codex" || info.Mode().IsRegular())
+}
+
 func (s *script) migration(a []word) {
 	exe := path.Base(a[0].s)
 	if member(exe, "npm pnpm yarn bun bunx bundle") {
@@ -91,12 +115,7 @@ func (s *script) migration(a []word) {
 		if pattern != name && pattern != name+" "+next {
 			continue
 		}
-		home, _ := os.UserHomeDir()
-		dir := ".claude"
-		if s.runtime == "codex" {
-			dir = ".clade"
-		}
-		if info, err := os.Stat(filepath.Join(home, dir, ".dev-mode")); err == nil && (s.runtime == "codex" || info.Mode().IsRegular()) {
+		if s.devMode() {
 			return
 		}
 		s.deny("Database migration detected (" + pattern + "). Review it manually.")

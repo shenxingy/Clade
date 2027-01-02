@@ -201,10 +201,26 @@ func (s *script) output(from *syntax.Stmt, a []word) stream {
 		}
 		return stream{text: b.String()}
 	case "cat":
-		if len(a) > 1 {
-			return s.files[s.file(a[1].s)]
+		files := skipOpts(a[1:], "")
+		if len(files) == 0 {
+			return s.input(from)
 		}
-		return s.input(from)
+		var buf strings.Builder
+		for _, f := range files {
+			part, found := s.files[s.file(s.expandLiteral(f).s)]
+			if !found && s.editedProgram && programPath(f.s) {
+				return stream{unknown: true}
+			}
+			if f.s == "-" {
+				part = s.input(from)
+			}
+			if part.unknown || len(part.text) > s.remaining-buf.Len() {
+				return stream{unknown: true}
+			}
+			buf.WriteString(part.text)
+		}
+		s.remaining -= buf.Len()
+		return stream{text: buf.String()}
 	case "tee":
 		return s.input(from)
 	}
@@ -254,12 +270,29 @@ func (s *script) save(name string, data stream, appending bool) {
 	}
 	// Even an empty truncating write replaces the previous contents.
 	s.files[dst] = data
-	if drop.MatchString(data.text) {
+	if drop.MatchString(data.text) || s.migrationText(data.text) || (s.editedProgram && data.unknown) {
 		if s.pending == nil {
 			s.pending = make(map[string]bool)
 		}
 		s.pending[path.Base(dst)] = true
 	}
+}
+
+// Resolve the output of a single, literal producer only at a shell source
+// boundary. A substitution used as an ordinary argument stays data.
+func (s *script) shellSource(w word) string {
+	sub := w.substitution
+	if sub == nil || s.text(sub) != w.s || len(sub.Stmts) != 1 {
+		return w.s
+	}
+	st := sub.Stmts[0]
+	if call, ok := st.Cmd.(*syntax.CallExpr); ok && len(st.Redirs) == 0 {
+		args := unwrap(s.words(call))
+		if len(args) > 0 && member(path.Base(args[0].s), "cat echo printf") {
+			return strings.TrimRight(s.consume(s.output(st, args)), "\n")
+		}
+	}
+	return w.s
 }
 
 func (s *script) shell(st *syntax.Stmt, args []word, remote bool) {
@@ -282,7 +315,7 @@ func (s *script) shell(st *syntax.Stmt, args []word, remote bool) {
 		if strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") {
 			if !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
 				if i+1 < len(args) {
-					s.parseWithArgs(args[i+1].s, s.depth+1, remote, s.stdin(st), args[i+2:])
+					s.parseWithArgs(s.shellSource(args[i+1]), s.depth+1, remote, s.stdin(st), args[i+2:])
 				}
 				return
 			}

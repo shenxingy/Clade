@@ -62,6 +62,22 @@ class Replay(unittest.TestCase):
             module + "cat task.js", f"node <<'JS'\nconsole.log('{sql}')\nJS",
         ])
 
+    def test_migration_launchers(self):
+        job = "npx prisma migrate deploy"
+        files = f"echo 'set -e' > start; echo '{job}' > task; "
+        bundle = files + "cat start task > run.sh; "
+        body = f"dir=jobs; echo '{job}' > \"$dir/job.sh\"; "
+        self.check_consumers([
+            bundle + "sh run.sh", files + 'sh -c "$(cat task)"',
+            body + 'timeout 4 bash "$dir/job.sh"',
+            body + 'launch() { sh "$1"; }; launch "$dir/job.sh" & wait',
+            files + "cat start task | bash",
+        ], [
+            bundle + "cat run.sh", files + 'printf %s "$(cat task)"',
+            body + 'cat "$dir/job.sh"', body + 'show() { cat "$1"; }; show "$dir/job.sh"',
+            files + "cat start task | head",
+        ])
+
     def test_offline_and_masked(self):
         with tempfile.TemporaryDirectory() as d:
             file = Path(d) / "examples.json"

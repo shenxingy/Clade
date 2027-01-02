@@ -21,6 +21,9 @@ func (s *script) checkLauncher(a []word) {
 	}
 	name := a[0].s
 	switch {
+	case a[0].dynamic && strings.HasSuffix(name, ".sh") && s.referencesProgram(name):
+		s.fallback = true
+		return
 	case strings.HasSuffix(name, ".sh") && strings.Contains(name, "/"),
 		path.Base(name) == "systemd-run":
 		a = a[1:]
@@ -37,29 +40,37 @@ func (s *script) checkLauncher(a []word) {
 		return
 	}
 	for _, arg := range a {
+		if arg.subst && s.referencesProgram(arg.s) {
+			s.fallback = true
+			return
+		}
 		// A wrapper can also take one command string, as SSH does.
 		for field := range strings.FieldsSeq(arg.s) {
-			name := strings.Trim(field, "'\";")
+			name := strings.Trim(field, "'\";()")
 			if s.pending[path.Base(name)] {
 				s.fallback = true
 				return
 			}
-			if data, ok := s.files[s.file(name)]; ok && programPath(name) {
-				for file := range s.pending {
-					cost := len(data.text) + len(file)
-					if cost > s.remaining {
-						s.fallback = true
-						return
-					}
-					s.remaining -= cost
-					if strings.Contains(data.text, file) {
-						s.fallback = true
-						return
-					}
-				}
+			if data, ok := s.files[s.file(name)]; ok && programPath(name) && s.referencesProgram(data.text) {
+				s.fallback = true
+				return
 			}
 		}
 	}
+}
+
+func (s *script) referencesProgram(text string) bool {
+	for file := range s.pending {
+		cost := len(text) + len(file)
+		if cost > s.remaining {
+			return true
+		}
+		s.remaining -= cost
+		if strings.Contains(text, file) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *script) node(st *syntax.Stmt, args []word) {
@@ -178,7 +189,7 @@ func (s *script) program(text string, js bool) {
 	}
 	// An edit alone is not an invocation. Remember unresolved edits for
 	// a subsequent launcher, never for a file display or transfer.
-	if wrote && replaced && hasDDL && (strings.Contains(text, ".sh") ||
+	if wrote && replaced && (hasDDL || s.migrationText(text)) && (strings.Contains(text, ".sh") ||
 		strings.Contains(text, "pytest") || usesClient) {
 		s.editedProgram = true
 	}

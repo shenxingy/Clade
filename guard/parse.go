@@ -12,6 +12,7 @@ type word struct {
 	s, raw         string
 	start, end     int
 	param          *syntax.ParamExp
+	substitution   *syntax.CmdSubst
 	subst, dynamic bool
 }
 
@@ -86,6 +87,7 @@ func (s *script) word(w *syntax.Word) word {
 				t.dynamic = true
 				b.WriteString(s.text(v))
 			case *syntax.CmdSubst, *syntax.ProcSubst:
+				t.substitution, _ = x.(*syntax.CmdSubst)
 				t.dynamic = true
 				t.subst = true
 				b.WriteString(s.text(v))
