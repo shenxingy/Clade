@@ -5,8 +5,8 @@
   board card list [--all]                   the questions, with their state
   board card example                        a file to start from
   board answers [--since 2h|2026-12-24T09:00] [--json]
-  board take ID --answer N --lane NAME      "I start on answer N": it cannot be changed any more
-  board done ID --answer N --lane NAME "what happened"   one plain sentence, shown on the page
+  board take ID --answer N --lane NAME [--read EVENT]    name the newest words on this answer
+  board done ID --answer N --lane NAME [--read EVENT] "what happened"   one plain sentence, shown on the page
   board direction add FILE.json | close ID  the new directions the lead is choosing
   board note list [--all] [--json]          what the owner dropped under Notes, in work order
   board note show N [--json]                one note: its words, the thread, and the number to read by
@@ -178,6 +178,8 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--answer", type=int, required=True)
     d.add_argument("--lane", required=True)
     d.add_argument("text")
+    for command in (t, d):
+        command.add_argument("--read", type=int, help="the newest event with words on this answer")
     di = sub.add_parser("direction").add_subparsers(dest="sub", required=True)
     di.add_parser("add").add_argument("file")
     di.add_parser("close").add_argument("id")
@@ -278,10 +280,10 @@ def run(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(rows, ensure_ascii=False))
         for r in [] if args.json else rows:
-            what = f"answer {r['id']}: {r['label']}" if r["kind"] == "answer" else "did a part" if r["choice"] else "comment"
+            what = f"answer {r['id']}: {r['label']}" if r["kind"] == "answer" else "did a part" if r["choice"] else f"comment {r['id']}"
             print(f"{when(r['at'])} {r['card']} | {what} | {one_line(r['text'])}".rstrip(" |"))
     elif args.cmd in ("take", "done"):
-        store.follow_up(args.id, "taken" if args.cmd == "take" else "done", args.text, args.lane, args.answer)
+        store.follow_up(args.id, "taken" if args.cmd == "take" else "done", args.text, args.lane, args.answer, read=args.read)
         print(args.cmd, args.id)
         if note := extra.load().after_answer(store, args.id, args.answer):
             print(note, file=sys.stderr)

@@ -173,8 +173,8 @@ def test_the_shape_the_contract_promises(app, client):
     for cid in ("answered", "taken", "done"):
         assert click(client, cid, text="words").status_code == 200
     answers = {c["id"]: c["answer"]["id"] for c in s.cards() if c["answer"]}
-    s.follow_up("taken", "taken", None, "lane", answers["taken"])
-    s.follow_up("done", "done", "it is live", "lane", answers["done"])
+    s.follow_up("taken", "taken", None, "lane", answers["taken"], read=answers["taken"])
+    s.follow_up("done", "done", "it is live", "lane", answers["done"], read=answers["done"])
     body = client.get("/api/state").json()
     assert [c["id"] for c in body["cards"]] == ["open"], "a closed question waits for nobody"
     assert [c["id"] for c in body["decided"]] == ["done", "taken", "answered"], "newest answer first"
@@ -492,8 +492,8 @@ def test_the_line_says_what_the_lead_needs(app, cfg, client):
     app.state.store.put_card(make_card())
     e = click(client, text="but slowly").json()["saved"]
     [line] = log_lines(cfg)
-    assert f'ANSWERED q1: 同意 [yes], "but slowly" (answer {e["id"]};' in line
-    assert f"--answer {e['id']}" in line and "(question: title of q1)" in line
+    assert f'ANSWERED q1: 同意 [yes], with words "but slowly" (answer {e["id"]};' in line
+    assert f"--answer {e['id']} --lane YOU --read {e['id']}" in line and "(question: title of q1)" in line
 
 
 def test_a_missing_folder_loses_nothing(app, cfg, client):

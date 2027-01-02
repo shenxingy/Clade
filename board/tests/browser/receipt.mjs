@@ -38,20 +38,21 @@ try {
   const page = await open(PHONE), row = page.locator('#decided [data-card="demo-post"]');
   const events = () => answers().filter((e) => e.card === 'demo-post');
   const change = row.locator('[data-act="change"]'), same = row.locator('[data-choice="yes"]');
-  ok('the paused choice has a next step', (await row.innerText()).includes('重新选择'));
+  ok('later words leave the answer standing', !(await row.innerText()).includes('重新选择') && events().length === 2);
   let posts = 0;
   page.on('request', (request) => { if (request.url().endsWith('/api/say')) posts++; });
-  for (const again of [true, false]) {
+  for (const choice of ['yes', 'no']) {
     await look();
     await change.click();
     await look();
-    ok('only the paused choice invites confirmation', (await same.innerText()).includes('再选一次') === again);
-    await same.click();
+    ok('no extra confirmation', !(await same.innerText()).includes('再选一次'));
+    await row.locator('[data-choice="' + choice + '"]').click();
     await same.waitFor({ state: 'hidden' });
-    const history = events();
-    ok(again ? 'a fresh yes is recorded' : 'the standing yes is not repeated',
-      posts === 1 && history.length === 3 && history.at(-1).choice === 'yes');
-    ok('the notice cleared', !(await row.innerText()).includes('重新选择'));
+    if (choice === 'yes') ok('the standing answer is not repeated', posts === 0 && events().length === 2);
+    else {
+      await read(page);
+      ok('the owner can still change the answer', posts === 1 && events().length === 3 && events().at(-1).choice === 'no');
+    }
   }
   await finish();
 } catch (error) { await finish(error); }

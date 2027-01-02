@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 import sys
 import time
@@ -393,10 +394,6 @@ class Store:
                     raise Refused("changed", "this question was answered on another screen",
                                   answer=self._as_dict(last))
             kind = "comment" if choice is None or part else "answer"
-            if kind == "answer" and text:
-                asks = getattr(extra.load(), "choice_is_comment", None)
-                if asks and asks(body, text):
-                    kind = "comment"  # retain the words and the click without authorizing pickup
             cur = db.execute(
                 "INSERT INTO events(card,kind,choice,label,text,actor,at,request_id) VALUES(?,?,?,?,?,?,?,?)",
                 (card, kind, choice, label, text, actor,
@@ -415,7 +412,22 @@ class Store:
     def _as_dict(row: sqlite3.Row | None) -> dict | None:
         return None if row is None else dict(row)
 
-    def follow_up(self, card: str, kind: str, text: str | None, lane: str, answer: int) -> dict:
+    @staticmethod
+    def _pickup_words(db: sqlite3.Connection, card: str, answer: int, lane: str) -> list[sqlite3.Row]:
+        """Check the route before either refusal can quote the owner's words."""
+        words = db.execute(
+            "SELECT id,text FROM events WHERE card=? AND source='board' AND id>=? "
+            "AND kind IN ('answer','comment') AND text IS NOT NULL ORDER BY id", (card, answer)).fetchall()
+        policy = getattr(extra.load(), "pickup_lane", None)
+        if words and policy:
+            body = db.execute("SELECT body FROM cards WHERE id=?", (card,)).fetchone()
+            required = policy(json.loads(body["body"]), [row["text"] for row in words])
+            if required and lane != required:
+                raise Refused("restricted", f"only {required} may take this answer or report its result")
+        return words
+
+    def follow_up(self, card: str, kind: str, text: str | None, lane: str, answer: int,
+                  *, read: int | None = None) -> dict:
         """A lane has taken an answer up (`taken`), or says what came of it (`done`).
 
         `answer` is the number of the answer the lane read. When he has changed
@@ -429,17 +441,22 @@ class Store:
             stands = self._answer(db, card)
             if stands is None:
                 raise Refused("no_answer", f"{card} has no answer yet")
+            lock = self._locked(db, card)
+            words = []
+            if stands["source"] == "board" and (lock is None or stands["id"] != answer):
+                words = self._pickup_words(db, card, stands["id"], lane)
             if stands["id"] != answer:
                 raise Refused("changed", f"answer {answer} of {card} does not stand any more; now it is "
                                          f"{stands['id']}: {stands['label']}, {stands['text'] or 'no comment'}")
-            lock = self._locked(db, card)
-            # Before pickup, later words supersede the click. Once work has begun the
-            # answer is locked, and the lane must still be able to report the result.
-            if lock is None and stands["source"] == "board" and db.execute(
-                    "SELECT 1 FROM events WHERE card=? AND kind='comment' AND source='board' AND id>?",
-                    (card, answer)).fetchone():
-                raise Refused("changed", f"a later comment on {card} supersedes answer {answer}. "
-                              "Read the comment and wait for a fresh choice.")
+            if words and read != words[-1]["id"]:
+                verb = "take" if kind == "taken" else "done"
+                retry = ["board", verb, card, "--answer", str(answer), "--lane", lane, "--read", str(words[-1]["id"])]
+                if text:
+                    if text.startswith("-"):
+                        retry.append("--")
+                    retry.append(text)
+                said = "\n".join(f"{row['id']}: {json.dumps(row['text'], ensure_ascii=False)}" for row in words)
+                raise Refused("unread", f"Read the words on {card} before pickup:\n{said}\n{shlex.join(retry)}")
             if kind == "taken" and lock is not None and (lock["kind"] == "done" or lock["actor"] != lane):
                 raise Refused("taken", f"lane {lock['actor']} has {'finished' if lock['kind'] == 'done' else 'taken'} "
                                        f"{card} already")

@@ -1,4 +1,5 @@
 """A receipt belongs to the latest saved words, not to the card forever."""
+import shlex
 import time
 
 import pytest
@@ -67,13 +68,35 @@ def test_replaying_a_superseded_save_does_not_claim_a_delivery_for_the_new_answe
     assert click(client, request_id=first).json()["receipt"] is None
 
 
-@pytest.mark.parametrize("kind", ["taken", "done"])
-def test_new_words_prevent_pickup_until_a_fresh_choice(store, kind):
+@pytest.mark.parametrize("cmd", ["take", "done"])
+def test_pickup_requires_the_latest_words_without_another_click(store, run, cmd):
     store.put_card(make_card())
     args = dict(card="q1", actor="owner", rev=1)
-    first = store.say(**args, choice="yes", request_id=request_id())["event"]
-    store.say(**args, text="Hold on", request_id=request_id())
-    with pytest.raises(Refused, match="comment"):
-        store.follow_up("q1", kind, "Checked", "spruce", first["id"])
-    new = store.say(**args, choice="yes", seen=first["id"], request_id=request_id())["event"]
-    assert store.follow_up("q1", kind, "Checked", "spruce", new["id"])["kind"] == kind
+    first = store.say(**args, choice="yes", text="First condition", request_id=request_id())["event"]["id"]
+    words = ["Checked the owner's draft"]
+    base = [cmd, "q1", "--answer", str(first), "--lane", "spruce"]
+    code, _, err = run(*base, *words)
+    retry = [*base, "--read", str(first), *words]
+    assert code and "First condition" in err and shlex.join(["board", *retry]) in err
+    last = store.say(**args, text="One more condition", request_id=request_id())["event"]["id"]
+    code, _, err = run(*retry)
+    retry = [*base, "--read", str(last), *words]
+    assert code and "First condition" in err and "One more condition" in err
+    assert shlex.join(["board", *retry]) in err
+    assert run(*retry)[0] == 0
+    if cmd == "take":
+        store.say(**args, text="Thanks", request_id=request_id())
+        assert run("done", *base[1:], *words)[0] == 0
+
+
+def test_a_new_choice_replaces_the_previous_words(store):
+    store.put_card(make_card())
+    args = dict(card="q1", actor="owner", rev=1)
+    first = store.say(**args, choice="yes", request_id=request_id())["event"]["id"]
+    last = store.say(**args, text="Hold on", request_id=request_id())["event"]["id"]
+    with pytest.raises(Refused, match=f"--read {last}"):
+        store.follow_up("q1", "taken", "", "spruce", first)
+    new = store.say(**args, choice="no", seen=first, request_id=request_id())["event"]["id"]
+    with pytest.raises(Refused, match="does not stand"):
+        store.follow_up("q1", "taken", "", "spruce", first, read=last)
+    assert store.follow_up("q1", "taken", "", "spruce", new)["kind"] == "taken"

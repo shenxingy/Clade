@@ -45,7 +45,11 @@ const writes = async (a, id, text, how = 'ok') => {
 const no = (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"refused"}' });
 const door = (a, shut) => (shut ? a.route('**/api/say', no) : a.unroute('**/api/say', no));
 const change = async (a, id) => { await look(); await pick(a, id, 'yes').click(); await a.line(id).waitFor(); await look(); await a.line(id).locator('[data-act="change"]').click(); };
-const take = (id) => board('take', id, '--answer', JSON.parse(board('answers', '--since', '10m', '--json')).filter((x) => x.card === id && x.choice).at(-1).id.toString(), '--lane', 'demo');
+const take = (id, read = false) => {
+  const events = JSON.parse(board('answers', '--since', '10m', '--json')).filter((x) => x.card === id);
+  return board('take', id, '--answer', String(events.filter((x) => x.choice).at(-1).id), '--lane', 'demo',
+    ...(read ? ['--read', String(events.at(-1).id)] : []));
+};
 /** He asks about a part. */
 const asks = async (a, id, by = 'click') => {
   const b = cardIn(a, id).locator('[data-ask="我的建议"]');
@@ -139,7 +143,7 @@ try {
       await a.deaf(false);
       await reads(a);
       ok(`had arrived, ${where}: the next reading changes nothing about it`, await all(a, id) === says, await all(a, id));
-      throws(() => take(id), /a later comment/, 'the later question blocks pickup of the click');
+      throws(() => take(id), /--read /, 'the taker must name the later question');
       await sleep(3100); // a reading may have moved the buttons
       await a.line(id).locator('[data-act="change"]')[by]();
       await look();
@@ -151,7 +155,7 @@ try {
   await story('had arrived, and a lane works on it', async (own) => {
     const { id } = ask(), a = await own(DESK);
     await lost(a, id, 'lost');
-    take(id); // pickup precedes the later words, which would otherwise supersede the tap
+    take(id);
     await asks(a, id);
     await alone(a, id).click();
     await a.line(id).waitFor();
@@ -305,7 +309,7 @@ try {
     const { id } = ask(), a = await own(DESK);
     await box(a, id).fill('先问合作方');
     await lost(a, id, 'lost', 'yes');
-    take(id); // pickup precedes the later words, which would otherwise supersede the tap
+    take(id, true);
     await writes(a, id, '第二句');
     await a.line(id).waitFor();
     await a.deaf(false);

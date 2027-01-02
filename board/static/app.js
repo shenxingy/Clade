@@ -793,9 +793,6 @@ function fit(area) {
   area.style.height = 'auto';
   area.style.height = `${area.scrollHeight + 2}px`;
 }
-const needsChoice = (card) => card.can_change && card.answer?.source === 'board'
-  && card.comments?.some((e) => e.source === 'board' && e.id > card.answer.id);
-
 /** kind: 'answer' in an open card, 'change' and 'comment' under a decided one. */
 function panel(id, kind) {
   const u = my(id), uid = `t-${kind}-${id}`;
@@ -834,17 +831,16 @@ function panel(id, kind) {
     first.hidden = !card.by_hand;
     options.hidden = u.note?.code === 'changed' || (locked && !!u.note);
     // What he has done himself is a fact, not something to recommend.
-    const again = needsChoice(card);
-    const list = card.options.map((o) => ({ ...o, again, best: o.id === card.recommended, word: !card.by_hand, now: kind === 'change' && o.id === card.answer?.choice })).sort((x, y) => y.best - x.best);
+    const list = card.options.map((o) => ({ ...o, best: o.id === card.recommended, word: !card.by_hand, now: kind === 'change' && o.id === card.answer?.choice })).sort((x, y) => y.best - x.best);
     if (hand) list.splice(list.findIndex((o) => o.id === card.options[0].id) + 1, 0, PART); // next to the one for all of it
     options.classList.toggle('tall', list.some((o) => [...o.label].length > 8));
     sync(options, list, (o) => o.id, (o) =>
       h('button', { type: 'button', class: `btn${o.best ? ' primary' : ''}`, 'data-choice': o.id, 'data-now': o.now, onclick: (e) => {
         if (stray(e, id)) return;
         if (o.id === PART.id && u.flash?.part && Date.now() < u.leaveAt && !written(id)) return; // it was saved a moment ago, and there is nothing to add
-        if (o.now && !o.again && u.mode === 'idle' && !written(id)) shut(); // it stands already
+        if (o.now && u.mode === 'idle' && !written(id)) shut(); // it stands already
         else send(id, o.id, node, e.detail === 0);
-      } }, h('span', {}, o.label), o.best && o.word ? h('small', {}, tx('recommended')) : null, o.now ? h('small', {}, tx(o.again ? 'pick_again' : 'current')) : null), false);
+      } }, h('span', {}, o.label), o.best && o.word ? h('small', {}, tx('recommended')) : null, o.now ? h('small', {}, tx('current')) : null), false);
     for (const b of options.children) {
       const on = chosen === b.dataset.choice && u.mode !== 'idle';
       b.disabled = busy || locked || long;
@@ -1033,13 +1029,11 @@ function savedLine(item) {
   const node = h('li', { class: 'saved', 'data-card': id }, line, under);
   node.patch = ({ card, event }) => {
     const left = unsent(id, card), can = card.can_change, flash = my(id).flash, noted = !!flash && flash.id !== event.id, went = aboutTap(flash?.tap, can ? 'change' : '');
-    const again = needsChoice(card);
-    one(line, { event, again, receipt: card.receipt, title: card.title, left, can, noted, went, done: card.state === 'done' && (card.done?.text || '-') }, () => h('div', {},
+    one(line, { event, receipt: card.receipt, title: card.title, left, can, noted, went, done: card.state === 'done' && (card.done?.text || '-') }, () => h('div', {},
       h('p', { class: 'what' }, card.title),
       h('p', {}, h('b', { class: 'good' }, `✓ ${tx('saved_at', { at: clock(event.at) })}`), ` · ${event.label}`, event.text ? ` · ${tx('quoted', { text: event.text })}` : ''),
       // Leave the same line in place while the delivery result is on its way.
       receipt(card) || h('p', { class: 'meta' }, tx('sending_notice')),
-      again ? h('p', { class: 'meta' }, tx('needs_choice')) : null,
       noted ? h('p', { class: 'good' }, `✓ ${tx('saved_too')}`) : null, went ? h('p', {}, names(went)) : null,
       can ? null : h('p', { class: 'meta' }, tx(card.state === 'done' ? 'done' : 'taken_comment')),
       card.done?.text ? h('p', { class: 'after' }, card.done.text) : null,
@@ -1106,7 +1100,7 @@ function decidedRow(item) {
   const node = h('li', { class: 'row', 'data-card': id }, body, flash, acts, under);
   node.patch = (c) => {
     const a = c.answer, old = !!a && (c.source !== 'board' || a.source !== 'board');
-    const stand = tx(c.state === 'done' ? 'done' : c.state === 'taken' ? (old ? 'taken' : 'taken_comment') : !a ? 'withdrawn' : needsChoice(c) ? (canAnswer() ? 'needs_choice' : 'waiting_choice') : c.can_change ? 'stands_open' : 'stands_shut');
+    const stand = tx(c.state === 'done' ? 'done' : c.state === 'taken' ? (old ? 'taken' : 'taken_comment') : !a ? 'withdrawn' : c.can_change ? 'stands_open' : 'stands_shut');
     one(body, { ...c, position: 0, updated_at: 0 }, () => h('div', {},
       h('h3', {}, c.title),
       a ? h('p', { class: 'pick' }, h('span', { class: 'meta' }, a.by_assistant ? tx('by_assistant') : a.choice || a.label ? tx('you_picked') : ''), h('b', {}, a.label || a.choice || tx('only_words')), h('span', { class: 'meta' }, when(a.at))) : null,

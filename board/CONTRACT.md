@@ -29,17 +29,19 @@ work[]     the owner only, one row per open note for the existing In progress ta
 `receipt` describes delivery of the most recent answer or comment. It stays null while delivery
 is pending and for older events without a recorded recipient. `via` is `log` or `window`.
 Only `taken` and `done` report action by the recipient.
-Before pickup, a later comment supersedes a click. The lane must read the comment and wait
-for a fresh choice before taking the answer or reporting completion. After pickup, the
-answer is locked and the lane can still report what happened.
+A click counts even when it comes with words or a later comment. Until pickup the owner can
+change it. When words accompany or follow the current answer, `board take` and direct
+`board done` require `--read EVENT` naming the newest of those events. A missing or stale
+number prints the words and the command to retry. After pickup the answer is locked and
+the lane can still report what happened.
 
 An optional package hook `deliver_card(store, cfg, event, data)` takes responsibility for one
 card notification under the teller lock. It returns the recipient and channel after delivery,
 or raises to keep the event queued. Call `store.begin_wake(event["id"])` before an external
 wake. Only the first attempt on the current card revision can reserve it. On a retry, recover
 an existing log entry or refer the event to the lead. Never repeat an uncertain wake.
-The optional `choice_is_comment(card, text)` hook can keep a choice accompanied by a question
-as a comment. Both the choice and the words remain in the event.
+The optional `pickup_lane(card, words)` hook sees all words on the current choice in order.
+It returns a required lane name or `None`. This check uses the lane named on the command line.
 
 A new or changed card with a mail address in title, what, how, if_yes, if_nothing, recommend,
 group, more or a label of options or sources is refused: every address leaves the service as

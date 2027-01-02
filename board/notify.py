@@ -51,14 +51,19 @@ def line_for(event: dict) -> str:
     card = json.loads(event["card_body"])
     when = stamp(event["at"])
     if owner_only(event["card"]):
-        return (f"{when}, board{w['for']}: {w['private card']} {event['card']} changed "
-                f"(event {event['id']}). Check the private answer before proceeding.\n")
+        verb = "ANSWERED" if event["kind"] == "answer" else "COMMENTED"
+        attached = "with words " if event["kind"] == "answer" and event["text"] else ""
+        return (f"{when}, board{w['for']}: {w['who']}{verb} {w['private card']} {event['card']} "
+                f"{attached}(event {event['id']}). Check the private answer before proceeding.\n")
     title = one_line(card.get("title"))
     # His words stand in quotes, so that they can not read as a note of the writer.
     said = json.dumps(one_line(event["text"]), ensure_ascii=False) if event["text"] else "no comment"
     if event["kind"] == "answer":
+        read = f" --read {event['id']}" if event["text"] else ""
+        if event["text"]:
+            said = f"with words {said}"
         what = (f"{w['who']}ANSWERED {event['card']}: {one_line(event['label'])} [{event['choice']}], {said} "
-                f"(answer {event['id']}; board take {event['card']} --answer {event['id']} --lane YOU)")
+                f"(answer {event['id']}; board take {event['card']} --answer {event['id']} --lane YOU{read})")
     elif event["choice"]:
         left = f"what is left {said}" if event["text"] else w["nothing said"]
         what = f"{w['who']}DID PART OF {event['card']}, the card stays open: {left}"
