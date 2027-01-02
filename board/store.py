@@ -480,9 +480,12 @@ class Store:
         for r in db.execute(f"SELECT * FROM events ORDER BY {cls.ORDER}"):
             events.setdefault(r["card"], []).append(dict(r))
         unsent = {r["event"] for r in db.execute("SELECT event FROM outbox WHERE sent_at IS NULL")}
-        receipts = {r["event"]: {"to": r["recipient"], "via": r["via"], "at": r["sent_at"]}
-                    for r in db.execute("SELECT * FROM card_delivery JOIN outbox USING(event) "
-                                        "WHERE sent_at IS NOT NULL AND recipient IS NOT NULL")}
+        receipts = {}
+        # A read-only note reminder can see the previous schema before the service starts.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_delivery'").fetchone():
+            receipts = {r["event"]: {"to": r["recipient"], "via": r["via"], "at": r["sent_at"]}
+                        for r in db.execute("SELECT * FROM card_delivery JOIN outbox USING(event) "
+                                            "WHERE sent_at IS NOT NULL AND recipient IS NOT NULL")}
         out = []
         for c in cards:
             evs = events.get(c["id"], [])
