@@ -81,6 +81,15 @@
       "notes": "A program of its own: install.sh does not deploy it, and nothing else in this repository imports it. Its tests run in the board job of ci.yml."
     },
     {
+      "name": "command-guard",
+      "status": "dormant",
+      "paths": [
+        "guard"
+      ],
+      "reason": "CI builds and tests the standalone candidate for offline comparison. The installed hooks still make all live decisions.",
+      "since": "2027-01-02"
+    },
+    {
       "name": "openclaw-adapter",
       "status": "dormant",
       "paths": [
