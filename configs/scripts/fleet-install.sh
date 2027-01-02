@@ -135,9 +135,16 @@ self_test() {
   if [ $rc -ne 0 ] || ! grep -q 'no fleet configured' <<<"$out"; then
     echo "SELF-TEST FAILED: a missing fleet.conf must exit 0 and say so (rc=$rc)"; rm -rf "$tmp"; return 1
   fi
-  # Comments and blanks must not become hosts.
-  printf '# comment\n\n   \nhost-that-does-not-exist /tmp/nope\n' > "$tmp/f.conf"
-  out=$(CLADE_FLEET_CONF="$tmp/f.conf" bash "$0" 2>&1)
+  # Keep host parsing independent of the machine's SSH config and DNS.
+  # Exercise permanent failure here and temporary failure in the next case.
+  cat > "$tmp/ssh-unknown" <<'STUB'
+#!/bin/sh
+echo "ssh: Could not resolve hostname stub-host: Name or service not known" >&2
+exit 255
+STUB
+  chmod +x "$tmp/ssh-unknown"
+  printf '# comment\n\n   \nstub-host /tmp/nope\n' > "$tmp/f.conf"
+  out=$(CLADE_FLEET_CONF="$tmp/f.conf" CLADE_FLEET_SSH="$tmp/ssh-unknown" bash "$0" 2>&1)
   if [ "$(printf '%s' "$out" | grep -c 'UNREACHABLE\|NO CHECKOUT')" != "1" ]; then
     echo "SELF-TEST FAILED: expected exactly one host from a file with 1 host + comments"
     printf '%s\n' "$out"; rm -rf "$tmp"; return 1
