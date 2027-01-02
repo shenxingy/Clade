@@ -371,7 +371,7 @@ summary:hover .open { color: var(--foreground); }
   .page { padding: 32px 32px 64px; }
   .offline p { padding: 4px 32px; }
   .top { margin-bottom: 12px; }
-  .tabs { position: static; display: flex; gap: 28px; border: 0; border-bottom: 1px solid var(--line); padding: 0; margin-bottom: 32px; }
+  .tabs { position: sticky; inset: var(--banner, 0px) auto auto; display: flex; gap: 28px; border: 0; border-bottom: 1px solid var(--line); padding: 0; margin-bottom: 32px; }
   .tabs a { flex-direction: row; gap: 8px; min-height: 44px; }
   .tabs a[aria-current]::before { inset: auto 0 -1px; }
   .tabs .icon { display: none; } /* one pixel for each dot: grey noise beside a word that says it */
@@ -399,10 +399,54 @@ summary:hover .open { color: var(--foreground); }
   #doing { max-width: none; }
   .overview, #notes, #doing > div, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
   .side { display: block; position: sticky; align-self: start; }
-  #notes > .pile, #doing .sum { grid-area: 1 / 2; position: sticky; top: 24px; align-self: start; margin-top: 0; }
+  #notes > .pile, #doing .sum { grid-area: 1 / 2; position: sticky; top: calc(var(--bars) + 16px); align-self: start; margin-top: 0; }
   #notes > .list, #doing .list { grid-area: 1 / 1; min-width: 0; }
   #doing .list > .block:first-child, #next > .block { margin-top: 0; }
 }
+/* One index: on narrow screens its current entry opens the same list. */
+:root { --bars: calc(var(--banner, 0px) + var(--tabs, 0px)); }
+html { scroll-padding-top: calc(var(--bars) + var(--strip, 0px) + 12px); }
+.reading > main { min-width: 0; }
+.contents {
+  position: sticky; top: var(--bars); z-index: 2; align-self: start; background: var(--background);
+  margin-bottom: 16px; border-bottom: 1px solid var(--line);
+}
+.contents button {
+  display: flex; width: 100%; align-items: center; text-align: left; gap: 8px; padding: 8px;
+  min-height: 44px; font-size: 14px; line-height: 20px; border: 0; background: var(--background);
+}
+.contents button:focus-visible { outline-offset: -2px; }
+.contents .px { flex: none; margin-left: auto; color: var(--muted-foreground); font-weight: 400; }
+.contents [aria-current] { box-shadow: inset 2px 0; background: var(--ours); font-weight: 600; }
+@media (hover: hover) { .contents button:hover { background: var(--ours); } }
+.contents button:active { background: var(--press); }
+#section-toggle { padding-left: 0; font-weight: 600; }
+#section-toggle > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#section-toggle::after {
+  content: ""; width: 8px; height: 8px; flex: none; margin: 0 0 4px 8px;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+#section-toggle[aria-expanded="true"]::after { transform: translateY(4px) rotate(225deg); }
+#sections { overflow: auto; overscroll-behavior: contain; }
+@media (max-width: 1023.98px) {
+  #section-toggle[aria-expanded="false"] + #sections { display: none; }
+  #sections {
+    position: absolute; inset: 100% 0 auto; max-height: min(48dvh, 360px);
+    background: var(--background); border-block: 1px solid var(--line);
+  }
+}
+@media (min-width: 1024px) {
+  .page:has(.contents:not([hidden])) { max-width: 1376px; }
+  .reading:has(.contents:not([hidden])) { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 32px; }
+  .contents { top: calc(var(--bars) + 16px); margin: 0; border: 0; }
+  #section-toggle { display: none; }
+  /* The rail already names the groups. Keep the individual question shortcuts. */
+  .toc li { display: block; }
+  .toc .when { display: none; }
+  #sections { max-height: calc(100dvh - var(--bars) - 32px); }
+  #sections button { padding-inline: 12px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

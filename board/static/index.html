@@ -27,6 +27,11 @@
     <p class="rest" id="rest"></p>
   </header>
   <nav class="tabs" id="tabs" aria-label="{{tabs_label}}"></nav>
+  <div class="reading">
+  <nav class="contents" id="contents" aria-label="{{sections}}" hidden>
+    <button type="button" id="section-toggle" aria-expanded="false" aria-controls="sections">{{sections}}</button>
+    <ul id="sections"></ul>
+  </nav>
   <main id="main" tabindex="-1">
     <div class="view overview" data-view="need" hidden>
       <div class="lead">
@@ -66,6 +71,7 @@
       <div id="next"></div>
     </section>
   </main>
+  </div>
   <footer class="foot" id="foot"></footer>
 </div>
 <div class="sr" id="say" role="status" aria-live="polite"></div>

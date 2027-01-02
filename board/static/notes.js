@@ -568,7 +568,7 @@ function renderAsks() {
   if (!kit.state().notes) return;
   const list = asks(), n = list.filter((x) => spot(x) === 'ask').length; // named like the groups of the cards: these are none of them
   sync($('asks'), [...(list.length ? [{ group: tx('view_notes'), n }] : []), ...list.map((item) => ({ item, at: 'need' }))], (i) => i.group || i.item.id,
-    (i) => (i.group ? h('li', { class: 'group' }, h('h3', {}, i.group, i.n ? [' ', h('span', { class: 'px' }, i.n)] : null)) : noteRow(i)));
+    (i) => (i.group ? h('li', { class: 'group' }, h('h3', { 'data-section': i.group, 'data-count': i.n }, i.group, i.n ? [' ', h('span', { class: 'px' }, i.n)] : null)) : noteRow(i)));
 }
 
 // ─── The list, and what is over ──────────────────────────────────────
@@ -651,6 +651,7 @@ function renderNotes() {
   const cut = list.length - items.length;
   if (!wide) for (const x of items) shown.add(x.id);
   waitsLine(list);
+  Object.assign(root.waits.dataset, { section: tx('view_notes'), count: list.length });
   sync(root.list, items.map((item) => ({ item })), (i) => i.item.id, noteRow);
   root.none.hidden = all().length > 0;
   root.more.hidden = !cut && !(wide && list.length > NEWEST);
@@ -658,6 +659,7 @@ function renderNotes() {
   root.more.setAttribute('aria-expanded', String(!cut));
   const over = all().filter((x) => spot(x) === 'over' && !my(x.id).held), find = root.find.value.trim().toLowerCase();
   foldNode.hidden = !over.length && all().length <= SHOWN;
+  Object.assign(foldNode.firstChild.dataset, { section: tx(over.length ? 'note_over' : 'find_notes'), count: over.length });
   one(root.name, over.length, (k) => h('span', {}, k ? [tx('note_over'), ' ', h('span', { class: 'px' }, k)] : tx('find_notes')), false);
   if (!foldNode.open) return;
   const has = (x) => `#${x.id}` === find || [x.text, ...x.thread.map((e) => e.text), ...x.picks.map((p) => p.label)].some((t) => t && t.toLowerCase().includes(find));
