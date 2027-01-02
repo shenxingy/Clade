@@ -125,11 +125,11 @@ def inbox_records():
             fcntl.flock(stream, fcntl.LOCK_SH)
             return replay(stream)
     except FileNotFoundError:
-        return {}, set()
+        return None
 
 
 def read(args):
-    records, answered = inbox_records()
+    records, answered = inbox_records() or ({}, set())
     return [row for key, row in records.items()
             if row["from" if args.sent else "to"] == args.mine
             and (not args.task or args.task == row["task"])
@@ -137,7 +137,7 @@ def read(args):
             and (not args.unanswered or (row["kind"] == "question" and key not in answered))]
 
 
-def close_check():
+def close_check(args):
     """A snapshot for a human decision. Missing evidence is never a zero."""
     snapshot = json.load(sys.stdin)
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("lanes"), list):
@@ -154,12 +154,15 @@ def close_check():
             value = row.get(key)
             if key == "session_id" and value is None:
                 continue
-            if not isinstance(value, str) or not (PANE if key == "pane" else NAME).fullmatch(value):
+            if not isinstance(value, str) or (key == "pane" and not PANE.fullmatch(value)):
                 raise MessageError(f"invalid {key}")
+            if key != "pane":
+                identifier(value)
             if value in seen:
                 raise MessageError(f"duplicate {key}")
             seen.add(value)
-    records, answered = inbox_records()
+    inbox = inbox_records()
+    records, answered = inbox or ({}, set())
     waiting = {who for key, row in records.items() if row["kind"] == "question" and key not in answered
                for who in (row["from"], row["to"])}
     # Never recommend retiring both sides of a handover in the same batch.
@@ -183,6 +186,8 @@ def close_check():
                 reasons.append(f"{key} unknown")
             elif n:
                 reasons.append(f"{key} {n}")
+        if inbox is None and not args.inbox_unused:
+            reasons.append("typed inbox missing")
         if lane in waiting:
             reasons.append("unanswered typed question")
         if lane in successors:
@@ -339,7 +344,9 @@ def main():
     post.add_argument("--reply-to", type=identifier, help="exact question id, required for answers")
     post.add_argument("--private", action="store_true", help="withhold the body in both files")
     post.add_argument("--log", default=os.environ.get("CLADE_MESSAGE_LOG"), help="also append to this existing private text log")
-    actions.add_parser("close-check", help="list holds from a JSON snapshot on stdin, never change a session")
+    check = actions.add_parser("close-check", help="list holds from a JSON snapshot on stdin, never change a session")
+    check.add_argument("--inbox-unused", action="store_true",
+                       help="confirm this account has never used typed messages, still check any existing file")
     inbox = actions.add_parser("read", help="print a JSON list, oldest first")
     inbox.add_argument("--mine", required=True, type=identifier, help="recipient name")
     inbox.add_argument("--sent", action="store_true", help="instead list messages I sent")
@@ -350,7 +357,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "close-check":
-            result = close_check()
+            result = close_check(args)
         else:
             result = send(args) if args.action == "send" else read(args)
         print(json.dumps(result, ensure_ascii=False))

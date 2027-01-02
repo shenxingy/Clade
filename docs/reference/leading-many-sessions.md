@@ -206,7 +206,12 @@ confirm acceptance. Omit facts you cannot verify. Unknowns keep a lane on hold.
 List every future duty. A duty stays with this lane until a different successor
 has agreed to take it, for example `{"successor":"fern","accepted":true}`.
 The successor stays on hold in the same batch. The command also checks the
-local inbox for unanswered questions in either direction. It reads no terminal
+local inbox for unanswered questions in either direction. A missing inbox
+holds every lane. Only before rollout, when you have confirmed this account
+has never used typed messages, add `--inbox-unused`. An existing inbox is
+always checked. An unreadable or corrupt one stops the report.
+
+The command reads no terminal
 and relies on the supplied observations for everything outside that inbox.
 
 `review` means the lead can look again. `hold` gives the reasons. Save the

@@ -80,7 +80,17 @@ class Messages(TestCase):
         def look(row, protected=None, **options):
             body = json.dumps(dict(protected_panes=protected or [], lanes=[row]))
             return self.cli("close-check", body=body, **options)[0]
-        assert look(clear)["decision"] == "review" and not self.file.exists()
+        assert look(clear)["reasons"] == ["typed inbox missing"] and not self.file.exists()
+        body = json.dumps(dict(protected_panes=[], lanes=[clear]))
+        assert self.cli("close-check", "--inbox-unused", body=body)[0]["decision"] == "review"
+        assert not self.file.exists()
+        self.file.parent.mkdir(mode=0o700, parents=True)
+        self.file.touch(mode=0o600)
+        assert look(clear)["decision"] == "review"
+        for key in ("lane", "session_id"):
+            secret = "sk-" + "a" * 48
+            bad = json.dumps(dict(protected_panes=[], lanes=[dict(clear, **{key: secret})]))
+            assert secret not in self.cli("close-check", body=bad, error=True)
         assert look(clear, ["%91"])["reasons"] == ["protected"]
         for key in clear.keys() - {"lane", "pane"}:
             assert look({k: v for k, v in clear.items() if k != key})["decision"] == "hold", key
@@ -100,6 +110,7 @@ class Messages(TestCase):
         self.cli("close-check", body=json.dumps(dict(lanes=[clear])), error=True)
         self.send("question", "format", body="not for the report")
         old = self.file.read_bytes()
+        assert self.cli("close-check", "--inbox-unused", body=body)[0]["decision"] == "hold"
         for lane in ("fern", "reed"):
             row = look(dict(clear, lane=lane))
             assert row["reasons"] == ["unanswered typed question"] and "not for the report" not in str(row)
