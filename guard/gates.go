@@ -159,11 +159,27 @@ func (s *script) gateList(f *flow, stmts []*syntax.Stmt) {
 }
 
 func (s *script) gateStmt(f *flow, st *syntax.Stmt) {
-	if st.Background || st.Negated {
+	if st.Background {
 		f.clear()
 		return
 	}
-	switch c := st.Cmd.(type) {
+	if st.Negated {
+		// ! inverts this pipeline's result. Walk it for delivery and explicit
+		// status checks, but don't let its gates or filters replace a pending
+		// result. Shell option changes still take effect.
+		inner := *f
+		s.gateCommand(&inner, st.Cmd)
+		f.strict, f.pipefail = inner.strict, inner.pipefail
+		if inner.gate == "" {
+			f.clear()
+		}
+		return
+	}
+	s.gateCommand(f, st.Cmd)
+}
+
+func (s *script) gateCommand(f *flow, cmd syntax.Command) {
+	switch c := cmd.(type) {
 	case *syntax.BinaryCmd:
 		s.gateStmt(f, c.X)
 		switch c.Op {

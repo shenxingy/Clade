@@ -131,6 +131,25 @@ expect BLOCK "gate ; committer (the commit runs whatever the gate said)" \
 expect BLOCK "gate on one line, commit on the next" \
   $'pytest -q\ngit add a.py && git commit -m "fix: x"' "'git commit' runs whether"
 
+section "Negation only inverts the status of its own pipeline"
+expect BLOCK "an unrelated negative check cannot recover a discarded gate" \
+  $'(make check | cat)\n! test -f paused && git commit -m sample' "$SEP_SENTENCE"
+expect BLOCK "a negative check in an AND chain leaves the filter in place" \
+  'go test ./... | sort && ! grep -q TODO notes && git push' "$PIPE_SENTENCE"
+expect BLOCK "negating delivery still runs it" 'pytest; ! git push' "$SEP_SENTENCE"
+expect BLOCK "negating a group still runs delivery inside it" \
+  'make check; ! (git push)' "$SEP_SENTENCE"
+expect ALLOW "a negated test can check the gate result" \
+  'make check; ! test "$?" -ne 0 && git push'
+expect ALLOW "a negated pipeline does not start a gate" \
+  '! pytest | cat; git push'
+expect ALLOW "a negated subshell does not start a gate" '! (pytest); git push'
+expect ALLOW "a negated block does not start a gate" '! { pytest; }; git push'
+expect ALLOW "a later negated pipeline does not filter a successful gate" \
+  'make check && ! cat notes | grep -q TODO && git push'
+expect ALLOW "the pipeline and the negative check must both succeed" \
+  'set -o pipefail; go test ./... | sort && ! grep -q TODO notes && git push'
+
 section "Every gate it knows"
 expect BLOCK "python -m pytest from a venv, inside a cd chain" \
   'cd orchestrator && .venv/bin/python -m pytest tests/ -q | tail -3 && cd .. && committer "x" f'
