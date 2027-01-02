@@ -1214,10 +1214,12 @@ const WORK = [
 ];
 
 function taskRow(t, session) {
-  const meta = [tx(`work_${t.stage}`), t.who ? tx('work_by', { name: t.who }) : null, `#${t.note}`].filter(Boolean).join(' · ');
+  const stage = t.stage === 'doing' ? null : tx(`work_${t.stage}`);
+  const meta = [stage, t.who ? tx('work_by', { name: t.who }) : null, `#${t.note}`].filter(Boolean).join(' · ');
   return h('li', { class: 'row task', 'data-task': t.note },
     h('a', { href: `/notes/${t.note}` },
-      h('span', { class: 'say to' }, t.title), arrow(),
+      h('span', { class: 'say' }, t.step ? h('span', { class: 'step' }, tx(`work_step_${t.step}`)) : null,
+        h('span', { class: 'to' }, t.title)), arrow(),
       t.detail ? h('span', { class: t.stage === 'asking' ? 'why his' : 'progress' }, t.detail) : null,
       session ? null : h('span', { class: 'meta' }, meta)),
     session ? h('details', { class: 'told', 'data-k': `assigned:${session.name}` },

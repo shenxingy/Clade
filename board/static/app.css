@@ -313,6 +313,7 @@ blockquote { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid color-m
 .block > h3 + .rows > li:first-child { padding-top: 8px; }
 .task > a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; min-height: 44px; }
 .task > a .say { font-weight: 600; }
+.task .step { margin-right: 12px; color: var(--muted-foreground); font-size: 14px; font-weight: 400; }
 .task > a .meta, .task > a .progress, .task > a .why { grid-column: 1 / -1; }
 .task > a .progress { margin-top: 4px; color: var(--read); }
 .task .told > summary { margin-bottom: -8px; }
@@ -386,13 +387,13 @@ summary:hover .open { color: var(--foreground); }
   .lead, #doing, #next { max-width: 720px; }
 }
 @media (min-width: 1280px) {
-  /* Every part has the same two columns: what he reads, and beside it what stays in sight. */
+  /* The work summary stays above its list. The other views have a second column. */
   #doing { max-width: none; }
-  .overview, #doing > div, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
+  .overview, #next { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 336px); justify-content: space-between; gap: 0 64px; max-width: none; }
   .side { display: block; position: sticky; align-self: start; }
-  #doing .sum { grid-area: 1 / 2; position: sticky; top: calc(var(--bars) + 16px); align-self: start; margin-top: 0; }
-  #doing .list { grid-area: 1 / 1; min-width: 0; }
-  #doing .list > .block:first-child, #next > .block { margin-top: 0; }
+  #doing .sum, #doing .list { max-width: 720px; }
+  #doing .sum .dots:first-child, #next > .block { margin-top: 0; }
+  #doing .list > .block:first-child { margin-top: 24px; }
 }
 /* One index: on narrow screens its current entry opens the same list. */
 :root { --bars: calc(var(--banner, 0px) + var(--tabs, 0px)); }

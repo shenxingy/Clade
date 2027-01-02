@@ -1,4 +1,8 @@
 """One task per note, even on a retry, handoff or change of window."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
 from board.app import state
 from board.notes import Notes
 
@@ -48,10 +52,13 @@ def test_work_follows_only_the_linked_choice_and_its_take_and_result(app, client
     assert row()["stage"] == "asking" and row()["detail"] == "title of bill"
     answer = click(client, "bill").json()["standing"]["id"]
     assert row()["stage"] == "answered"
-    store.follow_up("bill", "taken", None, "reed", answer)
+    store.follow_up("bill", "taken", "Checking: sizes", "reed", answer)
+    assert row()["step"] is None and row()["detail"] == "Checking: sizes"
+    message(**{"from": "reed", "step": "checking"})
+    assert row()["step"] == "checking"
     assert row()["stage"] == "doing" and row()["who"] == "reed"
     store.follow_up("bill", "done", "Ready for download", "reed", answer)
-    assert row()["stage"] == "reported" and row()["detail"] == "Ready for download"
+    assert row()["stage"] == "reported" and row()["detail"] == "Ready for download" and row()["step"] is None
     reply(client, "Also include March")
     assert row()["stage"] == "seen"
     assert Notes(store).item(1)["state"] == "seen"
@@ -76,3 +83,76 @@ def test_first_stays_first_while_an_answer_waits_for_pickup(app, client):
     rows = client.get("/api/state").json()["work"]
     assert [(t["note"], t["stage"]) for t in rows] == [(2, "new"), (1, "answered")]
     assert [t["group"] for t in rows] == ["idle", "idle"]
+
+
+def message(**fields):
+    file = Path.home() / ".local/state/clade/orchestration/messages.jsonl"
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    row = {"type": "agent_message", "from": "pine", "to": "lead", "project": "board", "task": "note-1",
+           "message_id": request_id(), "kind": "result", "kind_source": "declared", "private": False,
+           "text": "inbox only", "timestamp": datetime.now(timezone.utc).isoformat(), **fields}
+    with file.open("a") as out:
+        file.chmod(0o600)
+        print(json.dumps(row), file=out)
+    return file
+
+
+def test_step_only_from_the_current_report_on_that_task(app, client, anybody):
+    store = app.state.store
+    store.put_snapshot("lanes", {"lanes": [{"name": "pine", "state": "working", "doing": "已上线：another task"}]})
+    add(client, "已上线：a question", "Another item")
+    def row():
+        response = client.get("/api/state")
+        assert "inbox only" not in response.text
+        return next(t for t in response.json()["work"] if t["note"] == 1)
+    message(step="live")
+    us(app, "doing", lane="pine", text="在检查：订单列表")
+    us(app, "doing", number=2, lane="pine", text="已上线：another task")
+    reader = headers("lee")
+    before = anybody.get("/api/state", headers=reader)
+    message(task="note-2", step="editing")
+    message(project="other", step="live")
+    message(step="live", **{"from": "other"})
+    message(step="checking", kind_source="inferred")
+    assert row()["step"] is None and row()["detail"] == "在检查：订单列表"
+    for step in ("editing", "checking", "on_dev", "live"):
+        message(step=step)
+        assert row()["step"] == step
+    after = anybody.get("/api/state", headers=reader)
+    assert "work" not in after.json() and after.headers["etag"] == before.headers["etag"]
+    for missing in ({}, {"step": "staging"}, {"step": "live", "private": True}):
+        message(step="checking")
+        message(**missing)
+        assert row()["step"] is None
+    message(step="editing")
+    us(app, "doing", lane="ash")
+    assert row()["step"] is None
+    us(app, "done", lane="pine", text="Ready")
+    assert row()["stage"] == "done" and row()["step"] is None
+    message(step="live")
+    assert row()["step"] == "live"
+    assert reply(client, "Live: an owner's reply").status_code == 200
+    assert row()["step"] is None
+
+
+def test_damaged_or_unsafe_inbox_keeps_work_without_steps(app, client):
+    add(client, "Export")
+    us(app, "doing", lane="pine")
+    def step():
+        return client.get("/api/state").json()["work"][0]["step"]
+    file = message(step="checking")
+    assert step() == "checking"
+    file.parent.chmod(0o755)
+    assert step() is None
+    file.parent.chmod(0o700)
+    file.chmod(0o644)
+    assert step() is None
+    file.chmod(0o600)
+    saved = file.rename(file.with_suffix(".saved"))
+    file.symlink_to(saved)
+    assert step() is None
+    saved.replace(file)
+    assert step() == "checking"
+    with file.open("a") as out:
+        out.write('{"step":')
+    assert step() is None

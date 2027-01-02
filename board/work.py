@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .notes import OVER, one_title
+from .steps import reports
 
 # Keep the note queue's priority within each group, including "first" and split notes.
 GROUPS = {
@@ -25,12 +26,14 @@ def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]
         windows = []
     visible = {x["name"] for x in windows if isinstance(x, dict) and isinstance(x.get("name"), str)}
     rows = {group: [] for group in GROUPS}
+    steps = reports() if notes else {}
     for note in notes:
         stage = note["state"]
         if stage in OVER:
             continue
         who = note["lane"] if stage not in ("new", "seen") and note["lane"] in visible else None
         last = next((e for e in reversed(note["thread"]) if e["kind"] != "first"), None)
+        report = last
         detail = last["text"] if last and last["kind"] in ("asking", "doing", "done", "kept") else None
         card = by_id.get(last["card"]) if last and last["kind"] == "asking" else None
         if card and card["state"] != "closed":
@@ -38,14 +41,20 @@ def work(notes: list[dict], cards: list[dict], lanes: dict | None) -> list[dict]
             if card["state"] == "open":
                 detail = card["title"]
             elif card["done"] or card["taken"]:
-                event = card["done"] or card["taken"]
+                report = event = card["done"] or card["taken"]
                 stage = "reported" if card["done"] else "doing"
                 who, detail = event["actor"], event["text"]
             elif card["answer"]:
                 stage, detail = "answered", card["answer"]["label"]
         elif stage != "asking" and last and last["kind"] == "asking":
             detail = None
+        step = None
+        if report and stage in ("doing", "done", "reported"):
+            current = steps.get((f"note-{note['id']}", report["actor"]))
+            if current and current[0] >= report["at"]:
+                step = current[1]
         group = GROUP[stage]
         rows[group].append({"note": note["id"], "title": note.get("title") or one_title(note["text"]),
-                            "group": group, "stage": stage, "who": who, "detail": one_title(detail) if detail else None})
+                            "group": group, "stage": stage, "step": step, "who": who,
+                            "detail": one_title(detail) if detail else None})
     return [row for group in rows.values() for row in group]
