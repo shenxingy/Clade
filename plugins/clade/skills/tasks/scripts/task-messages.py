@@ -130,6 +130,32 @@ def read(args):
             and (not args.unanswered or (row["kind"] == "question" and key not in answered))]
 
 
+def private_context(session):
+    """Check both the current and declared project, including their ancestors."""
+    projects = {Path.cwd().resolve()}
+    if os.environ.get("CLAUDE_PROJECT_DIR"):
+        projects.add(Path(os.environ["CLAUDE_PROJECT_DIR"]).resolve())
+    if any((parent / ".claude/conversation-mode").exists()
+           for project in projects for parent in (project, *project.parents)):
+        return True
+    home = Path.home()
+    configs = [home / ".claude", *(home / ".claude-profiles").glob("*")]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        configs.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
+    for config in configs:
+        if session and (config / "private-sessions" / session).exists():
+            return True
+        listing = config / "private-projects"
+        if listing.exists():
+            if not listing.is_file():
+                raise MessageError("cannot check private projects")
+            for line in listing.read_text(encoding="utf-8").splitlines():
+                entry = Path(line.strip())
+                if entry.is_absolute() and any(p.is_relative_to(entry.resolve()) for p in projects):
+                    return True
+    return False
+
+
 def new_message(args):
     if (args.kind == "answer") != bool(args.reply_to):
         raise MessageError("only answers take --reply-to and every answer needs it")
@@ -142,9 +168,7 @@ def new_message(args):
         identifier(session)
     if os.environ.get("CLAUDE_CODE_SESSION_ID") and os.environ.get("CODEX_THREAD_ID"):
         raise MessageError("ambiguous session, keep only the active runtime's session variable")
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    private = (args.private or (project / ".claude/conversation-mode").exists()
-               or bool(session and (Path.home() / ".claude/private-sessions" / session).exists()))
+    private = args.private or private_context(session)
     raw = sys.stdin.buffer.read(4 * 4096 + 2)
     body = raw.decode("utf-8").removesuffix("\n")
     if not body.strip() or len(body) > 4096:
@@ -196,7 +220,9 @@ def send(args):
             row.update(private=True, text=None)
         existing = records.get(args.id)
         if existing:
-            if any(existing.get(k) != v for k, v in row.items()):
+            # A replacement session repairs the original send. Keep its
+            # recorded session and timestamp, and require identical content.
+            if any(existing.get(k) != v for k, v in row.items() if k != "session_id"):
                 raise MessageError("message id already used for another message")
             row = existing
         else:

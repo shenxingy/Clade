@@ -19,6 +19,7 @@ class Messages(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        self.cwd = self.home
         self.env = {"HOME": tmp.name, "PATH": os.environ["PATH"], "CODEX_THREAD_ID": "trial"}
         self.file = self.home / ".local/state/clade/orchestration/messages.jsonl"
         self.log = self.home / "notes.log"
@@ -27,7 +28,7 @@ class Messages(TestCase):
         self.env["CLADE_MESSAGE_LOG"] = str(self.log)
 
     def cli(self, *args, body="", error=False, script=CLI):
-        result = subprocess.run([sys.executable, str(script), *args], cwd=self.home, env=self.env,
+        result = subprocess.run([sys.executable, str(script), *args], cwd=self.cwd, env=self.env,
                                 input=body, capture_output=True, text=True, timeout=10)
         if error:
             assert result.returncode == 2 and not result.stdout, result
@@ -105,8 +106,10 @@ class Messages(TestCase):
         assert key not in self.file.read_text() + self.log.read_text()
         self.send("question", "same", body="different", error=True)
         self.log.write_text("Earlier work\n")
+        self.env["CODEX_THREAD_ID"] = "replacement"
         retry(None)
         assert len(self.log.read_text().splitlines()) == 2
+        assert json.loads(self.file.read_text())["session_id"] == "trial"
         self.send("question", "secret", "--private", body="private body")
         (self.home / ".claude").mkdir(exist_ok=True)
         (self.home / ".claude/conversation-mode").touch()
@@ -114,6 +117,27 @@ class Messages(TestCase):
         assert "private body" not in self.file.read_text() + self.log.read_text()
         assert self.file.stat().st_mode & 0o777 == 0o600
         assert self.file.parent.stat().st_mode & 0o777 == 0o700
+
+    def test_privacy_from_parent_profile_list_and_config(self):
+        project = self.home / "book"
+        self.cwd = project / "part"
+        self.cwd.mkdir(parents=True)
+        profile = self.home / ".claude-profiles/second"
+        config = self.home / "config"
+        for name, marker, content in [
+                ("parent", project / ".claude/conversation-mode", ""),
+                ("session", profile / "private-sessions/trial", ""),
+                ("listed", profile / "private-projects", str(project)),
+                ("custom", config / "private-sessions/trial", "")]:
+            with self.subTest(marker=name):
+                self.env["CLAUDE_CONFIG_DIR"] = str(config)
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(content)
+                result = self.send("order", name, body="withheld " + name)
+                marker.unlink()
+                assert result["private"]
+                assert "withheld" not in self.file.read_text() + self.log.read_text()
+        assert not self.send("order", "clear", body="visible")["private"]
 
     def test_unsafe_or_torn_log_never_looks_like_an_empty_inbox(self):
         self.log.chmod(0o644)

@@ -156,7 +156,9 @@ or task fields when replying to an old question. An unknown recipient cannot
 appear in a named inbox.
 
 Send 1–4096 characters on standard input. Use `--private` for metadata only.
-Private sessions and replies to private questions also withhold the body.
+Private sessions, private project trees and replies to private questions
+also withhold the body. The sender checks conversation markers in parent
+directories and privacy lists in the default, named and active profiles.
 Both files keep only redacted text otherwise. Use a separate private channel for sensitive details. The JSON lines
 live in `~/.local/state/clade/orchestration/messages.jsonl` (0600). Keep the
 existing log and sender running during rollout. For a parallel text entry,
@@ -167,7 +169,8 @@ accepts a linked file.
 Supply a unique `--id` once per send and reuse it with the same input on retry.
 The receipt reports whether the message already existed and whether the text
 copy was written. If that copy failed after the inbox write, the retry fills
-the gap. A corrupt inbox or incomplete line returns exit 2. Preserve the file
+the gap even from a replacement session, preserving the original session ID
+and time. A corrupt inbox or incomplete line returns exit 2. Preserve the file
 and reconcile it with the old log before relying on any empty result.
 Unset the text log option to stop mirroring. The old log remains usable.
 
