@@ -168,7 +168,36 @@ if [[ -n "$DECISION_TERM" ]] && ! $MATCHED; then
   MATCHED_TERM="$DECISION_TERM"
 fi
 
-if ! $MATCHED; then
+# A relay is still a prompt boundary. Route it before the keyword exit so
+# questions and answers survive too. Require the complete first line on the
+# original prompt: stripping a paste or a question can expose a quoted label.
+# Wire format: [relay] from=ID to=ID kind=KIND private=0[ task=ID]\nBODY
+# For older senders the private file lists reserved literal "ID:" prefixes,
+# one per line. No regexes, substrings, or sender names shipped with the hook.
+_cd_is_relay() {
+  local head="${1%%$'\n'*}" id='[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}' header tag file
+  head="${head#"${head%%[![:blank:]]*}"}"
+  header="^\\[relay\\] from=($id) to=($id) kind=(order|question|answer|refusal|correction|result|auto) private=([01])( task=($id))?$"
+  if [[ "$1" == *$'\n'* && "$head" =~ $header ]]; then
+    CD_FROM=${BASH_REMATCH[1]} CD_TO=${BASH_REMATCH[2]} CD_KIND=${BASH_REMATCH[3]}
+    CD_PRIVATE=${BASH_REMATCH[4]} CD_TASK=${BASH_REMATCH[6]}
+    CD_BODY="${1#*$'\n'}"
+    return 0
+  fi
+  [[ "$head" =~ ^($id):[[:blank:]] ]] || return 1
+  tag="${BASH_REMATCH[1]}:"
+  file="${CLADE_RELAY_PATTERNS_FILE:-$HOME/.local/state/clade/relay-patterns}"
+  [[ -f "$file" && -O "$file" && -r "$file" && ! -L "$file" ]] || return 1
+  grep -Fx -- "$tag" "$file" >/dev/null 2>&1 || return 1
+  CD_FROM=${tag%:} CD_TO=${CLADE_RELAY_TO:-} CD_KIND=auto CD_PRIVATE=0 CD_TASK=""
+  [[ "$CD_TO" =~ ^$id$ ]] || CD_TO=""
+  CD_BODY="${1#*"$tag"?}"
+}
+
+CD_AGENT=false
+if _cd_is_relay "$PROMPT"; then
+  CD_AGENT=true
+elif ! $MATCHED; then
   exit 0
 fi
 
@@ -247,12 +276,6 @@ _cd_redact_prompt() {
   fi
 }
 
-PROMPT_SAFE="$(_cd_redact_prompt "$PROMPT")"
-# Fail closed. If the redactor produced nothing at all, the record keeps its
-# timestamp/project/type (the counting signal) but no text — never the raw
-# prompt, which is exactly the leak this block exists to stop.
-[[ -z "$PROMPT_SAFE" ]] && PROMPT_SAFE="[prompt withheld: redactor unavailable]"
-
 # ─── Session link, resolved from the INPUT before the record is written ──
 # A corrected session is a ready-made eval ("Sessions where an engineer corrected
 # or reverted the agent are ready-made evals", Migdal, Quesma, 2026-10-01), but
@@ -285,6 +308,77 @@ _CD_LINK=$(printf '%s' "$INPUT" | jq -r '
 [[ "$_CD_LINK" == *"$_CD_TAB"* ]] || _CD_LINK="$_CD_TAB"
 _CD_SID="${_CD_LINK%%"$_CD_TAB"*}"
 _CD_TRANSCRIPT="${_CD_LINK#*"$_CD_TAB"}"
+
+# Observations for orchestration only. Never publish an agent message as
+# owner feedback, even if the local store is unavailable. Do not include
+# text in a diagnostic or expose it on a command line.
+if $CD_AGENT; then
+  if [[ -f "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/conversation-mode" ]] \
+    || [[ -n "$_CD_SID" && -f "$HOME/.claude/private-sessions/$_CD_SID" ]]; then
+    CD_PRIVATE=1
+  fi
+  CD_KIND_SOURCE=declared
+  if [[ "$CD_KIND" == auto ]]; then
+    CD_KIND_SOURCE=inferred
+    case "$CD_BODY" in
+      *'?'|*'？') CD_KIND=question ;;
+      [Nn]o,\ *|[Cc]annot\ *|[Rr]efused*|不能*|拒绝*) CD_KIND=refusal ;;
+      [Yy]es*|[Aa]nswer:*|可以*|是的*) CD_KIND=answer ;;
+      [Rr]esult:*|[Dd]one*|完成*) CD_KIND=result ;;
+      *) if $MATCHED; then CD_KIND=correction; else CD_KIND=order; fi ;;
+    esac
+  fi
+  [[ "$CD_PRIVATE" == 1 ]] && CD_BODY=""
+  # Redact identifiers too. No unredacted body is passed to the writer.
+  printf -v CD_FIELDS '%s\n%s\n%s\n%s\n%s' "$CD_FROM" "$CD_TO" "$CD_TASK" "$_CD_SID" "$CD_BODY"
+  CD_SAFE=$(_cd_redact_prompt "$CD_FIELDS")
+  if ! printf '%s' "$CD_SAFE" | python3 -I - "$CD_KIND" "$CD_KIND_SOURCE" "$CD_PRIVATE" 3<&0 2>/dev/null <<'PY'
+import datetime, fcntl, json, os, stat, sys
+
+fields = os.fdopen(3, encoding="utf-8").read().split("\n", 4)
+sender, recipient, task, sid, body = (fields + [""] * 5)[:5]
+private = sys.argv[3] == "1"
+row = dict(type="agent_message", timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+           to=recipient or None, task=task or None, session_id=sid or None,
+           kind=sys.argv[1], kind_source=sys.argv[2], private=private,
+           text=None if private else body[:4096] or None)
+row["from"] = sender or None
+
+# Open relative to each verified directory. A symlink, FIFO or shared file
+# must never redirect a private append to another destination.
+os.umask(0o077)
+directory = os.open(os.environ["HOME"], os.O_RDONLY | os.O_DIRECTORY)
+for name in (".local", "state", "clade", "orchestration"):
+    try:
+        os.mkdir(name, 0o700, dir_fd=directory)
+    except FileExistsError:
+        pass
+    directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+info = os.fstat(directory)
+if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    sys.exit(1)
+fd = os.open("messages.jsonl", os.O_APPEND | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+             0o600, dir_fd=directory)
+info = os.fstat(fd)
+if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o600):
+    sys.exit(1)
+fcntl.flock(fd, fcntl.LOCK_EX)
+data = (json.dumps(row, ensure_ascii=False) + "\n").encode()
+if os.write(fd, data) != len(data):
+    sys.exit(1)
+PY
+  then
+    echo "correction-detector: cannot append private agent message" >&2
+  fi
+  exit 0
+fi
+
+PROMPT_SAFE="$(_cd_redact_prompt "$PROMPT")"
+# Fail closed. If the redactor produced nothing at all, the record keeps its
+# timestamp/project/type (the counting signal) but no text — never the raw
+# prompt, which is exactly the leak this block exists to stop.
+[[ -z "$PROMPT_SAFE" ]] && PROMPT_SAFE="[prompt withheld: redactor unavailable]"
 
 # Log to correction history
 CORRECTIONS_DIR="$HOME/.claude/corrections"
