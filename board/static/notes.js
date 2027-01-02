@@ -142,6 +142,7 @@ function heard(key, text) {
 function landed(items, came, reply) {
   const numbers = [...pile.to.sent.after, pile.to.sent.request_id], now = read('draft');
   over(pile.to);
+  opened.add('work:idle'); // also show the new task when the waiting list was folded
   if (same(pieces(), items)) pile.draft = '';
   if (now && !same(split(now), items) && now.trim() !== items[0]) { if (!pile.draft) pile.draft = now; } else keep('draft', pile.draft);
   if (pile.draft) { pile.past = numbers; keep('past', JSON.stringify(numbers)); } else emptied();
@@ -626,8 +627,14 @@ function build() {
   const none = h('p', { class: 'empty' }), title = h('h3', { tabindex: '-1', id: 'mail-title' });
   const back = h('button', { class: 'mail-back', type: 'button', onclick: backToList }, tx('mail_back'));
   const folder = h('div', { class: 'mail-folder' }, h('div', { class: 'mail-tools' }, find, add), h('div', { class: 'mail-news' }, refresh, h('span', { class: 'meta' }, tx('mail_keys'))), list);
-  const pane = h('section', { class: 'mail-pane', 'aria-labelledby': title.id }, h('div', { class: 'mail-head' }, back, title), talk, box);
-  root = { box, list, talk, none, find, refresh, sections, folder, pane, title, finished: false };
+  const task = h('a', { href: '#/doing', onclick: (e) => {
+    const row = () => $('doing').querySelector(`[data-task="${current}"]`);
+    const work = kit.state().work?.find((t) => t.note === current);
+    if (work && !row()) opened.add('work:' + work.group);
+    lead(e, () => goTo(row()));
+  } }, tx('view_doing'));
+  const pane = h('section', { class: 'mail-pane', 'aria-labelledby': title.id }, h('div', { class: 'mail-head' }, back, title, task), talk, box);
+  root = { box, list, talk, none, find, refresh, sections, folder, pane, title, task, finished: false };
   list.append(none);
   $('notes').append(folder, pane);
   $('notes').addEventListener('keydown', move);
@@ -672,6 +679,7 @@ function renderNotes() {
   root.refresh.hidden = !changes;
   root.box.hidden = !!x || !!id;
   root.talk.hidden = !x;
+  root.task.hidden = !x || !kit.state().work?.some((t) => t.note === x.id);
   if (x) {
     current = x.id;
     const body = root.talk.querySelector('.mail-body');
@@ -718,6 +726,6 @@ const from = (c) => (c.from_notes || []).map((n) => {
 });
 const behind = (c) => (c.from_notes?.length ? h('p', { class: 'links' }, from(c).map(({ n, said }) => h('a', { href: `/notes/${n}` }, tx({ drop: 'from_dropped', reply: 'from_replied' }[said] || 'from_note', { note: `#${n}`, press: PRESS.drop })))) : null);
 
-return { render: () => { renderAsks(); renderNotes(); }, titles, take, heard, leave, saving, waiting, aim, from, behind };
+return { render: () => { renderAsks(); renderNotes(); }, titles, take, heard, leave, saving, waiting, aim, from, behind, toCard };
 };
 (window.boardFiles ||= []).push(document.currentScript.src); // the last line: this file came whole, see app.js

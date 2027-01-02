@@ -7,7 +7,7 @@ from board.app import state
 from board.notes import Notes
 
 from .conftest import click, headers, make_card, request_id
-from .test_notes import add, press, reply, us
+from .test_notes import add, clock, press, reply, us  # noqa: F401
 
 
 def test_work_is_private_and_survives_retries_handoff_and_reopening(app, cfg, client, anybody):
@@ -50,6 +50,7 @@ def test_work_follows_only_the_linked_choice_and_its_take_and_result(app, client
         return r.json()["work"][0]
     click(client, "other")
     assert row()["stage"] == "asking" and row()["detail"] == "title of bill"
+    assert row()["card"] == "bill"
     answer = click(client, "bill").json()["standing"]["id"]
     assert row()["stage"] == "answered"
     store.follow_up("bill", "taken", "Checking: sizes", "reed", answer)
@@ -156,3 +157,38 @@ def test_damaged_or_unsafe_inbox_keeps_work_without_steps(app, client):
     with file.open("a") as out:
         out.write('{"step":')
     assert step() is None
+
+
+def test_receipt_first_reply_and_current_assignment(app, client, clock):
+    app.state.store.put_snapshot("lanes", {"lanes": [{"name": "pine"}, {"name": "ash"}]})
+    start = clock.now
+    add(client, "核对账单。还有一句。", "Check example.org for v1.2. More here.")
+    def rows():
+        return {t["note"]: t for t in client.get("/api/state").json()["work"]}
+    assert [r["title"] for r in rows().values()] == ["核对账单。", "Check example.org for v1.2."]
+    clock.go(29)
+    reply(client)
+    us(app, "seen", number=2, text=None)
+    assert not rows()[1]["late"]
+    clock.go(1)
+    assert rows()[1]["late"] and rows()[1]["since"] == start and not rows()[2]["late"]
+    us(app, "doing", lane="pine")
+    assert not rows()[1]["late"]
+    began = clock.go(5)
+    us(app, "doing", lane="ash")
+    clock.go(1)
+    us(app, "doing", lane="ash", text="Progress")
+    assert (rows()[1]["who"], rows()[1]["since"]) == ("ash", began)
+
+
+def test_only_the_work_list_forgets_results_after_a_day(app, client, clock):
+    add(client, "One", "Two")
+    us(app, "done")
+    us(app, "kept", number=2)
+    clock.go(1439)
+    before = client.get("/api/state")
+    assert [t["group"] for t in before.json()["work"]] == ["finished", "finished"]
+    clock.go(1)
+    after = client.get("/api/state", headers={"If-None-Match": before.headers["etag"]})
+    assert after.json()["work"] == []
+    assert {n["text"] for n in after.json()["notes"]["items"]} == {"One", "Two"}
