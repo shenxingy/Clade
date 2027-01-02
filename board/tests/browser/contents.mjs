@@ -50,6 +50,18 @@ try {
     }
     await page.context().close();
   }
+  const single = await open(PHONE);
+  await single.route('**/api/state', async (route) => {
+    const response = await route.fetch(), state = await response.json();
+    state.cards = state.cards.slice(0, 1);
+    delete state.cards[0].group;
+    await route.fulfill({ response, json: state });
+  });
+  await single.reload();
+  await single.waitForSelector('#cards .card');
+  ok('a first question with no group needs no other heading', !await single.locator('#cards .group').count() &&
+    !await single.locator('#sections button', { hasText: '其他问题' }).count());
+  await single.context().close();
   // Unnamed questions can follow the urgent groups. They need their own destination.
   const mixed = await open(PHONE);
   await mixed.route('**/api/state', async (route) => {

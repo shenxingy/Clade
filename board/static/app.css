@@ -465,7 +465,8 @@ body[data-at="notes"] :is(main, [data-view="notes"], #notes) { height: 100%; min
 #mail-list h3 button { width: 100%; min-height: 44px; }
 #mail-list h3 button::after { content: ''; width: 8px; height: 8px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); margin: -4px 4px 0 auto; }
 #mail-list h3 button[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 4px; }
-#mail-list a { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 12px 12px 12px 20px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); text-decoration: none; }
+#mail-list a { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 12px 12px 20px; font-size: 14px; line-height: 20px; color: var(--muted-foreground); text-decoration: none; }
+#mail-list a > span { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 #mail-list a:is(:focus-visible, :hover) { background: var(--ours); outline-offset: -2px; }
 #mail-list a[aria-current] { background: var(--ours); box-shadow: inset 3px 0 var(--foreground); }
 .mail-subject, .mail-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

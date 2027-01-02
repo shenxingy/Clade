@@ -235,8 +235,10 @@ In the browser the draft and the try of this part must not lie under `board.draf
 card. They lie under `board.note.`. Open `/notes` for the list, `/notes/new` to write and `/notes/12` for note 12.
 Earlier links such as `#/notes/12` still work. All three paths return the same page as `/`. Only the owner gets notes in the state.
 
-The page groups questions first, then work in progress (including results awaiting OK), then finished notes
-(`closed` and `withdrawn`). On entry or explicit refresh the latest message or choice comes first in each group.
+The mailbox groups questions first, then results awaiting OK (`done` and `kept`, counted on the Notes tab),
+work in progress, and finished notes (`closed` and `withdrawn`). On entry or explicit refresh the latest message
+or choice comes first in each group. New messages from a session and withdrawn cards offer a refresh.
+The owner's own notes, choices and replies do not trigger this notice.
 The dot tracks what this browser has seen, independently of the lane's `unread` flag. Search also looks in folded conversations.
 
 ### One pile, several items

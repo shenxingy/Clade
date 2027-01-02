@@ -136,8 +136,9 @@ loading the page again, cannot count twice.
 Open **Notes** and choose **New note**. Enter starts a line. Cmd+Enter or Ctrl+Enter sends.
 “Split into N” makes each line a note. Each note has a number and a link such as `/notes/12`.
 
-The list puts questions first and sorts each group by the latest message when you open it.
-A dot marks unread conversations in this browser. Choose **New messages** to sort again.
+The list puts questions first. The number on **Notes** counts results waiting for your OK.
+Find them under **With a result**, above the work in progress. Each group opens with the latest message first.
+A dot marks unread conversations in this browser. Choose **New messages** to sort again when a session writes.
 Search includes finished conversations and older replies. Use ↑ and ↓ to select a row,
 Enter to open it and Esc to go back. On a phone, tap a row and use Back to return to the same spot.
 

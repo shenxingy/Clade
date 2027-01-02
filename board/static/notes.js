@@ -556,10 +556,14 @@ function renderAsks() {
 // ─── One list and one conversation ──────────────────────────────────
 
 const nameOf = (x) => (spot(x) === 'line' && x.place ? tx(x.state === 'new' ? 'place_new' : x.unread ? 'place' : 'place_seen', { place: x.place }) : GROUPS.find(([g]) => g === spot(x))[1]);
-const group = (x) => x.state === 'asking' ? 'wait' : spot(x) === 'over' ? 'finished' : 'active';
+const group = (x) => x.state === 'asking' ? 'wait' : spot(x) === 'news' ? 'results' : spot(x) === 'over' ? 'finished' : 'active';
 const warning = (x) => my(x.id).bad && !my(x.id).told;
-const groups = { wait: tx('mail_wait'), active: tx('mail_active'), finished: tx('mail_finished') };
-const subject = (x) => x.title || [...x.text.trim().replace(/\s+/g, ' ')].slice(0, 18).join('');
+const groups = { wait: tx('mail_wait'), results: tx('note_news'), active: tx('mail_active'), finished: tx('mail_finished') };
+function subject(x) {
+  if (x.title) return x.title;
+  const words = [...x.text.trim().replace(/\s+/g, ' ')];
+  return words.length > 18 ? words.slice(0, 18).join('') + '…' : words.join('');
+}
 const latest = (x) => {
   const e = x.thread.findLast((m) => m.text || m.kind in PRESS), p = x.picks.at(-1);
   if (p && p.at >= (e?.at || x.at)) return { at: p.at, text: tx('mail_picked', { label: p.label }) };
@@ -575,7 +579,9 @@ const age = (at) => {
   return minutes < 1 ? tx('mail_now') : minutes < 60 ? tx('mail_minutes', { n: minutes }) : minutes < 1440 ? tx('mail_hours', { n: Math.floor(minutes / 60) }) : tx('mail_days', { n: Math.floor(minutes / 1440) });
 };
 const matches = (x, find) => !find || '#' + x.id === find || [x.title, x.text, ...x.thread.flatMap((e) => [e.text, e.link?.label]), ...x.picks.flatMap((p) => [p.label, p.title])].some((s) => s?.toLowerCase().includes(find));
-const stamp = (x) => [x.last, x.picks.at(-1)?.id, x.card?.state].join('/');
+// Only the lane can send new mail. A choice or a reply of his changes the order
+// at the next sort, without announcing his own words back to him.
+const stamp = (x) => [x.say?.id, x.card?.state === 'closed' && x.card.id].filter(Boolean).join('/');
 const selected = () => /^\/?notes\/(\d+|new)$/.exec(location.hash.slice(1) || location.pathname)?.[1];
 const narrow = matchMedia('(max-width: 719.98px)');
 let root, current, first, here = false, listTop = 0;
@@ -629,8 +635,8 @@ function build() {
 }
 function summaryRow(o) {
   return h('li', {}, h('a', { href: '/notes/' + o.id, 'data-id': o.id, 'aria-current': o.on ? 'page' : null, class: o.unread ? 'unread' : '' },
-    h('span', { class: 'mail-subject' }, o.title), h('time', { title: when(o.at) }, o.age),
-    h('span', { class: 'mail-snippet' }, o.text), h('span', { class: 'mail-state' }, o.state)));
+    h('span', {}, h('span', { class: 'mail-subject' }, o.title), h('time', { title: when(o.at) }, o.age)),
+    h('span', {}, h('span', { class: 'mail-snippet' }, o.text), h('span', { class: 'mail-state' }, o.state))));
 }
 /** The latest sentence and the action due always follow the disk. Only an explicit refresh or a
     new visit sorts by time. New rows come last. A question that ended leaves the waiting count now. */
@@ -640,7 +646,7 @@ function renderNotes() {
   if (!root) build();
   const target = selected(), id = Number(target);
   if (!here) { sortMail(); first = null; here = true; }
-  const items = new Map(all().map((x) => [x.id, x])), lists = { wait: [], active: [], finished: [] };
+  const items = new Map(all().map((x) => [x.id, x])), lists = { wait: [], results: [], active: [], finished: [] };
   const find = root.find.value.trim().toLowerCase();
   let changes = false;
   for (const x of items.values()) if (!order.has(x.id)) order.set(x.id, { version: '', group: 'active' });
@@ -652,12 +658,12 @@ function renderNotes() {
     // A failed action must remain visible until he has actually seen the reason.
     const where = group(x);
     if (matches(x, find)) {
-      if (warning(x)) lists.active.push(x);
+      if (warning(x) && where === 'finished') lists.active.push(x);
       else if (where === 'wait' && before.group !== 'wait') lists.active.push(x);
       else lists[where].push(x);
     }
   }
-  first ??= lists.wait[0]?.id ?? lists.active[0]?.id;
+  first ??= lists.wait[0]?.id ?? lists.results[0]?.id ?? lists.active[0]?.id;
   const x = items.get(target ? id : narrow.matches ? null : first);
   const changed = !root.talk.firstChild || current !== x?.id;
   if (!root.folder.hidden) listTop = root.list.scrollTop;

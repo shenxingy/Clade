@@ -1060,6 +1060,7 @@ function tocRow(item) {
 function renderNeed() {
   const list = openList(), items = [], size = new Map(), asked = new Set(state.cards.map((c) => c.id));
   drawn = list.map((c) => c.id);
+  const grouped = list.some((c) => c.group);
   let group;
   for (const card of list) if (asked.has(card.id)) {
     const key = card.group || '';
@@ -1067,7 +1068,7 @@ function renderNeed() {
   }
   for (const card of list) {
     const u = my(card.id), key = card.group || '';
-    if (key !== group) items.push({ key: `g:${key}`, group: key || tx('other_questions'), n: size.get(key) || 0 });
+    if (grouped && key !== group) items.push({ key: `g:${key}`, group: key || tx('other_questions'), n: size.get(key) || 0 });
     group = key;
     items.push(u.saved ? { key: `${card.id}:line`, card, event: u.saved } : { key: `${card.id}:card`, card });
   }

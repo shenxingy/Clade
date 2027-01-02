@@ -954,6 +954,31 @@ try {
     await a.locator('#mail-refresh').click();
     ok('he reads while we write: refresh brings the new question to the front', (await order(a)).split(',')[0] === String(ids[0]));
   });
+  await tale('a mailbox distinguishes a reply he wrote from incoming mail', async (own) => {
+    const [id] = await leaves('已经选过的事还要不要再看一遍才算结束呢');
+    await lane(id, 'asking', '还要继续吗？');
+    const a = await own({ viewport: { width: 1024, height: 720 }, hash: '#/notes' });
+    const news = a.locator('#mail-refresh');
+    ok('a shortened subject ends with an ellipsis', (await entry(a, id).locator('.mail-subject').textContent()).endsWith('…'));
+    const gap = await entry(a, id).evaluate((r) =>
+      r.querySelector('time').getBoundingClientRect().left - r.querySelector('.mail-subject').getBoundingClientRect().right);
+    ok('a subject can use all of the first line before the time', gap <= 10, gap);
+    await select(a, id);
+    await row(a, id).locator('textarea').fill('继续吧。');
+    await look();
+    await row(a, id).locator('.slot textarea').press('Meta+Enter');
+    await has(a, id, '✓ 已记下');
+    await read(a);
+    ok('his own reply does not announce new mail', !await news.isVisible());
+    if (await news.isVisible()) await news.click();
+    await a.locator('#notes a[href="/notes/new"]').click();
+    await box(a).fill('再买两卷胶带');
+    await look();
+    await box(a).press('Meta+Enter');
+    await pile(a).locator('.good').waitFor();
+    await read(a);
+    ok('his new note does not announce new mail', !await news.isVisible());
+  });
   await tale('what waits for him stands first when he opens the page', async (own) => {
     const [old, fresh, done, card, words] = await leaves('旧的', '新的', '做好了', '选择', '急吗'), c = ask();
     await lane(words, 'asking', '急着要吗？');
@@ -961,7 +986,11 @@ try {
     await lane(done, 'done', '有结果了。');
     await lane(old, 'doing', '旧事有了进展。');
     const a = await own({ hash: '#/notes' });
-    ok('what waits: one section for both kinds, latest activity first', await order(a) === [card, words, old, done, fresh].join(), await order(a));
+    ok('what waits: one section for both kinds, latest activity first', await order(a) === [card, words, done, old, fresh].join(), await order(a));
+    const result = a.locator('[data-group="results"]');
+    ok('the number on Notes names the results awaiting OK', await result.isVisible() &&
+      await result.locator('.px').textContent() === '1' && await result.locator('a[data-id="' + done + '"]').count() === 1 &&
+      /备忘\s*1$/.test((await a.locator('#tabs a[href="#/notes"]').innerText()).trim()));
     const count = () => a.locator('[data-group="wait"] .px').textContent();
     ok('what waits: only a card and a question', await count() === '2');
     await elsewhere({ do: 'reply', note: words, text: '不急。' });
@@ -971,11 +1000,12 @@ try {
     withdraw(c.id);
     await read(a);
     await has(a, card, '不用选了');
+    ok('a question withdrawn by the lane announces a change', await a.locator('#mail-refresh').isVisible());
     ok('what waits: a closed card has no button or pending question', await count() === '0' && !await row(a, card).locator('[data-act="card"]').count());
     await a.locator('#tabs a[href="#/doing"]').click();
     await a.locator('#tabs a[href="#/notes"]').click();
     await a.locator('#mail-list').waitFor();
-    ok('what waits: opening the page again sorts once', (await order(a)).split(',')[0] === String(words), await order(a));
+    ok('what waits: opening the page again sorts each group once', (await order(a)).split(',').slice(0, 2).join() === [done, words].join(), await order(a));
   });
   await tale('the word at the right of a row', async (own) => {
     const [one, two, three] = await leaves('一句很长的话。'.repeat(80), '两句', '三句');
