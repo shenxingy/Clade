@@ -1,8 +1,10 @@
 package main
 
 import (
+	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -114,7 +116,13 @@ func (s *script) consume(data stream) string {
 }
 
 func (s *script) stored(name string) string {
-	return s.consume(s.files[s.file(name)])
+	data, ok := s.files[s.file(name)]
+	if !ok && s.editedProgram && programPath(name) {
+		// A generated program is being launched through a path we cannot
+		// resolve. Do not guess at the contents of a different file.
+		s.fallback = true
+	}
+	return s.consume(data)
 }
 
 func (s *script) stdin(st *syntax.Stmt) string {
@@ -136,7 +144,7 @@ func (s *script) input(st *syntax.Stmt) stream {
 		case syntax.WordHdoc:
 			return stream{text: s.word(r.Word).s}
 		case syntax.RdrIn:
-			return s.files[s.file(s.word(r.Word).s)]
+			return s.files[s.file(s.expandLiteral(s.word(r.Word)).s)]
 		}
 	}
 	from := s.pipes[st]
@@ -228,7 +236,7 @@ func (s *script) filesWritten(st *syntax.Stmt, a []word) {
 	}
 	for _, r := range st.Redirs {
 		if r.Op == syntax.RdrOut || r.Op == syntax.AppOut || r.Op == syntax.ClbOut {
-			s.save(s.word(r.Word).s, data, r.Op == syntax.AppOut)
+			s.save(s.expandLiteral(s.word(r.Word)).s, data, r.Op == syntax.AppOut)
 		}
 	}
 }
@@ -246,6 +254,12 @@ func (s *script) save(name string, data stream, appending bool) {
 	}
 	// Even an empty truncating write replaces the previous contents.
 	s.files[dst] = data
+	if drop.MatchString(data.text) {
+		if s.pending == nil {
+			s.pending = make(map[string]bool)
+		}
+		s.pending[path.Base(dst)] = true
+	}
 }
 
 func (s *script) shell(st *syntax.Stmt, args []word, remote bool) {
@@ -327,6 +341,10 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 	for i, w := range a {
 		a[i] = s.expandLiteral(w)
 	}
+	if body := s.functions[a[0].s]; body != nil {
+		s.function(st, body, a[1:])
+		return
+	}
 	orig := a
 	a = unwrap(a)
 	if len(a) == 0 {
@@ -334,6 +352,7 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 	}
 	s.commandTraps(st, orig, a)
 	exe := path.Base(a[0].s)
+	s.checkLauncher(a)
 	if exe == "git" || exe == "npm" {
 		s.shared(exe, a)
 	}
@@ -344,6 +363,16 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		return
 	}
 	switch exe {
+	case "docker", "podman":
+		if at(a, 1) == "exec" {
+			tail := skipOpts(a[2:], "-e --env --env-file -u --user -w --workdir --detach-keys")
+			if len(tail) > 1 {
+				if tail[1].dynamic && drop.MatchString(join(tail[2:])) {
+					s.fallback = true
+				}
+				s.call(st, c, tail[1:])
+			}
+		}
 	case "git":
 		s.push(c, a)
 	case "rm":
@@ -372,11 +401,16 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		} else {
 			s.parse(s.stdin(st), s.depth+1, true)
 		}
-	case "scp":
+	case "scp", "rsync":
 		if len(a) > 2 && strings.Contains(a[len(a)-1].s, ":") {
+			_, dst, _ := strings.Cut(a[len(a)-1].s, ":")
 			for _, src := range a[1 : len(a)-1] {
 				if text, ok := s.files[s.file(src.s)]; ok {
-					s.files[s.file(path.Base(src.s))] = text
+					name := dst
+					if dst == "" || strings.HasSuffix(dst, "/") || dst == "." {
+						name = path.Join(dst, path.Base(src.s))
+					}
+					s.files[s.file(name)] = text
 				}
 			}
 		}
@@ -384,6 +418,10 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 		s.find(st, c, a)
 	case "python", "python3":
 		s.python(st, a[1:])
+	case "node", "nodejs":
+		s.node(st, a[1:])
+	case "pytest":
+		s.pytest(a[1:])
 	case "xargs":
 		s.xargs(st, c, a[1:])
 	case "source", ".":
@@ -393,4 +431,29 @@ func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
 			s.parse(s.stored(a[0].s), s.depth+1, s.remote)
 		}
 	}
+}
+
+// Walk a function at the call site. Keep argument boundaries intact and
+// restore the caller's positional parameters after a nested invocation.
+func (s *script) function(st, body *syntax.Stmt, args []word) {
+	size := len(s.text(body))
+	if size > s.remaining || s.depth >= s.Nesting {
+		s.fallback = true
+		return
+	}
+	s.remaining -= size
+	outer, active, stdin, vars := s.positional, s.active, s.inherited, s.literals
+	s.positional = args
+	s.literals = maps.Clone(vars)
+	for i := range outer {
+		delete(s.literals, strconv.Itoa(i+1))
+	}
+	for i, w := range args {
+		s.literals[strconv.Itoa(i+1)] = w.s
+	}
+	s.inherited = s.stdin(st)
+	s.depth++
+	s.walk(body)
+	s.depth--
+	s.positional, s.active, s.inherited, s.literals = outer, active, stdin, vars
 }

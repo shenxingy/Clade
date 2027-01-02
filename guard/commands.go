@@ -19,6 +19,10 @@ func (s *script) selfKill(pattern string) {
 	s.deny("pkill -f " + pattern + " will match the command line of the shell running it, so this kills its own launcher and loses later work. Use a bracketed pattern or run it separately.")
 }
 
+func sqlClient(exe string) bool {
+	return member(exe, "psql mysql mariadb sqlite3 sqlcmd duckdb clickhouse clickhouse-client bq sqlplus pgcli")
+}
+
 func (s *script) commandRules(st *syntax.Stmt, a []word) {
 	exe := path.Base(a[0].s)
 	if s.pendingKill != "" && !(len(a) == 1 && member(exe, "true :")) {
@@ -31,11 +35,12 @@ func (s *script) commandRules(st *syntax.Stmt, a []word) {
 		}
 	}
 	// Restrict payload checks to tools that actually interpret SQL or scripts.
-	switch exe {
-	case "psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "duckdb", "clickhouse", "clickhouse-client", "bq", "sqlplus", "pgcli":
+	if sqlClient(exe) {
 		if drop.MatchString(join(a[1:])) || drop.MatchString(s.stdin(st)) {
 			s.deny("SQL DROP statement blocked. Review destructive SQL manually.")
 		}
+	}
+	switch exe {
 	case "DROP", "drop":
 		if drop.MatchString(join(a)) {
 			s.deny("SQL DROP statement blocked. Review destructive SQL manually.")

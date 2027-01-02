@@ -80,6 +80,9 @@ func (s *script) python(st *syntax.Stmt, args []word) {
 	for i, w := range args {
 		switch {
 		case w.s == "-m":
+			if at(args, i+1) == "pytest" {
+				s.pytest(args[i+2:])
+			}
 			return
 		case w.s == "-c":
 			text = at(args, i+1)
@@ -95,6 +98,7 @@ func (s *script) python(st *syntax.Stmt, args []word) {
 	if len(args) == 0 {
 		text = s.stdin(st)
 	}
+	s.program(text, false)
 	for i := 0; i < len(text); {
 		switch text[i] {
 		case '#':

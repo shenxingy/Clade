@@ -96,6 +96,8 @@ type guard struct {
 	fallback                bool
 	remaining               int
 	files                   map[string]stream
+	pending                 map[string]bool
+	editedProgram           bool
 }
 
 func (g *guard) deny(reason string) {

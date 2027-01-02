@@ -10,6 +10,58 @@ import unittest
 
 @unittest.skipUnless(sys.platform == "linux", "the replay sandbox needs Linux")
 class Replay(unittest.TestCase):
+    def replay(self, examples):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "cases.json"
+            file.write_text(json.dumps(examples))
+            file.chmod(0o600)
+            argv = [sys.executable, "-I", str(Path(__file__).resolve().parents[1] / "replay.py"),
+                    os.environ["CLADE_TEST_GUARD"], str(file), "--jobs", "2"]
+            report = json.loads(subprocess.check_output(argv, timeout=30))
+            self.assertTrue(report["network_blocked"])
+            self.assertEqual(report["errors"], 0)
+            self.assertEqual(report["total"], len(examples))
+            return report
+
+    def check_consumers(self, active, inert):
+        # Both clients must retain every legacy denial on executable inputs.
+        # Legacy rules also reject some text that is only being displayed.
+        blocked = self.replay(active)
+        displayed = self.replay(inert)
+        for engine in ("old_claude", "old_codex", "go_claude", "go_codex"):
+            with self.subTest(engine=engine):
+                self.assertEqual(blocked["counts"][engine], {"deny": len(active)},
+                                 blocked["differences"])
+                if engine.startswith("go_"):
+                    self.assertEqual(displayed["counts"][engine], {"pass": len(inert)},
+                                     displayed["differences"])
+
+    def test_sql_consumers(self):
+        sql = "DROP TABLE IF EXISTS demo_books"
+        batch = f"cat > batch.sql <<'SQL'\n{sql};\nSQL\n"
+        script = f"psql -c '{sql}'"
+        upload = f"cat > run.sh <<'SH'\n{script}\nSH\nrsync run.sh demo.invalid:jobs/\n"
+        editor = ("python3 - <<'PY'\nfrom pathlib import Path\n"
+                  f'Path("run.sh").write_text("{script}")\nPY\n')
+        py = f"cursor.execute('{sql}')"
+        js = f"db.exec('{sql}')"
+        run = f"python3 - <<'PY'\nfrom subprocess import run\nrun(['psql', '-c', '{sql}'])\nPY"
+        test = f"cat > test_db.py <<'PY'\ndef test_db():\n    {py}\nPY\n"
+        module = f"cat > task.js <<'JS'\n{js}\nJS\n"
+        self.check_consumers([
+            f'docker exec db psql -c "{sql}"', batch + "docker exec -i db psql < batch.sql",
+            'query() { psql "$@"; }\n' + f"query -c '{sql}'", editor + "sh run.sh",
+            upload + "ssh demo.invalid 'cd jobs && bash run.sh'", run,
+            f'python3 -c "{py}"', test + "python3 -m pytest test_db.py",
+            module + "node task.js", f"node <<'JS'\n{js}\nJS",
+        ], [
+            batch + "cat batch.sql", editor + "cat run.sh", upload,
+            'query() { echo "$@"; }\n' + f"query -c '{sql}'",
+            run.replace("run([", "print(["), f'python3 -c "print({sql!r})"',
+            test.replace("cursor.execute", "print") + "python3 -m pytest test_db.py",
+            module + "cat task.js", f"node <<'JS'\nconsole.log('{sql}')\nJS",
+        ])
+
     def test_offline_and_masked(self):
         with tempfile.TemporaryDirectory() as d:
             file = Path(d) / "examples.json"
