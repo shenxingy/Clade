@@ -18,6 +18,7 @@ def test_log_receipt_survives_restart_and_is_not_pickup(app, cfg, client):
     card = client.get("/api/state").json()["decided"][0]
     assert card["taken"] is None
     receipt = card["receipt"]
+    assert response.json()["receipt"] == receipt
     assert receipt["via"] == "log" and receipt["to"] == "lead"
     assert before <= receipt["at"] <= time.time()
     assert Store(cfg.db_path).cards()[0]["receipt"] == receipt
@@ -34,7 +35,8 @@ def test_pending_comment_hides_previous_receipt_until_the_log_is_back(app, clien
 
     assert current()["receipt"]["via"] == "log"
     old = cfg.log_path.rename(cfg.data_dir / "previous")
-    assert click(client, choice=None, text="Second").status_code == 200
+    waiting = click(client, choice=None, text="Second")
+    assert waiting.status_code == 200 and waiting.json()["receipt"] is None
     assert current()["unsent"] and not current().get("receipt")
     old.rename(cfg.log_path)
     assert deliver(store, cfg) == 1
@@ -52,3 +54,12 @@ def test_only_a_current_event_can_be_reserved_and_only_once(store):
     assert store.begin_wake(new["id"])
     assert not Store(store.path).begin_wake(new["id"])
     assert not store.cards()[0]["receipt"]
+
+
+def test_replaying_a_superseded_save_does_not_claim_a_delivery_for_the_new_answer(app, client):
+    app.state.store.put_card(make_card())
+    first = request_id()
+    event = click(client, request_id=first).json()["saved"]
+    latest = click(client, "q1", "no", seen=event["id"]).json()
+    assert latest["receipt"]["to"] == "lead"
+    assert click(client, request_id=first).json()["receipt"] is None

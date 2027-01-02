@@ -637,12 +637,12 @@ async function send(id, choice, box, keyed) {
   const refusal = !!no || later, wasOpen = $('cards').contains(box);
   if (event && !refusal) {
     const answer = event.kind === 'answer' ? event : counts;
-    saved(id, event);
-    if (counts) saved(id, counts);
+    saved(id, event, body.receipt);
+    if (counts) saved(id, counts, body.receipt);
     if (other) {
       const open = wasOpen && !u.saved;
       if (open) refused(id, 'changed', other);
-      saved(id, other);
+      saved(id, other, body.receipt);
       if (open && !u.held) Object.assign(u, { held: true, last: cardOf(id) });
     }
     if (wasOpen && answer) settle(id, answer); else u.panel = '';
@@ -682,8 +682,8 @@ async function send(id, choice, box, keyed) {
 }
 
 /** Put an event the server returned into the state, until the next reading. */
-function saved(id, event) {
-  const u = my(id), card = { ...cardOf(id), receipt: null };
+function saved(id, event, receipt = null) {
+  const u = my(id), card = { ...cardOf(id), receipt };
   if (event.kind === 'comment') card.comments = [...(card.comments || []).filter((e) => e.id !== event.id), event];
   else {
     if (card.answer && card.answer.id !== event.id) card.changed_from = [...(card.changed_from || []), card.answer];

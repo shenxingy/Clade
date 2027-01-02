@@ -68,10 +68,10 @@ left, if that was written. It is saved as a comment with `choice` "part" and `la
 decided and the question stays open. It is refused wherever a click is, and always once an answer
 stands. No option of such a card may be called `part`; on every other card `part` is an ordinary id.
 
-* 200 `{saved: event, standing: answer|null, came: [event]}`: it is on the disk. Only then may the page say
+* 200 `{saved: event, standing: answer|null, came: [event], receipt: {to, at, via}|null}`: it is on the disk. Only then may the page say
   "saved". When `standing.id` is not `saved.id` for a click, a later answer stands: show that one.
   `came` holds the events of the clicks in `after` that had arrived by then, oldest first. It is
-  empty for a click.
+  empty for a click. A receipt is returned only for a confirmed delivery of the current event.
 * 409 `reworded`: a lane changed the words since; load again and let the owner look before the next click.
 * 409 `changed` + `answer`: another screen answered since. 409 `taken` + `answer`: a lane works on that one. 409 `closed`.
 * No reply, a 5xx or something that is not our JSON: nobody knows whether it was saved. The page

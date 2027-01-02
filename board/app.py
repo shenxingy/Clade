@@ -17,6 +17,7 @@ import html
 import json
 import logging
 import re
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -390,7 +391,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             more = {k: public_event(v) if k == "answer" else v for k, v in e.extra.items()}
             return JSONResponse(mask({"error": e.code, "detail": e.detail, **more}), STATUS.get(e.code, 400))
         await tell_soon()
-        return JSONResponse(mask({"saved": public_event(said["event"]),
+        receipt = None
+        with contextlib.suppress(sqlite3.Error, OSError):  # delivery must never turn a save into an error
+            receipt = await asyncio.to_thread(store.current_receipt, said["event"]["id"])
+        return JSONResponse(mask({"saved": public_event(said["event"]), "receipt": receipt,
                                   "standing": public_event(said["standing"]),
                                   "came": [public_event(e) for e in said["came"]]}))
 

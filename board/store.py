@@ -519,6 +519,17 @@ class Store:
                 "JOIN cards c ON c.id=e.card LEFT JOIN card_delivery d ON d.event=e.id "
                 "WHERE o.sent_at IS NULL ORDER BY e.id")]
 
+    def current_receipt(self, event: int) -> dict | None:
+        """The save may have raced a second click, or be a retry of an old one."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT d.recipient AS [to],d.via,o.sent_at AS at FROM card_delivery d "
+                "JOIN outbox o USING(event) JOIN events e ON e.id=d.event "
+                "WHERE d.event=? AND o.sent_at IS NOT NULL AND d.recipient IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM events n WHERE n.card=e.card AND n.id>e.id "
+                "AND n.kind IN ('answer','comment'))", (event,)).fetchone()
+            return self._as_dict(row)
+
     def begin_wake(self, event: int) -> bool:
         """Reserve one external wake before typing. Never replay after an uncertain send.
 
