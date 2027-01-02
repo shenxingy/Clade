@@ -48,18 +48,26 @@ class Replay(unittest.TestCase):
         run = f"python3 - <<'PY'\nfrom subprocess import run\nrun(['psql', '-c', '{sql}'])\nPY"
         test = f"cat > test_db.py <<'PY'\ndef test_db():\n    {py}\nPY\n"
         module = f"cat > task.js <<'JS'\n{js}\nJS\n"
+        search = f"/books/.exec('{sql}')"
         self.check_consumers([
             f'docker exec db psql -c "{sql}"', batch + "docker exec -i db psql < batch.sql",
             'query() { psql "$@"; }\n' + f"query -c '{sql}'", editor + "sh run.sh",
             upload + "ssh demo.invalid 'cd jobs && bash run.sh'", run,
             f'python3 -c "{py}"', test + "python3 -m pytest test_db.py",
             module + "node task.js", f"node <<'JS'\n{js}\nJS",
+            f"node <<'JS'\n{search}; {js}\nJS",
+            f"node <<'JS'\ntotal / count /{js}\nJS",
+            f"node <<'JS'\ntotal / count /gi.exec('{sql}')\nJS",
+            f"node <<'JS'\n/books/.exec({js})\nJS",
         ], [
             batch + "cat batch.sql", editor + "cat run.sh", upload,
             'query() { echo "$@"; }\n' + f"query -c '{sql}'",
             run.replace("run([", "print(["), f'python3 -c "print({sql!r})"',
             test.replace("cursor.execute", "print") + "python3 -m pytest test_db.py",
             module + "cat task.js", f"node <<'JS'\nconsole.log('{sql}')\nJS",
+            f"node <<'JS'\n{search}\nJS",
+            f"node <<'JS'\nconst match = /a\\/b[/]c/gi .exec('{sql}')\nJS",
+            f"node <<'JS'\nfunction find() {{ return /demo/i.exec('{sql}') }}\nJS",
         ])
 
     def test_migration_launchers(self):

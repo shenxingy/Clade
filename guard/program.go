@@ -109,6 +109,22 @@ var sqlCall = regexp.MustCompile(`^\.(?:execute|executemany|executescript|exec|q
 var processCall = regexp.MustCompile(`^(?:subprocess\.)?(?:run|call|check_call|check_output|Popen)\s*\(\s*\[\s*`)
 var writeText = regexp.MustCompile(`^Path\(\s*["']([^'"]+)["']\s*\)\.write_text\(\s*`)
 
+// Match only through the opening parenthesis. Calls in the argument or
+// later in the program still need inspection. A slash in a character class
+// or an escaped slash does not end the literal.
+var regexpExec = regexp.MustCompile(`^/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\\[\r\n])+/[dgimsuvy]*\s*\.exec\s*\(`)
+
+// Require an expression start. In a division such as x / y /gi.exec(...)
+// the receiver is an identifier, even though its name looks like flags.
+func jsLiteralStart(before string) bool {
+	before = strings.TrimRight(before, " \t\r\n")
+	if before == "" || strings.IndexByte("([{:;,=!?&|>", before[len(before)-1]) >= 0 {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(before, "return")
+	return ok && (prefix == "" || strings.IndexByte(" \t\r\n{;", prefix[len(prefix)-1]) >= 0)
+}
+
 // Only an indication that unresolved script contents need further review.
 // Actual operands and exemptions are evaluated by remove.
 var cleanupText = regexp.MustCompile(`\brm\s+-(?:[a-zA-Z]*[rR]|-recursive\b|-force\b|[a-zA-Z]*f\s+-[a-zA-Z-]*[rR])`)
@@ -145,6 +161,11 @@ func (s *script) program(text string, js bool) {
 			}
 			i += n + 4
 			continue
+		case js && hasDDL && text[i] == '/' && jsLiteralStart(text[:i]):
+			if call := regexpExec.FindString(tail); call != "" {
+				i += len(call)
+				continue
+			}
 		case quotedProgramByte(text[i]):
 			_, i = pythonString(text, i)
 			continue
