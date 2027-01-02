@@ -1,0 +1,55 @@
+{
+  "nesting": 12,
+  "source_bytes": 16777216,
+  "operand_bytes": 4096,
+  "reason_chars": 2000,
+  "wait_seconds": 270,
+  "default_timeout_ms": 120000,
+  "max_timeout_ms": 600000,
+  "protected": [
+    "main",
+    "master"
+  ],
+  "system_dirs": [
+    "etc",
+    "usr",
+    "boot",
+    "sys",
+    "proc",
+    "var"
+  ],
+  "home_dirs": [
+    "home",
+    "Users"
+  ],
+  "shell_names": [
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "ksh"
+  ],
+  "shell_variables": [
+    "HOME",
+    "PWD",
+    "OLDPWD",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "CLAUDE_PROJECT_DIR"
+  ],
+  "migrations": [
+    "db:push",
+    "db:migrate",
+    "prisma migrate",
+    "drizzle-kit push",
+    "alembic upgrade",
+    "alembic downgrade",
+    "rake db:migrate",
+    "rake db:rollback",
+    "knex migrate:latest",
+    "knex migrate:rollback",
+    "sequelize db:migrate",
+    "flyway migrate",
+    "liquibase update"
+  ]
+}

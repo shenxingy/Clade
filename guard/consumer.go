@@ -1,0 +1,373 @@
+package main
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+func join(a []word) string {
+	var b strings.Builder
+	for i, x := range a {
+		if i != 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(x.s)
+	}
+	return b.String()
+}
+
+func member(v, list string) bool {
+	return strings.Contains(" "+list+" ", " "+v+" ") && v != "" && !strings.Contains(v, " ")
+}
+
+func at(a []word, i int) string {
+	if i < 0 || i >= len(a) {
+		return ""
+	}
+	return a[i].s
+}
+
+func skipOpts(a []word, values string) []word {
+	for len(a) > 0 {
+		v := a[0].s
+		if v == "--" {
+			return a[1:]
+		}
+		if v == "-" || !strings.HasPrefix(v, "-") {
+			break
+		}
+		a = a[1:]
+		if member(v, values) && len(a) > 0 {
+			a = a[1:]
+		}
+	}
+	return a
+}
+
+func assignment(v string) bool { n, _, ok := strings.Cut(v, "="); return ok && variable.MatchString(n) }
+
+// Follow known executors. An argument that merely mentions a program is data.
+func unwrap(a []word) []word {
+	for len(a) > 0 {
+		var values string
+		switch path.Base(a[0].s) {
+		case "env":
+			values = "-u --unset -C --chdir -S --split-string"
+		case "timeout", "gtimeout":
+			a = skipOpts(a[1:], "-s --signal -k --kill-after")
+			if len(a) == 0 {
+				return nil
+			}
+			a = a[1:]
+			continue
+		case "sudo", "doas":
+			values = "-u -g -h -p -C -D -R -T -r -t -U --user --group --host --prompt --chdir --chroot --role --type"
+		case "nice", "ionice":
+			values = "-n -c --adjustment --class --classdata"
+		case "command", "builtin", "exec", "nohup", "time", "setsid", "npx", "chronic", "noglob", "nocorrect", "disown", "stdbuf":
+			values = "-a -o -i -e -f --format"
+		case "uv", "poetry", "pdm", "pipenv", "hatch", "rye", "pixi":
+			if at(a, 1) != "run" {
+				return a
+			}
+			a = a[1:]
+			values = "--project --directory --with --python"
+		case "pnpm", "yarn":
+			if !member(at(a, 1), "exec dlx") {
+				return a
+			}
+			a = a[1:]
+		default:
+			return a
+		}
+		a = skipOpts(a[1:], values)
+		for len(a) > 0 && assignment(a[0].s) {
+			a = a[1:]
+		}
+	}
+	return a
+}
+
+func (s *script) file(name string) string {
+	if path.IsAbs(name) {
+		return path.Clean(name)
+	}
+	return path.Join(s.cwd, name)
+}
+
+func (s *script) stored(name string) string {
+	return s.files[s.file(name)]
+}
+
+func (s *script) stdin(st *syntax.Stmt) string {
+	for i := len(st.Redirs) - 1; i >= 0; i-- {
+		r := st.Redirs[i]
+		if r.N != nil && r.N.Value != "0" {
+			continue
+		}
+		switch r.Op {
+		case syntax.Hdoc, syntax.DashHdoc:
+			if r.Hdoc == nil {
+				return ""
+			}
+			return s.text(r.Hdoc)
+		case syntax.WordHdoc:
+			return s.word(r.Word).s
+		case syntax.RdrIn:
+			return s.stored(s.word(r.Word).s)
+		}
+	}
+	from := s.pipes[st]
+	if from == nil {
+		return s.inherited
+	}
+	for {
+		b, ok := from.Cmd.(*syntax.BinaryCmd)
+		if !ok {
+			break
+		}
+		from = b.Y
+	}
+	c, ok := from.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return ""
+	}
+	a := unwrap(s.words(c))
+	if len(a) == 0 {
+		return ""
+	}
+	return s.output(from, a)
+}
+
+func (s *script) output(from *syntax.Stmt, a []word) string {
+	switch path.Base(a[0].s) {
+	case "echo":
+		return join(skipOpts(a[1:], ""))
+	case "printf":
+		args := skipOpts(a[1:], "")
+		if len(args) == 0 {
+			return ""
+		}
+		if len(args) == 1 {
+			return ansi(args[0].s)
+		}
+		var b strings.Builder
+		format := ansi(args[0].s)
+		spec := strings.Split(format, "%s")
+		if len(spec) < 2 {
+			s.fallback = true
+			return ""
+		}
+		for i := 1; i < len(args); {
+			b.WriteString(spec[0])
+			for _, literal := range spec[1:] {
+				v := at(args, i)
+				i++
+				if len(literal)+b.Len()+len(v) > s.Source {
+					s.fallback = true
+					return ""
+				}
+				b.WriteString(v)
+				b.WriteString(literal)
+			}
+		}
+		return b.String()
+	case "cat":
+		if len(a) > 1 {
+			return s.stored(a[1].s)
+		}
+		return s.stdin(from)
+	case "tee":
+		return s.stdin(from)
+	}
+	return ""
+}
+
+func (s *script) filesWritten(st *syntax.Stmt, a []word) {
+	name := path.Base(a[0].s)
+	if name != "tee" && len(st.Redirs) == 0 {
+		return
+	}
+	// A heredoc alone does not create a file. Only collect output if a
+	// later consumer can refer to it. Avoid interpreting an unused format.
+	writes := name == "tee"
+	for _, r := range st.Redirs {
+		if r.Op == syntax.RdrOut || r.Op == syntax.AppOut || r.Op == syntax.ClbOut {
+			writes = true
+		}
+	}
+	if !writes {
+		return
+	}
+	s.configFile(st)
+	text := s.output(st, a)
+	if text == "" {
+		return
+	}
+	if name == "tee" {
+		for _, f := range skipOpts(a[1:], "") {
+			s.files[s.file(f.s)] = text
+		}
+	}
+	for _, r := range st.Redirs {
+		if r.Op != syntax.RdrOut && r.Op != syntax.AppOut && r.Op != syntax.ClbOut {
+			continue
+		}
+		dst := s.file(s.word(r.Word).s)
+		if r.Op == syntax.AppOut && s.files[dst] != "" {
+			if len(s.files[dst])+len(text) > s.remaining {
+				s.fallback = true
+				return
+			}
+			text = s.files[dst] + "\n" + text
+		}
+		s.files[dst] = text
+	}
+}
+
+func (s *script) shell(st *syntax.Stmt, args []word, remote bool) {
+	for i := 0; i < len(args); i++ {
+		w := args[i].s
+		if member(w, "-o +o -O +O --rcfile --init-file") {
+			i++
+			continue
+		}
+		if w == "-" || w == "-s" {
+			break
+		}
+		if w == "--" {
+			if i+1 < len(args) {
+				s.parse(s.stored(args[i+1].s), s.depth+1, remote)
+				return
+			}
+			break
+		}
+		if strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") {
+			if !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
+				if i+1 < len(args) {
+					s.parseWithArgs(args[i+1].s, s.depth+1, remote, s.stdin(st), args[i+2:])
+				}
+				return
+			}
+			continue
+		}
+		if w != "/dev/stdin" && w != "/dev/fd/0" {
+			s.parse(s.stored(w), s.depth+1, remote)
+			return
+		}
+		break
+	}
+	s.parse(s.stdin(st), s.depth+1, remote)
+}
+
+func (s *script) find(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
+	for i := 1; i < len(a); i++ {
+		if !member(a[i].s, "-exec -execdir -ok -okdir") {
+			continue
+		}
+		j := i + 1
+		for j < len(a) && a[j].s != ";" && a[j].s != "+" {
+			j++
+		}
+		args := slices.Clone(a[i+1 : j])
+		for k := range args {
+			if args[k].s == "{}" && len(a) > 1 {
+				args[k] = a[1]
+			}
+		}
+		if len(args) > 0 {
+			s.call(st, c, args)
+		}
+		i = j
+	}
+}
+
+func (s *script) call(st *syntax.Stmt, c *syntax.CallExpr, a []word) {
+	if s.wrappers > s.Nesting {
+		s.fallback = true
+		return
+	}
+	s.wrappers++
+	defer func() { s.wrappers-- }()
+	if len(a) > 0 && member(path.Base(a[0].s), "sudo doas su runuser") && len(st.Redirs) > 0 && (len(a) == 1 || member(a[1].s, "-i -s --shell --login")) {
+		s.parse(s.stdin(st), s.depth+1, s.remote)
+	}
+	if len(a) == 0 {
+		for _, v := range c.Assigns {
+			s.assign(v)
+		}
+		return
+	}
+	for i, w := range a {
+		a[i] = s.expandLiteral(w)
+	}
+	orig := a
+	a = unwrap(a)
+	if len(a) == 0 {
+		return
+	}
+	s.commandTraps(st, orig, a)
+	exe := path.Base(a[0].s)
+	if exe == "git" || exe == "npm" {
+		s.shared(exe, a)
+	}
+	s.mounts(exe, a[1:])
+	s.commandRules(st, a)
+	if slices.Contains(s.Shells, exe) {
+		s.shell(st, a[1:], s.remote)
+		return
+	}
+	switch exe {
+	case "git":
+		s.push(c, a)
+	case "rm":
+		s.remove(a[1:])
+	case "cat", "tee", "echo", "printf":
+		s.filesWritten(st, a)
+	case "cd", "pushd":
+		target := at(skipOpts(a[1:], ""), 0)
+		if target == "" {
+			target = "~"
+		}
+		s.cwd = resolve(s.cwd, target)
+	case "eval":
+		s.parse(join(skipOpts(a[1:], "")), s.depth+1, s.remote)
+	case "su", "runuser":
+		for j, x := range a {
+			if member(x.s, "-c --command") {
+				s.parse(at(a, j+1), s.depth+1, s.remote)
+				return
+			}
+		}
+	case "ssh":
+		tail := skipOpts(a[1:], "-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w")
+		if len(tail) > 1 {
+			s.parseWithInput(join(tail[1:]), s.depth+1, true, s.stdin(st))
+		} else {
+			s.parse(s.stdin(st), s.depth+1, true)
+		}
+	case "scp":
+		if len(a) > 2 && strings.Contains(a[len(a)-1].s, ":") {
+			for _, src := range a[1 : len(a)-1] {
+				if text := s.stored(src.s); text != "" {
+					s.files[s.file(path.Base(src.s))] = text
+				}
+			}
+		}
+	case "find":
+		s.find(st, c, a)
+	case "python", "python3":
+		s.python(st, a[1:])
+	case "xargs":
+		s.xargs(st, c, a[1:])
+	case "source", ".":
+		s.parse(s.stored(at(a, 1)), s.depth+1, s.remote)
+	default:
+		if strings.Contains(a[0].s, "/") {
+			s.parse(s.stored(a[0].s), s.depth+1, s.remote)
+		}
+	}
+}
