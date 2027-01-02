@@ -433,6 +433,13 @@ class Store:
                 raise Refused("changed", f"answer {answer} of {card} does not stand any more; now it is "
                                          f"{stands['id']}: {stands['label']}, {stands['text'] or 'no comment'}")
             lock = self._locked(db, card)
+            # Before pickup, later words supersede the click. Once work has begun the
+            # answer is locked, and the lane must still be able to report the result.
+            if lock is None and stands["source"] == "board" and db.execute(
+                    "SELECT 1 FROM events WHERE card=? AND kind='comment' AND source='board' AND id>?",
+                    (card, answer)).fetchone():
+                raise Refused("changed", f"a later comment on {card} supersedes answer {answer}. "
+                              "Read the comment and wait for a fresh choice.")
             if kind == "taken" and lock is not None and (lock["kind"] == "done" or lock["actor"] != lane):
                 raise Refused("taken", f"lane {lock['actor']} has {'finished' if lock['kind'] == 'done' else 'taken'} "
                                        f"{card} already")

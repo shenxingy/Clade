@@ -29,6 +29,9 @@ work[]     the owner only, one row per open note for the existing In progress ta
 `receipt` describes delivery of the most recent answer or comment. It stays null while delivery
 is pending and for older events without a recorded recipient. `via` is `log` or `window`.
 Only `taken` and `done` report action by the recipient.
+Before pickup, a later comment supersedes a click. The lane must read the comment and wait
+for a fresh choice before taking the answer or reporting completion. After pickup, the
+answer is locked and the lane can still report what happened.
 
 An optional package hook `deliver_card(store, cfg, event, data)` takes responsibility for one
 card notification under the teller lock. It returns the recipient and channel after delivery,

@@ -1,8 +1,10 @@
 """A receipt belongs to the latest saved words, not to the card forever."""
 import time
 
+import pytest
+
 from board.notify import deliver
-from board.store import Store
+from board.store import Refused, Store
 
 from .conftest import FIRST_LINE, click, make_card, request_id
 
@@ -63,3 +65,15 @@ def test_replaying_a_superseded_save_does_not_claim_a_delivery_for_the_new_answe
     latest = click(client, "q1", "no", seen=event["id"]).json()
     assert latest["receipt"]["to"] == "lead"
     assert click(client, request_id=first).json()["receipt"] is None
+
+
+@pytest.mark.parametrize("kind", ["taken", "done"])
+def test_new_words_prevent_pickup_until_a_fresh_choice(store, kind):
+    store.put_card(make_card())
+    args = dict(card="q1", actor="owner", rev=1)
+    first = store.say(**args, choice="yes", request_id=request_id())["event"]
+    store.say(**args, text="Hold on", request_id=request_id())
+    with pytest.raises(Refused, match="comment"):
+        store.follow_up("q1", kind, "Checked", "spruce", first["id"])
+    new = store.say(**args, choice="yes", seen=first["id"], request_id=request_id())["event"]
+    assert store.follow_up("q1", kind, "Checked", "spruce", new["id"])["kind"] == kind
