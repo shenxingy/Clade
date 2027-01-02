@@ -1,6 +1,7 @@
 // A tap on an answer had no reply, and now he only wants to ask or to write something. His words go out alone: no
 // answer goes with them. What the server says then tells whether the tap had arrived after all, and the page says it.
 //   PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core [ENGINE=webkit] [ONLY='part of a name'] node board/tests/browser/alone.mjs SCRATCH [PORT]
+import { throws } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { stories } from './stories.mjs';
@@ -138,6 +139,7 @@ try {
       await a.deaf(false);
       await reads(a);
       ok(`had arrived, ${where}: the next reading changes nothing about it`, await all(a, id) === says, await all(a, id));
+      throws(() => take(id), /a later comment/, 'the later question blocks pickup of the click');
       await sleep(3100); // a reading may have moved the buttons
       await a.line(id).locator('[data-act="change"]')[by]();
       await look();
@@ -149,10 +151,10 @@ try {
   await story('had arrived, and a lane works on it', async (own) => {
     const { id } = ask(), a = await own(DESK);
     await lost(a, id, 'lost');
+    take(id); // pickup precedes the later words, which would otherwise supersede the tap
     await asks(a, id);
     await alone(a, id).click();
     await a.line(id).waitFor();
-    take(id);
     await a.deaf(false);
     await reads(a);
     await a.has(id, '有人在做了');
@@ -303,9 +305,9 @@ try {
     const { id } = ask(), a = await own(DESK);
     await box(a, id).fill('先问合作方');
     await lost(a, id, 'lost', 'yes');
+    take(id); // pickup precedes the later words, which would otherwise supersede the tap
     await writes(a, id, '第二句');
     await a.line(id).waitFor();
-    take(id);
     await a.deaf(false);
     await reads(a);
     await a.has(id, '有人在做了，要改请留言');
