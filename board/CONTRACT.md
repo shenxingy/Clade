@@ -23,7 +23,7 @@ decided[]  newest answer first. The same fields + state answered | taken | done,
 lanes, directions   {body, at, tried_at, error} or null; the same for each reading that the package beside
            the board names in SNAPSHOTS (see `extra.py`)
 notes      the owner only, with from_notes on each card: see Notes below
-work[]     the owner only, one row for each open note in the existing In progress tab
+work[]     the owner only, one row per open note for the existing In progress tab
 ```
 
 A new or changed card with a mail address in title, what, how, if_yes, if_nothing, recommend,
@@ -70,7 +70,13 @@ stands. No option of such a card may be called `part`; on every other card `part
 ## Work in progress
 
 Saving a note puts it in the work list with the same number. There is no second write to lose or repeat.
-The owner sees `{note, title, group, stage, step, who, detail}` on each row. Select it to open the original thread.
+The owner sees `{note, title, group, stage, step, who, detail, since, reply_due, until, card}` on each row.
+The title defaults to the first sentence. The row and the original thread link to each other.
+An open question links directly to its `card`. Otherwise that field is null.
+`since` is the receipt time until a first reply, then the stage or current assignment start.
+The page marks a missing first response at `reply_due`, 30 minutes after receipt, even if the owner added more words.
+At `until`, 24 hours after a `done` or `kept` result, the page hides its row. The conversation stays in Notes.
+Both fields are null when inapplicable. A deadline passing changes the display without changing the ETag.
 Questions come first, then work in progress, the waiting list and results. The note queue orders each group.
 Sessions with no matching work follow the tasks. A session can have several tasks.
 

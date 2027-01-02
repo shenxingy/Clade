@@ -1040,10 +1040,10 @@ function savedLine(item) {
 
 /** To a question or a note, and the keyboard with it. */
 function goTo(row) {
-  const head = row?.querySelector('h3, .what, button');
+  const head = row?.querySelector(':scope.task > a, h3, .what, button');
   touchedAt += 1; // letters that come late put him back only where nobody has led him on: see show()
   byHand(() => row?.scrollIntoView({ block: 'start' }));
-  if (head && !head.matches('button')) head.tabIndex = -1;
+  if (head && !head.matches('button, a')) head.tabIndex = -1;
   head?.focus({ preventScroll: true });
 }
 /** Every question by its title, so that he sees what they are before he reads one.
@@ -1214,22 +1214,32 @@ const WORK = [
 ];
 
 function taskRow(t, session) {
-  const stage = t.stage === 'doing' ? null : tx(`work_${t.stage}`);
-  const meta = [stage, t.who ? tx('work_by', { name: t.who }) : null, `#${t.note}`].filter(Boolean).join(' · ');
+  const stage = t.stage === 'doing' || t.late ? null : tx(`work_${t.stage}`);
+  const started = t.stage === 'doing' ? tx('begun_at', { when: when(t.since) }) : when(t.since);
+  const meta = [stage, t.who ? tx('work_by', { name: t.who }) : null, started, `#${t.note}`].filter(Boolean).join(' · ');
   return h('li', { class: 'row task', 'data-task': t.note },
     h('a', { href: `/notes/${t.note}` },
       h('span', { class: 'say' }, t.step ? h('span', { class: 'step' }, tx(`work_step_${t.step}`)) : null,
         h('span', { class: 'to' }, t.title)), arrow(),
-      t.detail ? h('span', { class: t.stage === 'asking' ? 'why his' : 'progress' }, t.detail) : null,
+      t.late ? h('strong', { class: 'why' }, tx('work_late')) : null,
+      t.detail && !t.card ? h('span', { class: t.stage === 'asking' ? 'why his' : 'progress' }, t.detail) : null,
       session ? null : h('span', { class: 'meta' }, meta)),
+    t.card ? h('p', { class: 'why his' }, notes.toCard(t.card, t.detail)) : null,
     session ? h('details', { class: 'told', 'data-k': `assigned:${session.name}` },
       h('summary', { class: 'meta' }, meta, h('span', { class: 'open' }, tx('work_window'))),
       h('ul', { class: 'rows' }, lane(session))) : null);
 }
 
+// The server sends fixed deadlines. The page clock advances even on a 304.
+function currentTasks() {
+  const at = now();
+  return (state.work || []).filter((t) => t.until == null || at < t.until)
+    .map((t) => ({ ...t, late: t.reply_due != null && at >= t.reply_due }));
+}
+
 function renderDoing() {
   const b = body('lanes'), data = LANES.map(([key]) => lanesIn(key));
-  const tasks = state.work || [], groups = WORK.map((g) => tasks.filter((t) => t.group === g[0]));
+  const tasks = currentTasks(), groups = WORK.map((g) => tasks.filter((t) => t.group === g[0]));
   const assigned = new Set(tasks.map((t) => t.who).filter(Boolean));
   const other = data.map((group) => group.filter((l) => !assigned.has(l.name)));
   const sections = tasks.length ? LANES.map(([key, label, mark]) => [key, tx('work_session', { label }), mark]) : LANES;
@@ -1517,7 +1527,7 @@ addEventListener('pagehide', () => { if (current) places[current] = place(); try
 const notes = window.boardNotes?.({
   tx, txn, run, $, h, sync, one, figures, link, loader, arrow, ask, uuid, tick, when, clock, quote: said1, stray, missed, tellLow, focusOn, keepStill, byHand, typingIn, inSight, render, poll, goTo, lead, fit, opened, sends, keys, KEYS,
   state: () => state, today: () => dayOf.format(now() * 1000), sent: () => { lastSave = tick(); etag = null; }, REASONS, LINGER, READ, SLIP, MAX_TEXT, REFUSED, MASKED,
-  visit, now, here: () => route() === 'notes' && !document.hidden,
+  visit, now, currentTasks, here: () => route() === 'notes' && !document.hidden,
 });
 
 // ─── Parts from other files ──────────────────────────────────────────
