@@ -36,6 +36,8 @@ CLICK = re.compile(
     r"(?:点击|点开(?:这张|那张)?卡|(?<![零一二两三四五六七八九十几\d早晚慢有重地优缺观])(?<![^尽]快)点"
     r"(?:一下|开|个|同意|确认|这|那|卡|批准|选|了|[「『“‘\"'\s]|$)"
     r"|(?:(?<!办)卡片?|问题)(?:[上里]的?|的)?(?:[做作](?:出|个|一个)?)?(?:选(?!了|好)|确认|批准|答复|决定))"
+    # “要你点选的消息” describes a message. Keep looking for an actual request in the same clause.
+    r"(?!的(?:消息|提醒|通知))"
     r"|等(?:待)?(?:这张|那张)?卡片?(?:[上里]的?|的)?(?:确认|答复|回复|选择|批准|通过|被点|$)"
     r"|^\s*(?:点击|点一下|点开|去点)(?:卡|这|那|同意|确认|批准)"
     # Look for the object of "press" and distinguish a pending decision from a card in the mail.
